@@ -8,13 +8,13 @@ disable-model-invocation: true
 
 # Feature flow
 
-You are the **orchestrator session** (the session that directs one worktree's work): you coordinate, the agents do the work. If the project has a `project-flow` skill, load it now: it holds the project's test command, protected test paths and other project-only steps.
+You are the **orchestrator session** (the session that directs one worktree's work): you coordinate, the agents do the work. If the project has a `project-flow` skill, load it now: it holds the project's test command, protected test paths and other project-only steps. Load skills `principles`, `principles-manager` and `principles-builder` too (Skill tool): run `decide` before each dispatch decision and verdict, `fix` on any failure, `claim` before any report or STATUS line.
 
 ## Mode
 
-Checkout (checked when this skill loaded): !`bash ~/.claude/skills/feature-flow/where.sh`
+Checkout (checked when this skill loaded): !`bash ~/.claude/scripts/where.sh`
 
-If no result appears above, run `bash ~/.claude/skills/feature-flow/where.sh` yourself.
+If no result appears above, run `bash ~/.claude/scripts/where.sh` yourself.
 
 Check `plans/<topic>.md` with the Read tool: Bash runs in the sandbox, which hides `plans/` (an `ls plans/` shows it empty although the plan is there).
 
@@ -37,17 +37,17 @@ The step files sit next to this file, outside the working directory, where the R
 
 ## Rules that come first
 
-- **Round cap:** each review loop (spec-reviewer ↔ qa-planner, code-reviewer ↔ qa/developer) gets at most 3 rounds. If the reviewer hasn't approved after round 3, stop and report to the user: what is open, what each side argues, your recommendation. Continue only when the user says so. Rounds caused by a rule the user changed mid-way count from that change.
-- **Never guess open questions:** spec conflicts and `to be discussed` items (older plans: 「待討論」) go to the user. `to be discussed` parts are never implemented or tested.
+- **Round cap** (principles-manager D14): the review loops counted are spec-reviewer ↔ qa-planner and code-reviewer ↔ qa/developer, each up to `home.json` budget `flow_review_rounds_max` rounds without APPROVE. Rounds caused by a rule the user changed mid-way count from that change.
+- **Never guess open questions:** spec conflicts and `to be discussed` items go to the user. `to be discussed` parts are never implemented or tested.
 - **Models** are fixed in each agent's frontmatter. The only override: if `developer` is stuck on the same tests for 2 rounds, or the change is architectural, spawn a new `developer` with `model: opus` and hand it the previous report. Tell the user when you do.
 
 ## Must-fix vs TODO
 
-You decide, and tell the user why:
+You decide by the principles and tell the user why:
 
-- **Must fix:** breaks a rule in the plan, a test of this branch fails, or this branch regresses existing behaviour.
-- **TODO:** pre-existing problems, out of scope, test-environment flakiness this branch didn't cause, robustness beyond what the plan asks, nice-to-haves. Attach evidence (symptom, how to reproduce, cost so far); don't send anyone to dig deeper.
-- **Ask the user:** it changes scope or a settled decision, the rule itself is unclear, or fixing it clearly costs more than the remaining budget.
+- **Must fix:** what fails the pass standard (principles-reviewer R6: something got worse, nothing better, or not a step of the design), a rule of the plan broken, a test of this branch failing, or a hole this branch made (R5).
+- **TODO:** what this branch didn't cause (a pre-existing problem or hole goes to the plan's known-holes list, D11), out of scope, robustness beyond the plan, nice-to-haves. Attach evidence (symptom, how to reproduce, cost so far); don't send anyone to dig deeper.
+- **Ask the user:** when D9 says so (scope or a settled decision changes, the rule is unclear), or fixing it clearly costs more than the remaining budget.
 
 ## Records in `plans/<topic>.md`
 
@@ -56,15 +56,7 @@ You decide, and tell the user why:
 
 ## Wrap up (every class)
 
-1. Update the project's TODO yourself: the developer's "TODO changes" plus the reviewer's follow-ups. Agents never edit it, so parallel branches rarely conflict there.
-   Search TODO for this topic (feature name, class names, notes like "decide when doing X") and tick or reword every matching line, including follow-ups that earlier branches left for this topic.
-2. In one response, the project's completion check (project-flow) and `git status --short`. In local mode (`python3 ~/.claude/config/homeconfig.py flow-mode` prints `local`) with a `.claude/quality-gates.json`, skip the completion check: auto-merge runs the repo's `test` and `checks` (format, lint) in the sandbox before merging and refuses on a failure, so run only `git status --short`. Without the file auto-merge still runs the tests of the languages detected from the tracked files on their home profiles (`~/.claude/config/home.json` (`toolchains`)), but those carry no repo lint, so run the completion check as usual. Then commit with explicit paths, in logical commits (e.g. tests, implementation, TODO). Untracked entries that are character devices are sandbox placeholders (empty `/dev/null` mounts over protected paths such as `.bash_profile`, `.zshrc`, `.mcp.json`, `.vscode`, `.claude/hooks`, `.claude/agents`; they appear in the session's own project directory): not changes, never staged. Check with `find <path> -maxdepth 0 -type c`.
-3. After the last commit, in one response:
-   - write `PR_DESCRIPTION.md` (untracked) **in English**, like commit messages, even when the plan and the conversation are in another language: changes, intentional behaviour differences, test coverage, what isn't automated, manual verification steps, follow-ups, the PR attribution line. If a commit is added later, update it.
-   - complete `## Cost` and `## Friction`.
-   - check for conflicts without creating a commit: `bash ~/.claude/skills/pr-conflict/pr-conflict.sh <topic> --local` (against the topic's integration branch: the local main in local mode, else the last fetch of origin's default branch; the worktree can't fetch). Output starts with `CONFLICT:`: load `merge.md` (`cat ~/.claude/skills/feature-flow/merge.md`, plus `agents.md` if your class didn't load it) and follow it before pushing. `OK`: no merge, even if the default branch moved.
-4. Give the user the push command (worktrees never push themselves). Never merge.
-5. Tell the user: if the PR later shows conflicts, run `/pr-conflict <topic>` from the main checkout; after the PR is merged, run `/finish-worktree <topic>` from the main checkout.
+When the class steps reach the wrap-up (and again if a compaction came in between): `cat ~/.claude/skills/feature-flow/wrap-up.md` and follow it.
 
 ## Practical notes
 

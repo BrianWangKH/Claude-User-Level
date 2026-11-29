@@ -3,7 +3,7 @@ DEFAULTS): a block between
 	// mirror:begin <NAME> <source, relative to the file>
 	const <NAME>: <Type> = <the source's JSON>
 	// mirror:end <NAME>
-in a mod's TypeScript. tests/test_mirrors.py fails while a block's JSON differs from its source (the source's
+in a mod's TypeScript. A test (not included in the public version) fails while a block's JSON differs from its source (the source's
 "_" keys left out); config-inventory.py doesn't count a block's lines as a second copy of a settings value.
 """
 

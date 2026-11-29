@@ -27,18 +27,16 @@ branch=$(git symbolic-ref --quiet --short HEAD) || fail "HEAD is detached";
 base=$(bash ~/.claude/skills/feature-flow/base-ref.sh) || fail "cannot find the integration branch (base-ref.sh)";
 
 [ ! -e "${gitDir}/MERGE_HEAD" ] || fail "a merge is already in progress; resolve or abort it first";
-# Untracked PR descriptions are expected, and untracked character devices are sandbox placeholders
-# (empty /dev/null mounts over protected paths; feature-flow SKILL.md). Anything else could be
-# overwritten or lost by the merge. Placeholders are matched by type, never by name.
-leftovers=$(git status --porcelain --untracked-files=all | grep -v -E '^\?\? PR_DESCRIPTION[^/]*\.md$' |
-	while IFS= read -r line; do
-		[ "${line#\?\? }" != "${line}" ] && [ -c "${line#\?\? }" ] && continue;
-		printf '%s\n' "${line}";
-	done);
-if [ -n "${leftovers}" ]; then
-	echo "${leftovers}";
-	fail "working tree is not clean; commit or remove these first";
-fi
+# Anything uncommitted could be overwritten or lost by the merge. Whether the worktree is clean is decided by the one
+# clean rule, scripts/clean_worktree.py (untracked PR descriptions and sandbox placeholders are not changes; every
+# other entry is), and by nothing in this script. Both passes run it the same way: exit 0 continues; exit 1 is not
+# clean (the rule printed the entries); any other code means it couldn't tell or couldn't run, and the pass refuses,
+# naming the rule's file (fails closed). Nothing is deferred from one pass to the other.
+cleanRule="$(dirname "$(readlink -f "$0")")/../../scripts/clean_worktree.py";
+python3 "${cleanRule}" "$(git rev-parse --show-toplevel)";
+ruleStatus=$?;
+[ "${ruleStatus}" -ne 1 ] || fail "working tree is not clean; commit or remove these first";
+[ "${ruleStatus}" -eq 0 ] || fail "cannot run the clean rule (${cleanRule}): exit ${ruleStatus}; merge refused";
 if git merge-base --is-ancestor "${base}" HEAD; then
 	echo "OK: ${base} is already in ${branch}; nothing to merge.";
 	exit 0;

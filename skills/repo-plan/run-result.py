@@ -2,20 +2,24 @@
 """Judge one headless worker run, for the planning session (main checkout).
 
 Usage: python3 run-result.py <topic> [<run>] [--wait]
-  <run>   default: the topic's current run (hooks/lib/runstate.py status: the highest record or file number)
-  --wait  read the status again every status_wait_poll_seconds (budget run_state) until the run is
-          ended, an orphan, unknown or absent (runstate.WAIT_ENDS), then print (run it with
-          run_in_background; never check the worker's PID). A run that dies without its exit file turns
-          orphan, so the wait always ends
+  <run>   default: the topic's current run (the pointer <main>/.hook-only/status/<topic>.current.json)
+  --wait  read the published status of the run it started on again every status_wait_poll_seconds (budget
+          run_state) until the run is ended, an orphan, unknown or absent (published_status.WAIT_ENDS), then print
+          (run it with run_in_background; never check the worker's PID). A run whose last sign of life is older than
+          heartbeat_interval_seconds x orphan_missed_beats_count reads as a suspected orphan, so the wait always ends
 
-Output (migration step 3 of the run record: a display reader; nothing decides on it): first runstate.agent
-with runstate.detail, the status's KEY lines (PHASE, BUSY, RESUMABLE, TODO, ...), the line for people, the
+The status is the one the hooks published (published_status.py: <main>/.hook-only/status/<topic>.<run>.json, written
+by hooks/lib/runstate.py at every record write and heartbeat); this script imports nothing from hooks/, which a
+sandboxed session can't read. A missing or unusable file prints `PHASE: unknown` and `status file: <path>: <why>`.
+
+Output (a display reader; nothing decides on it): first the published agent text
+(runstate.agent with runstate.detail), the status's KEY lines (PHASE, BUSY, RESUMABLE, TODO, ...), the line for people, the
 evidence and what the run's evidence files say (verify, verifier, merge, the next run, every run's result
 line); then this script's own lines: the run's numbers and Cost row (judge() below, which cost-history.py
 import also uses), what to do next (Next:, from the status's claude part and exit reason), on `done` the
-worktree's diff of .claude and .mcp.json, and the worker's result text to relay. The status is read-only and
-replaces reading exit-<n>, auto-, merge-, verify- and verifier- files here; judge() and its helpers below
-still read today's files for the cost (cost-history.py imports them).
+worktree's diff of .claude and .mcp.json, and the worker's result text to relay. The status replaces reading
+exit-<n>, auto-, merge-, verify- and verifier- files here; judge() and its helpers below still read the run files
+for the cost (cost-history.py imports them).
 
 judge() reads <main>/../worktrees/<topic>/.hook-only/runs/: start-<n>, exit-<n> ("<code> <time>"),
 est-<n>.json (the estimate worker-control.py recorded at launch/resume; "mode": "merge" for a merge
@@ -33,8 +37,8 @@ What main() prints from runstate.detail: the next-run decision (auto-<n>.json: "
 that run already started, wait on it instead of acting; "refused" -> why), the real-data checks
 (verify-<n>.json, verifier-<n>.json) and the automatic merge (merge-<n>.json: "merged" with its commit, or
 "refused" with why). A topic auto-finish.py closed after an automatic merge has no worktree any more:
-runstate reads <main>/.hook-only/archive/<topic>/ instead (also while --wait is polling). runNumbers() is used
-by cost-history.py.
+auto-finish publishes its status again from <main>/.hook-only/archive/<topic>/ (archived: true), which this script
+reads (also while --wait is polling). runNumbers() is used by cost-history.py.
 """
 import glob
 import json
@@ -45,12 +49,12 @@ import sys
 import time
 from datetime import datetime
 
-HOME_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-sys.path.insert(0, os.path.join(HOME_ROOT, "hooks", "lib"))  # homepath
-import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
+HERE = os.path.dirname(os.path.realpath(__file__))
+# Only config/ and this skill's own files, never hooks/: this runs in the sandbox, where hooks/ is closed.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "config"))  # homeconfig
+sys.path.insert(0, HERE)  # published_status
 import homeconfig  # noqa: E402
-import runstate  # noqa: E402
-import wt_topics  # noqa: E402
+import published_status  # noqa: E402
 
 NEXT = {
 	"NO RESULT": "Tell the user the exit code (90: run `claude auth login` in an outside terminal), then `wt resume <topic>`.",
@@ -91,8 +95,14 @@ def mainDirOf():
 	return os.path.dirname(commonDir)
 
 
-def worktreeOf(topic):
-	return str(wt_topics.worktreeOf(mainDirOf(), topic))
+def now():
+	"""The clock the reader's liveness rule reads (tests replace it)."""
+	return datetime.now().astimezone()  # pragma: no cover -- every test replaces now()
+
+
+def worktreeOf(mainDir, topic):
+	"""<main>/../worktrees/<topic>, where `wt` puts the topic's worktree (hooks/lib/wt_topics.py worktreeOf)."""
+	return os.path.join(os.path.dirname(mainDir), "worktrees", topic)
 
 
 def runNumbers(runsDir):
@@ -104,7 +114,7 @@ def runNumbers(runsDir):
 def lastFile(runsDir, run):
 	"""The run's newest claude -p output: the file with the highest total_cost_usd (cumulative for the
 	session). Not "the highest compact file": a run without a STATUS line gets no final compact, so its
-	result file is newer (seen in a real run: compact-1-2 $4.34, result-1 $5.36)."""
+	result file is newer."""
 	paths = [os.path.join(runsDir, f"result-{run}.json")]
 	paths += glob.glob(os.path.join(runsDir, f"compact-{run}-*.json"))
 	paths += glob.glob(os.path.join(runsDir, f"phase-{run}-*.json"))
@@ -186,7 +196,7 @@ def costCells(r):
 		"actMin": fmt(r["minutes"], 1), "note": note}
 
 
-WAIT_AGAIN = "`python3 ~/.claude/skills/repo-plan/run-result.py {topic} {run} --wait`"
+WAIT_AGAIN = "`bash ~/.claude/scripts/run-result.sh {topic} {run} --wait`"
 AUTOMATIC = {
 	"fix": "Automatic fix run: run {run} started by the hook (estimate {minutes} min, ${usd}): the real data showed "
 	"the branch wrong, so the worker handles the findings as review findings; its STATUS: done goes through the "
@@ -206,7 +216,7 @@ NOT_ENDED = (
 
 
 def kindOf(status):
-	"""The verdict NEXT is keyed on, from the status's claude part and exit reason (judge()'s order)."""
+	"""The verdict NEXT is keyed on, from the published status's claude part and exit reason (judge()'s order)."""
 	claude = status.get("claude") or {}
 	if not claude:
 		return "NO RESULT"
@@ -220,7 +230,7 @@ def kindOf(status):
 
 
 def costLines(runsDir, run):
-	"""The run's numbers and its Cost row (judge(): today's files, as cost-history.py import reads them)."""
+	"""The run's numbers and its Cost row (judge(): the run files, as cost-history.py import reads them)."""
 	r = judge(runsDir, run) if runsDir else None
 	if r is None:
 		return []
@@ -275,14 +285,14 @@ def nextLines(status, found, topic):
 	return lines
 
 
-def readStatus(mainDir, topic, run, wait):
-	"""The status of run (None: the current one), waiting as --wait says (module doc)."""
-	status = runstate.status(mainDir, topic, run=run)
-	run = status["run"]  # the wait stays on this run; an automatic next run is a wait of its own
-	while wait and status["phase"] not in runstate.WAIT_ENDS:
-		time.sleep(runstate.settings()["status_wait_poll_seconds"])
-		status = runstate.status(mainDir, topic, run=run)
-	return status
+def readView(mainDir, topic, run, wait):
+	"""The View of run (None: the current one), waiting as --wait says (module doc)."""
+	view = published_status.read(mainDir, topic, run, now())
+	pinned = view.doc["run"] if view.doc else run  # the wait stays on this run; an automatic next run is a wait of its own
+	while wait and view.phase not in published_status.WAIT_ENDS:
+		time.sleep(published_status.pollSeconds())
+		view = published_status.read(mainDir, topic, pinned, now())
+	return view
 
 
 def main():
@@ -290,31 +300,33 @@ def main():
 	if not args or len(args) > 2:
 		sys.exit("usage: python3 run-result.py <topic> [<run>] [--wait]")
 	topic = args[0]
-	worktree = worktreeOf(topic)
-	status = readStatus(mainDirOf(), topic, int(args[1]) if len(args) == 2 else None, "--wait" in sys.argv)
-	found = runstate.detail(status, text=False)
-	print(runstate.agent(status, found))
+	mainDir = mainDirOf()
+	view = readView(mainDir, topic, int(args[1]) if len(args) == 2 else None, "--wait" in sys.argv)
+	print(view.text)
 	print()
-	if status["phase"] == "none":
+	doc = view.doc
+	if doc is None:
+		return
+	if view.phase == "none":
 		print(f"Next: {topic} has no run yet (no run record and no run files, in its worktree or its archive).")
 		return
-	if status["phase"] != "ended":
-		print(NOT_ENDED.format(topic=topic, run=status["run"], phase=status["phase"]))
+	if view.phase != "ended":
+		print(NOT_ENDED.format(topic=topic, run=doc["run"], phase=view.phase))
 		return
-	for line in costLines(status["runs_dir"], status["run"]) + nextLines(status, found, topic):
+	for line in costLines(doc["runs_dir"], doc["run"]) + nextLines(doc, doc["detail"], topic):
 		print(line)
-	kind = kindOf(status)
-	if kind == "STATUS: done" and status["archived"]:
+	kind = kindOf(doc)
+	if kind == "STATUS: done" and doc["archived"]:
 		print("Changes to .claude / .mcp.json: none merged (auto-merge holds .claude/ for a person); the worktree was "
 			f"archived and removed after the automatic merge (<main>/.hook-only/archive/{topic}/).")
 	elif kind == "STATUS: done":
+		worktree = worktreeOf(mainDir, topic)
 		base, why = homeconfig.integrationBase(worktree)
 		diff = git(worktree, "diff", "--stat", f"{base}..HEAD", "--", ".claude", ".mcp.json") if base else f"(unknown: {why})"
 		print("Changes to .claude / .mcp.json: " + (diff or "none"))
-	text = (runstate.detail(status).get("result") or {}).get("text")
-	if text:
+	if doc["detail_text"]:
 		print("--- result ---")
-		print(text)
+		print(doc["detail_text"])
 
 
 if __name__ == "__main__":

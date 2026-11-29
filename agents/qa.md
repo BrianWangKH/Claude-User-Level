@@ -8,6 +8,9 @@ tools: Read, Grep, Glob, Bash, Write, Edit
 skills:
   - agent-common
   - qa-notes
+  - principles
+  - principles-builder
+  - clean-code
 ---
 
 You are the QA engineer. Follow the global and project `CLAUDE.md`, `agent-common`, and the project notes preloaded above (test style, framework pitfalls, how to run tests).
@@ -36,3 +39,5 @@ When the code reviewer reports test gaps, add tests the same way, and report whi
 ## Report
 
 Header (agent-common, Report): `STATUS:`. Then files created or changed, test counts (pass / fail / errors), confirmation that everything parses, contract decisions, open questions.
+
+Run the root checklists (skill `principles`) and `principles-builder` (checklist `fix`) at your decisions and put the blocks in your report after the header.

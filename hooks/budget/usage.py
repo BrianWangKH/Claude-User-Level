@@ -15,7 +15,8 @@ subagent_budget.py, subagent-cost.py, worker-progress.py and dispatch_guard.py.
   parse as one JSON object (a last line whose newline isn't written yet) count too, but the returned
   state's offset stays before them, so the next read reads them again. Requests are keyed, so that is
   harmless for them; onEntry would see the line twice, so a caller with onEntry reads on from a
-  non-final state (subagent-cost.readTranscript). Without final such a line waits for its newline.- totals(reqs) -> the four raw token counts summed, plus "requests".
+  non-final state (subagent-cost.readTranscript). Without final such a line waits for its newline.
+- totals(reqs) -> the four raw token counts summed, plus "requests".
 - usd(reqs, table) -> (USD, requests of a model missing from the price table), priced by prices.py.
 - transcriptOf(data): the agent's own transcript: agent_transcript_path when the input has it (Claude
   Code gives it at SubagentStop), else <session>/subagents/agent-<agent_id>.jsonl derived from

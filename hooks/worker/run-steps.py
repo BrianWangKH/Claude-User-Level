@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """run-worker.sh's steps (hooks/lib/runstate.py): every decision the wrapper makes about its run, and every fact it
-hands to the run record. Migration step 2 (dual write): each fact goes into the record next to today's runs/
-files. Migration step 6: the claude calls' order (PHASE turns, compactions, the budget left) and the whole wrap-up
+hands to the run record. Each fact goes into the record next to the runs/
+files (dual write). The claude calls' order (PHASE turns, compactions, the budget left) and the whole wrap-up
 (verify, verifier, merge, next run, finish, queue tick) are decided here, each wrap-up step idempotent and safe to
 run again; run-worker.sh only starts claude as told, keeps the heartbeat and traps its own exit.
 
@@ -24,12 +24,15 @@ Usage: run-steps.py <command> <worktree> <run> [args]
                                       most --max-phases times; after a `STATUS:` turn one final /compact. Each call
                                       gets what is left of --usd for the run (total_cost_usd is cumulative for the
                                       session); with less than home.json budget worker_call_budget_min_usd left a call counts as made with exit code 99
-                                      (a line in the stderr log), never started. No further call after a stop or an
+                                      (a line in the stderr log), never started. Every call gets
+                                      `--add-dir <home.json hooks headless_tmp_root>/<T>`, created first and refused
+                                      unless this user's own real directory (topicTmpDir, headless_tmp.ownTmpDir).
+                                      No further call after a stop or an
                                       error, but a run stopped right after a PHASE turn keeps that turn as its result.
                                       A call the watcher cut after its final STATUS turn (run_ending.isCut on the
                                       output: its result leads with a STATUS line) ends the claude part with run code 0
                                       and that turn as the result, without the final compact (its total_cost_usd is
-                                      unknown); a stopped run reads stopped with claude's exit code, as before
+                                      unknown); a stopped run reads stopped with claude's exit code
   invocation <kind> <file> <started_at> <code> <base_usd>
                                       one claude invocation ended (kind main, continue, compact, final-compact); when
                                       the watcher cut it (run_ending.cutOf: this file and start), its output file is
@@ -44,7 +47,10 @@ Usage: run-steps.py <command> <worktree> <run> [args]
                                       by ending_idle_max_seconds of waiting, it writes the cut record, sends TERM, and
                                       KILL after ending_kill_grace_seconds. A pause or a PHASE turn never counts, so
                                       every mid-run wait (a background reviewer, work pending at a phase end) is
-                                      claude's own
+                                      claude's own. While no final STATUS turn is recorded it also checks the run's
+                                      age: past the record's estimate.cap_minutes since process.started_at, the person
+                                      gets one run-overtime event per run (notices.overtime: the run, its start,
+                                      its cap; nothing from hook-read-only); no signal. The wrapper's /compact calls have no watcher, so they aren't covered
   claude-ended <code> <stopped 0|1> [--topic T]
                                       the run's last claude invocation ended; with --topic also the person's event
                                       (wt_events.py emit run-ended, when WT_MAIN_DIR is set)
@@ -80,7 +86,7 @@ Usage: run-steps.py <command> <worktree> <run> [args]
   wrapper-exit <status> [--reason R --code C] [--signal S]
                                       the wrapper's EXIT trap: process exit, the run's exit when it reached one of
                                       its ends (reason) and the wrap-up didn't write it already (an early end: not
-                                      logged in, a config error), then the record's story compared with today's
+                                      logged in, a config error), then the record's story compared with the run
                                       files (status-diverged once per difference; needs the main checkout,
                                       WT_MAIN_DIR through homeconfig.env)
 Wrap-up steps (runstate.STEP_ORDER), each recorded as steps.<name> {state, attempt, runner_pid, started_at,
@@ -99,7 +105,7 @@ merged: the finish skipped as not merged follows) and when `step <name>` names i
 verifier.py, auto-merge.py and worker-control.py write their own outcome; a program that exits while its step is
 still running leaves it failed, reason "exited without an outcome (exit N | signal N)", unless it exited 0 having
 written its file of today (then the step is read from that file) or found nothing to do (verify: no spec; verifier:
-no verifier section, verify not passed). The rules each step runs by (the wrapper's before step 6):
+no verifier section, verify not passed). The rules each step runs by:
   verify, verifier  claude's run ended `STATUS: done` (the first line of result-<run>.json starts so), not stopped,
                     exit 0, and <main>/plans/verify/<topic>.json exists; verifier.py decides itself whether its
                     section and the first layer let it start. A verifier that could not judge (its ERROR) leaves
@@ -128,27 +134,29 @@ its wrap-up for the person (runstate.wrapupLeft): `wt wrapup` continues it (--co
 once more as the claims allow (a done step never again, a failed one within step_attempts_max); automatic triggers
 never do (the reconciler classes a stopped run nothing), and the exit stays stopped. A continued wrap-up that
 leaves steps owed with every attempt used tells the person once per run (step-at-limit, reconciler.tellLimitOnce).
-Time limits (worker self-repair 3c): each step started records its limit (step_history.stepLimit: the median of
-the step's recent durations in this repository x step_limit_factor, or the step's default with fewer than
-step_limit_min_samples_count of them). verify, next and queue_tick: a program still running at its limit is ended
+Time limits: each step started records its limit, the step's step_limit_default_seconds
+(step_history.defaultLimit, lenient on purpose: each step's program enforces its own timeouts, so this is a backstop
+and history never shortens it). verify, next and queue_tick: a program still running at its limit is ended
 (its process group: TERM, KILL after step_kill_grace_seconds; never run-steps.py itself) and the step is failed
 ("exceeded <n> min, from <basis>") with the person's step-failed event, retried like any failed step; never a
 success. The verifier keeps its own timeout (the limit only reports, B1). The merge is never ended (a merge cut short
-can leave the main checkout half merged): at its limit the person's event merge-slow, once, and the wait goes on.
+can leave the main checkout half merged): after the slow threshold (step_history.mergeSlowLimit: the median of the
+earlier real merges x step_limit_factor, or the default with too few of them) the person's event merge-slow, once,
+and the wait goes on.
 A step this runner closes failed (its program exited without an outcome, or run-steps.py's own action raised) is
 also the person's step-failed event (wt_events.py, in the main checkout). A wrap-up that crashes outside its steps
 ends the run wrapup-failed (runstate.recordWrapupFailed, with the error: not an orphan) and is the person's
 wrapup-failed event (which also says so when that record write failed: the run then reads as an orphan); its steps left stay owed, and the wrap-up run again (`wt wrapup`) continues and writes the
 run's real end over it. Any other command that crashes is a stderr line and a hook-failed event (once per distinct
 error), for `step` also step-failed.
-The follow-up programs are the person's home hooks (~/.claude/hooks), as the wrapper always called them. A run whose
+The follow-up programs are the person's home hooks (~/.claude/hooks), and no other. A run whose
 record ended otherwise (orphan-closed, launch-failed, not-logged-in, config-error, superseded) runs no wrap-up step.
 A run whose record file exists but can't be read (or the record layer can't load) runs no step either: wrapup and
 step refuse with a stderr line and the person's wrapup-failed event, exit 1; only a run without a record file (one
-started before the record, or by hand) runs its steps once each without bookkeeping.
-Reads: the run's record and today's files in the worktree's runs component, the main checkout's verify spec, the
+recorded without a run record, or started by hand) runs its steps once each without bookkeeping.
+Reads: the run's record and the run files in the worktree's runs component, the main checkout's verify spec, the
 merge decision files, the archive's finish.json.
-Writes: the record (runstate, under its lock), the heartbeat, today's exit-<run> and the phase-/result- files of the
+Writes: the record (runstate, under its lock), the heartbeat, the exit-<run> and the phase-/result- files of the
 claude calls (a PHASE turn renamed, a stopped run's result, a cut call's output rewritten), the cut record
 (run_ending), the run-divergence state and events in the worktree's
 stream (run-ended, status-diverged, hook-failed), the person's events in the main checkout (wt_events.py:
@@ -159,7 +167,7 @@ where the final message is). Exit 0, also when a record write or a step failed (
 on the record; a failed step is in the record); 1: the command crashed (told as above); 2: usage, or a wrap-up
 whose exit code is unknown.
 Fails: open — the wrapper's run never waits on the record: a record write that fails is a hook-failed event, told
-once, and the steps then run as the wrapper ran them (each once, no bookkeeping); a wrap-up step that fails is
+once, and the steps then run each once, with no bookkeeping; a wrap-up step that fails is
 recorded failed and the later steps still run.
 """
 
@@ -179,6 +187,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
 import clock  # noqa: E402
+import headless_claude  # noqa: E402
+import headless_tmp  # noqa: E402
 import homeconfig  # noqa: E402
 import hookio  # noqa: E402
 import hookonly  # noqa: E402
@@ -190,11 +200,11 @@ import statefile  # noqa: E402
 import step_history  # noqa: E402
 
 SOURCE = "run-steps"
-# Today's files of a run live in this component of the worktree's state directory: the wrapper's fixed layout
+# The files of a run live in this component of the worktree's state directory: the wrapper's fixed layout
 # (the record's component is the same directory, config/registry/state-registry.json), so the claude calls and the wrap-up
 # never depend on the record layer loading.
 RUNS = "runs"
-HOME_HOOKS = Path.home() / ".claude" / "hooks"  # the follow-up programs, as run-worker.sh always called them
+HOME_HOOKS = Path.home() / ".claude" / "hooks"  # the follow-up programs
 SCRIPTED_RULES = "~/.claude/skills/feature-flow/scripted.md"
 COMPACT_PROMPT = (
 	"/compact Keep: the topic and plans/{topic}.md, the branch, the phase just finished and the next step, commit "
@@ -219,7 +229,9 @@ DECISION_FILES = {"verify": "verify", "verifier": "verifier", "merge": "merge", 
 STOP_SIGNALS = {signal.SIGINT: "INT", signal.SIGTERM: "TERM"}
 # Steps whose program is ended at its time limit; the merge only tells (merge-slow), the verifier has its own.
 ENDED_AT_LIMIT = ("verify", "next", "queue_tick")
-CHILD = {"process": None}  # the step program running now (callProgram), so a stop reaches its own session
+# The step program running now (callProgram), so a stop reaches its own session; "pending": the stop (signal number)
+# that came while the program was being started, before "process" was set (callProgram passes it on).
+CHILD = {"process": None, "pending": None}
 COMMANDS = (
 	"started",
 	"main-head",
@@ -300,7 +312,7 @@ def addArguments(name, sub):
 		sub.add_argument("started_at")
 
 
-# -- the record's facts (migration step 2) -----------------------------------------------------------------
+# -- the record's facts -----------------------------------------------------------------
 
 
 def beat(root, run):
@@ -308,7 +320,7 @@ def beat(root, run):
 
 
 def compare(root, run, mainDir):
-	"""The record's story against today's files, once the run has its exit (run-steps wrapper-exit)."""
+	"""The record's story against the run files, once the run has its exit (run-steps wrapper-exit)."""
 	record, _problem = runstate.readRecord(root, run)
 	topic = (record or {}).get("topic") or os.path.basename(root)
 	differences = runstate.compareStories(mainDir, topic, run)
@@ -354,8 +366,12 @@ def callProgram(argv, limitSeconds=None, onSlow=None, onStart=None):
 	raised. onStart(pid) right after the start (the step record's program_pid)."""
 	sys.stdout.flush()
 	sys.stderr.flush()
+	CHILD["pending"] = None
 	child = subprocess.Popen(argv, start_new_session=True)
 	CHILD["process"] = child
+	if CHILD["pending"] is not None:  # a stop came while it was starting: the handler had no child to pass it to
+		with contextlib.suppress(ProcessLookupError, PermissionError):
+			os.killpg(child.pid, CHILD["pending"])
 	if onStart is not None:
 		onStart(child.pid)
 	try:
@@ -373,7 +389,7 @@ def callProgram(argv, limitSeconds=None, onSlow=None, onStart=None):
 		CHILD["process"] = None
 
 
-# -- today's files of the run ------------------------------------------------------------------------------
+# -- the run files ------------------------------------------------------------------------------
 
 
 def runsOf(root):
@@ -402,7 +418,7 @@ def compactFile(root, run, k):
 
 
 def resultText(path):
-	"""The worker's text in a claude output file, stripped as the wrapper always read it ('' when unreadable)."""
+	"""The worker's text in a claude output file, stripped ('' when unreadable)."""
 	data, _error = runstate.readObject(path)
 	return str((data or {}).get("result") or "").strip()
 
@@ -421,7 +437,7 @@ def leadsWith(path, value):
 	"""Whether the turn's first line is `STATUS: <value>...` written exactly (report_header.leading): the wrapper's
 	`STATUS: <value>*` test of the first line, the value in either case (R2's upper-case enum, as worker-stop.py and
 	run_ending.isStatusText accept it; runstate.workerStatus reads it the same way). A value followed by more text on that line
-	counts, as it always did."""
+	counts."""
 	found = report_header.leading(resultText(path))
 	return bool(found) and found[0] == "STATUS" and found[1].lower().startswith(value)
 
@@ -485,7 +501,7 @@ def phaseCount(root, run):
 	return max(numbers, default=0)
 
 
-# -- next-invocation: the claude calls of one run (migration step 6) -----------------------------------------
+# -- next-invocation: the claude calls of one run -----------------------------------------
 
 
 def scriptedFlow(root, run):
@@ -498,10 +514,19 @@ def scriptedFlow(root, run):
 
 
 def remainingUsd(root, run, usd, base):
-	"""What is left of the run's USD as the wrapper always printed it (two decimals, never below 0)."""
+	"""What is left of the run's USD (two decimals, never below 0)."""
 	last = newestOutput(root, run)
 	spent = (costOf(last) if last else base) - base
 	return f"{max(usd - spent, 0):.2f}"
+
+
+def topicTmpDir(topic):
+	"""The topic's own temp directory, created and checked: <hooks.headless_tmp_root with the uid>/<topic>
+	(headless_tmp.ownTmpDir: never the shared root, a symlink or another user's directory); StepError otherwise."""
+	try:
+		return headless_tmp.ownTmpDir(topic)
+	except headless_tmp.TmpDirError as error:
+		raise StepError(f"--topic {topic!r}: {error}; no temp directory for the worker") from error
 
 
 def invocation(args, root, kind, file, prompt, code):
@@ -512,6 +537,8 @@ def invocation(args, root, kind, file, prompt, code):
 		print(f"run-worker: run {args.run} budget used up before: {prompt[:40]}", file=sys.stderr)
 		return decide(args, root, kind, BUDGET_EXIT_CODE, code)
 	claudeArgs = ["-p", prompt, "--permission-mode", "auto", "--max-budget-usd", budget, "--output-format", "json"]
+	claudeArgs += ["--add-dir", topicTmpDir(args.topic)]
+	claudeArgs += headless_claude.flags()  # settings from user and project only, no MCP servers (headless_claude)
 	claudeArgs += ["--session-id" if kind == "main" and args.mode == "new" else "--resume", args.session]
 	if args.agent:
 		claudeArgs += ["--agent", args.agent]
@@ -586,6 +613,54 @@ def endProcess(pid, startTicks, graceSeconds, pollSeconds):
 		os.kill(pid, signal.SIGKILL)
 
 
+def tellOvertime(root, run):
+	"""The person's run-overtime event, once per run (runstate.recordNotice overtime), when the run is past the
+	cap_minutes of its record since its wrapper started. Report only: no signal. True once nothing is left to tell."""
+	record = readRecord(root, run)[0] or {}
+	started = runstate.parseStamp((record.get("process") or {}).get("started_at"))
+	cap = (record.get("estimate") or {}).get("cap_minutes")
+	if started is None or not runstate.isNumber(cap):
+		return False
+	now = clock.now()
+	minutes = (now - started).total_seconds() / 60
+	if minutes <= cap:
+		return False
+	mainDir = wrapperMainDir()
+	if mainDir and runstate.recordNotice(root, run, "overtime"):
+		import wt_events
+
+		topic = record.get("topic") or os.path.basename(root)
+		wt_events.emit(mainDir, "run-overtime", topic, f"run {run}: claude still runs {int(minutes)} min after the "
+			f"start ({record['process']['started_at']}), past its cap of {cap:g} min; nothing was stopped "
+			f"(`wt status {topic}`)")
+	return True
+
+
+def overtimeChecked(root, run):
+	"""tellOvertime, never ending the watcher: a failure is told on stderr and not tried again."""
+	try:
+		return tellOvertime(root, run)
+	except Exception as error:
+		print(f"run-steps: run {run}: running past its cap is not checked ({type(error).__name__}: {error})",
+			file=sys.stderr)
+		return True
+
+
+def keepWatchPoll(root, args, polls):
+	"""The pass count of the watcher's loop (run_ending.recordWatchPoll), for whoever waits on it; a failed write
+	never stops the watcher (it is told once per distinct error, as the record writes are)."""
+	try:
+		run_ending.recordWatchPoll(root, args.run, startedAt=args.started_at, polls=polls)
+	except Exception as error:
+		try:
+			first = hookio.recordFailureAt(root, SOURCE, error)
+		except Exception:
+			first = True
+		if first:
+			print(f"run-steps: run {args.run}: the watcher's poll count was not written ({type(error).__name__}: {error})",
+				file=sys.stderr)
+
+
 def watch(args, root):
 	"""The watcher of one worker call (module doc, watch). A pid that isn't the claude the wrapper started (its
 	start time differs from the one handed over, or none was) is never signalled: claude's own wait then applies."""
@@ -595,8 +670,14 @@ def watch(args, root):
 	if startTicks is None or not sameProcess(args.pid, startTicks):
 		print(f"run-steps: run {args.run}: pid {args.pid} is not the claude this call started; no watcher", file=sys.stderr)
 		return 0
+	overtimeDone = False
+	polls = 0
 	while sameProcess(args.pid, startTicks):
+		polls += 1
+		keepWatchPoll(root, args, polls)
 		turn = run_ending.finalTurn(root, args.run, args.started_at)
+		if turn is None and not overtimeDone:
+			overtimeDone = overtimeChecked(root, args.run)
 		if turn is not None and run_ending.idleSeconds(turn) >= idleMax:
 			run_ending.recordCut(
 				root, args.run, file=args.file, startedAt=args.started_at, turn=turn, idleMaxSeconds=idleMax
@@ -676,7 +757,7 @@ def announce(root, run, topic, code, stopped):
 	)
 
 
-# -- the wrap-up (migration step 6) --------------------------------------------------------------------------
+# -- the wrap-up --------------------------------------------------------------------------
 
 
 class Wrap:
@@ -721,7 +802,9 @@ class Wrap:
 		"""A stop of the run (module doc): the step program running now gets the same signal in its own session."""
 		self.stopped = True
 		child = CHILD["process"]
-		if child is not None and child.poll() is None:
+		if child is None:
+			CHILD["pending"] = CHILD["pending"] or signum
+		elif child.poll() is None:
 			with contextlib.suppress(ProcessLookupError, PermissionError):
 				os.killpg(child.pid, signum)
 
@@ -737,12 +820,26 @@ def recordProgram(wrap, name, pid):
 			reconciler.startTicks(pid))
 
 
+def recordSlowLimit(wrap, name, seconds):
+	"""The limit the step's slow alert is armed with (runstate.recordStepSlowLimit): what the record shows a watcher."""
+	if wrap.bookkeeping:
+		runstate.dualWrite(wrap.root, SOURCE, runstate.recordStepSlowLimit, wrap.run, name, seconds)
+
+
+def recordWaiting(wrap, name, held, on):
+	"""While step name waits for step held (run-steps.py waitForEarlierSteps): runstate.recordWrapupWait sets the
+	run's wrapup_wait, on=False clears it."""
+	if wrap.bookkeeping:
+		change = runstate.recordWrapupWait if on else runstate.clearWrapupWait
+		runstate.dualWrite(wrap.root, SOURCE, change, wrap.run, *((name, held) if on else ()))
+
+
 def stepLimit(wrap, name):
-	"""(seconds, basis) of step name's time limit (step_history.stepLimit; the main checkout's history); (None,
-	why) when the settings it needs can't be read: the step then runs without a limit, as before 3c (a stderr line),
+	"""(seconds, basis) of step name's time limit (step_history.defaultLimit); (None,
+	why) when the settings it needs can't be read: the step then runs without a limit (a stderr line),
 	since the wrapper's run never depends on its settings loading."""
 	try:
-		return step_history.stepLimit(wrap.mainDir, name)
+		return step_history.defaultLimit(name)
 	except (homeconfig.ConfigError, KeyError, OSError, TypeError, ValueError) as error:
 		text = f"{type(error).__name__}: {error}"[:200]
 		print(f"run-steps: step {name} of run {wrap.run} runs without a time limit: {text}", file=sys.stderr)
@@ -754,7 +851,7 @@ def stepLimit(wrap, name):
 
 
 def claim(wrap, name, force, again, limitSeconds=None):
-	"""startStep for this runner: {"attempt": n}, {"skip": why}, or None (no bookkeeping: run as before)."""
+	"""startStep for this runner: {"attempt": n}, {"skip": why}, or None (no bookkeeping: run without it)."""
 	if not wrap.bookkeeping:
 		return None
 	return runstate.dualWrite(
@@ -981,10 +1078,12 @@ def heldUntil(step, name):
 def waitForEarlierSteps(wrap, name):
 	"""Wait while a step before name runs under another live runner or its own program (module doc), so name never
 	decides on a step still running; bounded by heldUntil, ended by a stop of this run. A wait that can't be judged
-	(the record or the settings can't be read) is a stderr line and the step goes on, as before the wait existed."""
+	(the record or the settings can't be read) is a stderr line and the step goes on.
+	The run's wrapup_wait says who waits for what from the first held read until the wait ends."""
 	if not wrap.bookkeeping:
 		return
 	earlier = runstate.STEP_ORDER[: runstate.STEP_ORDER.index(name)]
+	told = False
 	try:
 		while not wrap.stopped:
 			steps = ((readRecord(wrap.root, wrap.run)[0] or {}).get("steps")) or {}
@@ -997,10 +1096,16 @@ def waitForEarlierSteps(wrap, name):
 				print(f"run-steps: step {name} of run {wrap.run} goes on while step {held[0]} still runs elsewhere "
 					f"(past its limit, or its start can't be read)", file=sys.stderr)
 				return
+			if not told:
+				told = True
+				recordWaiting(wrap, name, held[0], True)
 			time.sleep(runstate.settings()["status_wait_poll_seconds"])
 	except (homeconfig.ConfigError, KeyError, OSError, TypeError, ValueError) as error:
 		print(f"run-steps: step {name} of run {wrap.run} doesn't wait for the steps before it: "
 			f"{type(error).__name__}: {error}", file=sys.stderr)
+	finally:
+		if told:
+			recordWaiting(wrap, name, None, False)
 
 
 def runStep(wrap, name, force=False, again=False):
@@ -1034,8 +1139,10 @@ def runStep(wrap, name, force=False, again=False):
 				personEvent(wrap, "queue-failed", f"queue tick after run {wrap.run}'s wrap-up: {outcome['reason']} "
 					f"(stderr-{wrap.run}.log)")
 		elif name == "merge":
-			afterProgram(wrap, name, callProgram(what, limitSeconds,
-				None if limitSeconds is None else lambda: mergeSlow(wrap, limitSeconds, basis),
+			slowSeconds, slowBasis = step_history.mergeSlowLimit(wrap.mainDir)
+			recordSlowLimit(wrap, name, slowSeconds)
+			afterProgram(wrap, name, callProgram(what, slowSeconds,
+				None if slowSeconds is None else lambda: mergeSlow(wrap, slowSeconds, slowBasis),
 				lambda pid: recordProgram(wrap, name, pid)))
 		else:
 			afterProgram(wrap, name, callProgram(what, limited, onStart=lambda pid: recordProgram(wrap, name, pid)))
@@ -1125,7 +1232,7 @@ def wrapupFailed(args, root, error):
 
 def unreadableRecord(wrap):
 	"""Why no step may run (the run's record file exists but can't be read, or the record layer can't load), None
-	when the record is usable or there is no record file (a run before the record runs without bookkeeping)."""
+	when the record is usable or there is no record file (a run started without a run record runs without bookkeeping)."""
 	if wrap.record is not None or wrap.problem is None:
 		return None
 	return f"run {wrap.run}'s run record can't be read ({wrap.problem}): no wrap-up step runs"
@@ -1183,7 +1290,7 @@ def tellUsedUp(wrap):
 
 def staleStopSkip(wrap, name):
 	"""Whether step name was skipped as stopped and this wrap-up is not stopped (`wt wrapup` continuing a stop during
-	the wrap-up, Wrap): that skip no longer holds, so the step is evaluated again (a done step never is)."""
+	the wrap-up, Wrap): that skip does not hold, so the step is evaluated again (a done step never is)."""
 	return not wrap.stopped and wrap.bookkeeping and runstate.skippedAsStopped(currentStep(wrap, name))
 
 
@@ -1193,6 +1300,31 @@ def personForced(wrap, name):
 	if name == "next":
 		return not (step.get("state") == "done" and step.get("outcome") in runstate.NEXT_RUNS)
 	return not (step.get("state") == "done" and step.get("outcome") == LAUNCHED)
+
+
+def verifyOwed(wrap):
+	"""Whether the verify step ended (done or failed) without PASS."""
+	verify = currentStep(wrap, "verify")
+	return verify.get("state") in ("done", "failed") and verify.get("outcome") != "PASS"
+
+
+def verifierOwed(wrap):
+	"""Whether the spec has a verifier section and the verifier step didn't PASS."""
+	spec, _error = runstate.readObject(wrap.spec()) if wrap.spec() and os.path.isfile(wrap.spec()) else (None, None)
+	return bool((spec or {}).get("verifier")) and currentStep(wrap, "verifier").get("outcome") != "PASS"
+
+
+def rerunChecks(wrap):
+	"""`wt merge` (the person's approval): a real-data check that didn't pass (a verify that is failed or not PASS, a
+	verifier not PASS while the spec has a verifier section) runs again, forced, before the merge; one that passed
+	never does, and the verifier is not run while verify still isn't PASS. The merge still requires them to pass
+	(auto-merge.py checkVerifiedFrom), nothing is loosened."""
+	if verifyOwed(wrap):
+		runStep(wrap, "verify", force=True)
+		if currentStep(wrap, "verify").get("outcome") != "PASS":
+			return
+	if verifierOwed(wrap):
+		runStep(wrap, "verifier", force=True, again=True)
 
 
 def stepCommand(args, root):
@@ -1210,6 +1342,7 @@ def stepCommand(args, root):
 	import wt_controls
 
 	try:
+		rerunChecks(wrap)
 		runStep(wrap, "merge", force=True)
 		for name in ("next", "finish"):
 			runStep(wrap, name, force=personForced(wrap, name), again=True)

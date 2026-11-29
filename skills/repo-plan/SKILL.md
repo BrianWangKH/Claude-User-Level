@@ -13,7 +13,7 @@ You are the **planning session** (global `CLAUDE.md`, "Roles"). You discuss, res
 
 Repo check (run when this skill loaded):
 
-!`python3 ~/.claude/skills/repo-plan/repo-check.py`
+!`bash ~/.claude/scripts/repo-check.sh`
 
 1. If it says `SKIP: worktree`, you are in a worktree: stop and tell the user to plan from the main checkout. Otherwise its `STATE` picks the mode below, and every `MISSING` line is a candidate topic. Re-run the command above after setup work to refresh it.
 2. The main checkout only plans and wraps up; it never develops unless the user explicitly asks.
@@ -23,14 +23,14 @@ Repo check (run when this skill loaded):
 
 ## `plans/repo-plan.md`
 
-The planning record, kept in the main checkout only (gitignored). It keeps the discussion out of the context and carries it across sessions. A new file uses the English section names below; an existing file keeps its older Chinese names (given in brackets), which mean the same sections.
+The planning record, kept in the main checkout only (gitignored). It keeps the discussion out of the context and carries it across sessions.
 
 | Section | Holds | Leaves when |
 |---|---|---|
-| `## Under discussion` (older: `## 討論中`) | open questions, research notes with source links | settled → next section, or → Not adopted |
-| `## Settled, waiting for a branch` (older: `## 已定案、待開 branch`) | settled items waiting for a worktree | its worktree plan is written and handed off: delete it here |
-| `## Not adopted` (older: `## 不採用`) | options dropped, with the reason | never (stops the same option coming back) |
-| `## Future` (older: `## 未來`) | later, not now | work starts → Under discussion |
+| `## Under discussion` | open questions, research notes with source links | settled → next section, or → Not adopted |
+| `## Settled, waiting for a branch` | settled items waiting for a worktree | its worktree plan is written and handed off: delete it here |
+| `## Not adopted` | options dropped, with the reason | never (stops the same option coming back) |
+| `## Future` | later, not now | work starts → Under discussion |
 
 Write to it as the discussion goes, not at the end.
 
@@ -51,7 +51,7 @@ Principle: test decisions and numbers, not pixels. The project `CLAUDE.md` gives
 
 ## Plan rules
 
-- Before any branch starts, settle with the user its scope, what is out of scope, and every `to be discussed` item (older plans: 「待討論」) (only goal or scope choices are `to be discussed`; everything else follows "Decide, don't ask"). `to be discussed` parts are never implemented or tested until the user answers.
+- Before any branch starts, settle with the user its scope, what is out of scope, and every `to be discussed` item (only goal or scope choices are `to be discussed`; everything else follows "Decide, don't ask"). `to be discussed` parts are never implemented or tested until the user answers.
 - Plans are `plans/<topic>.md` and test plans `plans/tests/<topic>.md`; `plans/` is gitignored. Long-term decisions go into the project docs (DESIGN, TODO) and the PR description.
 - Parallel topics must not overlap in scope; a topic that depends on unmerged work waits until it is merged.
 - In-progress work is always rebuilt from `git worktree list` and each worktree's plan, never from a separate list.
@@ -65,12 +65,12 @@ Principle: test decisions and numbers, not pixels. The project `CLAUDE.md` gives
 
 Flexibility is the point: values and lists always come from config, never hard-coded. First principle: **the temporary state must carry no risk**. Risk means, most serious first: a security risk (leaked secrets or credentials, widened permissions or access, a new exposed surface); lost, corrupted or unrecoverable data; anything sent or published outside that can't be taken back; wrong results someone would trust; a forced rewrite later; and breaking any hard rule in the project `CLAUDE.md`.
 
-For any design choice, in this order:
+For any design choice, run checklist `decide` (skills `principles` and `principles-manager`), in this order:
 
-1. Aim for the long-term best approach, designed flexibly enough to be split into stages.
+1. Aim for the long-term best approach, split into stages (D3).
 2. It feels like a hassle → it isn't split finely enough; it can't be split → the design isn't flexible enough. Redesign and split finer; neither is a question.
 3. Doing only the first stage now carries no risk → decide: build that stage with the extension point and put the later stages in TODO with how they plug in. Don't interrupt the user; record it (below).
-4. **Ask the user** only when risk-free and long-term best can't both hold:
+4. **Ask the user** only when risk-free and long-term best can't both hold (D9):
    - the best approach, even split, carries risk if only its first stage is done now; or
    - the best approach is risky now and the risk-free option isn't the long-term best.
    State the concrete risk and consequence of each option.
@@ -79,7 +79,7 @@ Common splits that need no question: how many items (records, entities, inputs) 
 
 Also decide yourself: choices with a standard answer, names, formats and internal structure. A choice that changes the product's goal or scope always goes to the user.
 
-**Record every decision you make yourself**, sub-decisions included, as you go: a row in the topic's `## Decisions` table (in `plans/repo-plan.md` `Under discussion` until the plan is written). Columns: Event (the situation) | Choice (what was chosen, and what was split off to TODO) | Reason (why, including why the chosen stage alone is risk-free); older plans name them 事件 | 選擇 | 理由. When the topic is settled, show the user the whole table at once, in the user's preferred language, before hand-off.
+**Record every decision you make yourself**, sub-decisions included, as you go: a row in the topic's `## Decisions` table (in `plans/repo-plan.md` `Under discussion` until the plan is written). Columns: Event (the situation) | Choice (what was chosen, and what was split off to TODO) | Reason (why, including why the chosen stage alone is risk-free). When the topic is settled, show the user the whole table at once, in the user's preferred language, before hand-off.
 
 ## Modes
 
@@ -110,15 +110,15 @@ Each `MISSING` item from repo-check becomes part of one docs topic (e.g. `featur
 ### Plan a feature
 
 1. Propose next topics that aren't in progress, don't overlap an active scope, and don't depend on unmerged work.
-2. Discuss until scope, out-of-scope and every `to be discussed` item are settled. Decide the class (see Classes). Settle each input's bounds and which data each state depends on; every value and list comes from config. When a rule fixes what an output holds (a report, a file, a table, an API response), the plan names its fields with their types and units, so the interface is the plan's decision, not the tests' (a plan that listed only the contents left qa to pick the report's field names). When a rule changes later, update the whole plan.
-3. Never plan on a guess. Every external fact the plan relies on (a data source's field meaning, units, cumulative vs per-period, limits, deadlines, API behaviour, and the API of every test tool and package manager the tests will use, e.g. a UI test harness's element accessors or a dependency-group default) is checked now in the official docs and cited in the plan (link + quote). Never write "the worker checks first": verification is never deferred to a later step. If the docs don't answer it, it is a `to be discussed` item for the user.
+2. Discuss until scope, out-of-scope and every `to be discussed` item are settled. Decide the class (see Classes). Settle each input's bounds and which data each state depends on; every value and list comes from config. When a rule fixes what an output holds (a report, a file, a table, an API response), the plan names its fields with their types and units, so the interface is the plan's decision, not the tests'. When a rule changes later, update the whole plan.
+3. Never plan on a guess (checklist `decide` D6). Every external fact the plan relies on (a data source's field meaning, units, cumulative vs per-period, limits, deadlines, API behaviour, and the API of every test tool and package manager the tests will use, e.g. a UI test harness's element accessors or a dependency-group default) is checked now in the official docs and cited in the plan (link + quote). Never write "the worker checks first": verification is never deferred to a later step. If the docs don't answer it, it is a `to be discussed` item for the user.
 
 ## Hand off and workers
 
 When a topic is settled (scope, out of scope and every `to be discussed` item answered): `cat ~/.claude/skills/repo-plan/handoff.md` and follow it (again after a compaction: only this file is re-attached). It covers the branch, the plan per class, the estimate, starting and waiting on the headless worker.
 
-- **A worker run ends** (the background `run-result.py --wait` notifies you): do what its `Next:` line says. It also returns when the run may have died (`PHASE: orphan`) or its state can't be read (`PHASE: unknown`): tell the user the status line and its `TODO:`; `wt status <topic>` (typed by the user) checks the process outside the sandbox, and `wt resume <topic>` checks it too: it closes a run whose process is gone (never merged) and resumes, and refuses while the process runs or can't be checked.
-- **"progress" (or the same request in the user's language):** `python3 ~/.claude/skills/repo-plan/worker-status.py <topic>`, summarised: its `PHASE:` and the line under the KEY lines say what the run is doing, `progress:` what the worker does now; quote the evidence lines instead of reading run files; never read worker transcripts.
+- **A worker run ends** (the background `run-result.py --wait` notifies you): do what its `Next:` line says. It also returns when the run may have died (`PHASE: orphan`) or its published status can't be read (`PHASE: unknown` with a `status file: <path>: <why>` line; the hooks publish it under the main checkout's `.hook-only/status/`, and a run whose last sign of life is too old shows as `PHASE: orphan`): tell the user the status line and its `TODO:`; `wt status <topic>` (typed by the user) checks the process outside the sandbox, and `wt resume <topic>` checks it too: it closes a run whose process is gone (never merged) and resumes, and refuses while the process runs or can't be checked.
+- **"progress" (or the same request in the user's language):** `bash ~/.claude/scripts/worker-status.sh <topic>`, summarised: its `PHASE:` and the line under the KEY lines say what the run is doing, `progress:` what the worker does now; quote the evidence lines instead of reading run files; never read worker transcripts.
 - Worktrees live at `<main repo>/../worktrees/<topic>` and never push: the user pushes and opens the PR. After the merge, `/finish-worktree <topic>`.
 
 ## Your own friction

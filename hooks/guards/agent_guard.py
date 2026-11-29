@@ -23,12 +23,17 @@ This hook knows no project: every path comes from the repo's .claude/guard-paths
 Without the file only refs are checked, and a reminder says so.
 guard-paths.json is read at SubagentStart, as committed at the diff base (qg_common.committedJson,
 never the working tree), and kept in the snapshot: neither the agent nor anyone earlier on the branch
-can loosen the check by editing or deleting it; a change takes effect once merged. Any change under .claude/ (guard-paths, agents, settings,
-skills) by developer or qa is an ALERT: project config is the planning session's job.
+can loosen the check by editing or deleting it; a change takes effect once merged. Any change to a protected project config path (home.json hooks.agent_guard_project_config_paths: .claude/, .mcp.json,
+shell startup files, ...) by developer or qa is an ALERT: project config is the planning session's job.
+Sandbox placeholders (sandbox_placeholder.isPlaceholder: untracked 0-byte read-only files and special files) are
+kept apart in the snapshot and are no change, except inside the tests and qaConfig paths.
 
-Review verdicts: the verdict line of each code-reviewer report (APPROVE or CHANGES REQUESTED,
-code-reviewer.md) is appended with HEAD to <checkout>/.hook-only/reviews.jsonl. A reviewer that hands
-its report back (SubagentHandback, Claude Code v2.1.271+) is recorded at PostToolUse on that tool
+Review verdicts: the verdict of each code-reviewer report is appended with HEAD to
+<checkout>/.hook-only/reviews.jsonl. Only the report's header is read (report-schema.json, report_schema.py;
+report_check.py makes the reviewer write it), never the text below it: APPROVE needs a valid header with
+`STATUS: DONE` and `VERDICT: APPROVE`; any `VERDICT: CHANGES REQUESTED` header line is CHANGES REQUESTED; anything
+else (no header, an invalid one, another STATUS) is NONE, which merges nothing. A reviewer that hands
+its report back (SubagentHandback) is recorded at PostToolUse on that tool
 (hook-entry.py's `post` entry, code-reviewer only), from tool_input.message: the hooks docs say last_assistant_message
 "then holds the subagent's closing text, if any, which is not the delivered report", and a
 hand-back the mutation gate denies never reaches PostToolUse ("After a tool call succeeds"), so only
@@ -44,7 +49,7 @@ Refs: HEAD and the checked-out branch must not change (ALERT). Stash entries mad
 checkout's branch, or whose branch can't be read, must not appear or disappear (ALERT); stash,
 tags and other local branches are shared by every worktree, so their other changes only send a
 reminder. refs/remotes is ignored (fetches). A move something else accounts for sends nothing (parallel
-workers: every round of one topic reported the other topic's branch): the branch checked out
+workers move their own branches): the branch checked out
 in another worktree where a worker run was active during the round (runstate.activeSince: a run launching,
 running, finishing or unreadable, or one that ended during the round; a run whose wrapper died without an end
 only until its last sign of life, so a move after that is not explained), or a commit auto-merge.py recorded in
@@ -59,15 +64,15 @@ edits that were already there before the round (fix rounds) don't count as chang
 PreToolUse, main session only:
   - ALERT pending: deny that one call with the alert as the reason, move it to HOLD.
   - HOLD present: deny every agent dispatch (Agent, Task, SendMessage) and every Bash `git commit`
-    or `git merge` with the held alert as the reason; other calls (reading, reporting) pass. Before
-    the hold, an ALERT blocked one call only, and the orchestrator committed right after it.
+    or `git merge` with the held alert as the reason; other calls (reading, reporting) pass. An ALERT
+    alone blocks one call only, and the orchestrator could commit right after it.
   - reminders pending: add them as additionalContext (no permission decision), then clear them.
   - Agent call spawning a fresh developer with a dirty working tree: add a warning. Resumes go
     through SendMessage, so fix rounds (dirty by design) are not checked.
 
 The hold ends when a person answers: UserPromptSubmit in an interactive session removes HOLD. In a
 headless worker (CLAUDE_WORKER_MINUTES set) the wrapper's own prompts don't count; worker-control.py
-removes the worktree's HOLD on `wt resume`, which the user types after deciding.
+lifts the worktree's ALERT, HOLD and NOTICE on `wt resume`, which the user types after deciding.
 
 State lives in <checkout>/.hook-only/agent-guard/ (see hookonly.py). Every checkout (main or
 worktree) has its own, so one worktree's ALERT is never consumed by another worktree's session.
@@ -81,8 +86,7 @@ Cleanup: snapshots older than 7 days and alerts older than 30 days are removed a
 
 The snapshot is kept after SubagentStop, not deleted: a background subagent fires SubagentStop
 twice, once when its turn ends and again after it calls SubagentHandback. Deleting at the first
-stop made the second one report "no start snapshot" (qa clean, then ALERT
-9 s later). The second stop compares against the same baseline; the next SubagentStart of that
+stop would make the second one report "no start snapshot". The second stop compares against the same baseline; the next SubagentStart of that
 agent overwrites it. If a round's SubagentStart never fires, its stop compares against the previous
 round's snapshot, so changes made between rounds count as this round's: a false ALERT, never a miss.
 
@@ -103,13 +107,17 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
+import homeconfig
 import hookio
 import hookonly
 import qg_common
+import report_schema
+import sandbox_placeholder
 
 GUARD_PATHS_FILE = qg_common.GUARD_PATHS_FILE
-PROJECT_CONFIG_DIR = ".claude"
+PROJECT_CONFIG_KEY = "agent_guard_project_config_paths"
 MAIN_TYPES = {None, "claude"}
+WRITE_ROLES = ("developer", "qa")  # the module doc's table: the roles that may change files
 SNAPSHOT_STALE_SECONDS = 7 * 24 * 3600
 DISPATCH_TOOLS = {"Agent", "Task", "SendMessage"}
 HELD_GIT = re.compile(r"\bgit\b[^|;&]*\b(commit|merge)\b")
@@ -126,9 +134,15 @@ def roleOf(agentType):
 		return None
 	if "reviewer" in agentType:
 		return "reviewer"
-	if agentType in ("developer", "qa"):
+	if agentType in WRITE_ROLES:
 		return agentType
 	return None
+
+
+def isWriter(agentType):
+	"""A role allowed to change files (WRITE_ROLES): two of them in one checkout at once would each see the other's
+	edits as its own (dispatch_guard.py lets only one run)."""
+	return roleOf(agentType) in WRITE_ROLES
 
 
 def loadGuardPaths(root):
@@ -136,6 +150,15 @@ def loadGuardPaths(root):
 	if given is None:
 		return None
 	return {key: [entry(p) for p in given.get(key) or []] for key in ("tests", "qaConfig", "shared")}
+
+
+def loadProjectConfigPaths():
+	"""The protected project config entries (home.json hooks.agent_guard_project_config_paths), normalised by entry().
+	Raises ValueError for a value that is not a list of non-empty strings (the caller fails closed)."""
+	given = homeconfig.get("hooks", PROJECT_CONFIG_KEY)
+	if not isinstance(given, list) or not all(isinstance(p, str) and p.strip() for p in given):
+		raise ValueError(f"{PROJECT_CONFIG_KEY} must be a list of non-empty strings, got {given!r}")
+	return [entry(p) for p in given]
 
 
 def entry(value):
@@ -169,7 +192,7 @@ STASH_BRANCH = re.compile(r"^(?:WIP on|On) (.+?): ")
 
 
 def stashEntries(entries):
-	"""{sha: subject}; snapshots taken before subjects were recorded hold bare shas."""
+	"""{sha: subject}; an entry that is a bare sha has no subject."""
 	return {e[0]: e[1] for e in entries if isinstance(e, list)} | {e: "" for e in entries if isinstance(e, str)}
 
 
@@ -206,10 +229,12 @@ def fileHash(path):
 
 
 def dirtyFiles(root):
-	"""{path: "<XY> <content hash>"} for every path git status reports (untracked included)."""
+	"""({path: "<XY> <content hash>"}, {path}) for every path git status reports: the dirty files, and apart from them
+	the untracked sandbox placeholders (sandbox_placeholder.isPlaceholder); a path that also has a tracked entry
+	keeps that entry and is never a placeholder."""
 	out = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
 	entries = out.split("\0")
-	files = {}
+	files, placeholders = {}, set()
 	i = 0
 	while i < len(entries):
 		entry = entries[i]
@@ -220,17 +245,21 @@ def dirtyFiles(root):
 		if hookonly.isHookOnlyPath(path):
 			# Hook state, even when the gitignore entry is missing.
 			continue
+		if code == "??" and sandbox_placeholder.isPlaceholder(os.path.join(root, path)):
+			placeholders.add(path)
+			continue
 		files[path] = f"{code} {fileHash(os.path.join(root, path))}"
 		if code[0] in "RC" and i < len(entries):
 			# Rename/copy: the next entry is the source path.
 			source = entries[i]
 			i += 1
 			files[source] = f"{code}-source {fileHash(os.path.join(root, source))}"
-	return files
+	return files, placeholders - set(files)
 
 
 def snapshot(root):
-	return {"refs": refSnapshot(root), "files": dirtyFiles(root), "taken": time.time()}
+	files, placeholders = dirtyFiles(root)
+	return {"refs": refSnapshot(root), "files": files, "placeholders": sorted(placeholders), "taken": time.time()}
 
 
 def changedFiles(before, after):
@@ -294,17 +323,34 @@ def refFindings(before, after, explained=(set(), set())):
 	return alerts, notes
 
 
-def evaluate(role, before, after, guardPaths, explained=(set(), set())):
-	"""Returns (alerts, reminders) as lists of short findings."""
+def changedPaths(before, after, guardPaths):
+	"""The paths whose status or content changed. A placeholder appearing or vanishing counts only inside the
+	paths the guard protects (tests and qaConfig; an empty conftest.py changes test collection); without
+	guard-paths nothing is known to protect, so placeholders are ignored."""
+	changed = set(changedFiles(before["files"], after["files"]))
+	if guardPaths is not None:
+		moved = set(before.get("placeholders", [])) ^ set(after.get("placeholders", []))
+		changed |= {p for p in moved if matches(p, guardPaths["tests"] + guardPaths["qaConfig"])}
+	return sorted(changed)
+
+
+def projectConfigFindings(changed, projectConfig):
+	"""The project config entries a changed path falls under, deduped and sorted."""
+	return sorted({e for p in changed for e in projectConfig if matches(p, [e])})
+
+
+def evaluate(role, before, after, guardPaths, explained=(set(), set()), projectConfig=()):
+	"""Returns (alerts, reminders) as lists of short findings. projectConfig: the normalised protected project
+	config entries (loadProjectConfigPaths); the default checks none."""
 	alerts, reminders = refFindings(before["refs"], after["refs"], explained)
-	changed = changedFiles(before["files"], after["files"])
+	changed = changedPaths(before, after, guardPaths)
 	if role == "reviewer":
 		if changed:
 			alerts.append("files changed: " + ", ".join(changed))
 		return alerts, reminders
-	config = [p for p in changed if matches(p, [PROJECT_CONFIG_DIR])]
+	config = projectConfigFindings(changed, projectConfig)
 	if config:
-		alerts.append("project config under .claude/ changed: " + ", ".join(config))
+		alerts.append("project config changed: " + ", ".join(config))
 	if guardPaths is None:
 		reminders.append(f"{GUARD_PATHS_FILE} not found at the diff base; only refs were checked")
 		return alerts, reminders
@@ -317,7 +363,7 @@ def evaluate(role, before, after, guardPaths, explained=(set(), set())):
 		if protected:
 			alerts.append("protected test files changed: " + ", ".join(protected))
 	elif role == "qa":
-		outside = [p for p in changed if not matches(p, tests + qaConfig + shared + [PROJECT_CONFIG_DIR])]
+		outside = [p for p in changed if not matches(p, tests + qaConfig + shared + list(projectConfig))]
 		if outside:
 			alerts.append("files outside tests/qaConfig changed: " + ", ".join(outside))
 	return alerts, reminders
@@ -340,13 +386,19 @@ def removeStale(directory):
 			pass
 
 
+def addStartError(state, text):
+	"""Append one start error to the state's "error" text, keeping every earlier one in order (onStop raises it whole)."""
+	state["error"] = f"{state['error']}; {text}" if state.get("error") else text
+
+
 def onStart(data, root, directory):
 	agentId = data["agent_id"]
 	os.makedirs(directory, exist_ok=True)
 	try:
 		state = snapshot(root)
 	except Exception as error:
-		state = {"error": f"snapshot failed: {error}"}
+		state = {}
+		addStartError(state, f"snapshot failed: {error}")
 	state["agent_type"] = data.get("agent_type")
 	pending = os.path.join(directory, "merge-review-pending")
 	if data.get("agent_type") == "code-reviewer" and os.path.isfile(pending):
@@ -355,13 +407,17 @@ def onStart(data, root, directory):
 	try:
 		state["guard_paths"] = loadGuardPaths(root)
 	except Exception as error:
-		state["error"] = f"guard-paths unreadable at start: {error}"
+		addStartError(state, f"guard-paths unreadable at start: {error}")
+	try:
+		loadProjectConfigPaths()
+	except Exception as error:
+		addStartError(state, f"project config list unreadable at start: {error}")
 	with open(os.path.join(directory, f"{agentId}.json"), "w", encoding="utf-8") as f:
 		json.dump(state, f)
 	removeStale(directory)
 
 
-VERDICT = re.compile(r"^[\W_]*(?:verdict[\W_]*)?(APPROVE|CHANGES REQUESTED)\b", re.MULTILINE | re.IGNORECASE)
+REVIEWER = "code-reviewer"
 
 
 def reviewsPath(root):
@@ -379,24 +435,25 @@ def handedBack(root, agentId, head):
 	return bool(mine) and mine[-1].get("via") == "handback" and mine[-1].get("head") == head
 
 
+def verdictOf(message):
+	"""The verdict the report's header states (module doc, "Review verdicts"): APPROVE, CHANGES REQUESTED or NONE."""
+	fields = report_schema.header(message)
+	if "CHANGES REQUESTED" in fields.get("VERDICT", []):
+		return "CHANGES REQUESTED"
+	approved = report_schema.first(fields, "STATUS") == "DONE" and report_schema.first(fields, "VERDICT") == "APPROVE"
+	return "APPROVE" if approved and not report_schema.check(REVIEWER, message) else "NONE"
+
+
 def recordVerdict(data, root, kind="full", message=None, via="stop"):
 	"""Append the code reviewer's verdict with HEAD to .hook-only/reviews.jsonl (module doc)."""
-	if data.get("agent_type") != "code-reviewer":
+	if data.get("agent_type") != REVIEWER:
 		return
 	head = git(root, "rev-parse", "-q", "--verify", "HEAD", check=False).strip()
 	if via == "stop" and handedBack(root, data.get("agent_id"), head):
 		return
 	if message is None:
 		message = data.get("last_assistant_message") or ""
-	found = [m.group(1).upper() for m in VERDICT.finditer(message)]
-	# Conservative: APPROVE only when no "CHANGES REQUESTED" appears anywhere (a report that echoes the
-	# verdict template would otherwise pass) and no verdict line asks for changes in any case (VERDICT
-	# ignores case, so "verdict: changes requested" beside an APPROVE line counts); a wrong refusal costs
-	# one look, a wrong APPROVE a merge. Guessing from free text until reports carry a fixed VERDICT field.
-	if "CHANGES REQUESTED" in message or "CHANGES REQUESTED" in found:
-		verdict = "CHANGES REQUESTED"
-	else:
-		verdict = "APPROVE" if "APPROVE" in found else "NONE"
+	verdict = verdictOf(message)
 	os.makedirs(os.path.join(root, hookonly.NAME), exist_ok=True)
 	append(reviewsPath(root), json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"),
 		"agent_id": data.get("agent_id"), "verdict": verdict, "head": head, "kind": kind, "via": via}))
@@ -431,7 +488,8 @@ def onStop(data, root, directory):
 			raise RuntimeError(before["error"])
 		guardPaths = before["guard_paths"] if "guard_paths" in before else loadGuardPaths(root)
 		explained = explainedMoves(root, float(before.get("taken") or 0))
-		alerts, reminders = evaluate(roleOf(agentType), before, snapshot(root), guardPaths, explained)
+		alerts, reminders = evaluate(roleOf(agentType), before, snapshot(root), guardPaths, explained,
+			loadProjectConfigPaths())
 	except Exception as error:
 		alerts, reminders = [f"guard could not check this round ({error})"], []
 	os.makedirs(directory, exist_ok=True)
@@ -467,7 +525,7 @@ def onMainPreToolUse(data, root, directory):
 	if alert:
 		append(holdFile, alert)
 		reason = alert + (f"\nAlso: {notice}" if notice else "")
-		return hookio.refuse("PreToolUse", f"{reason}\nTell the user and stop. Until the user answers, every agent dispatch and git commit or merge is denied; reading and reporting still work.")
+		return hookio.refuse("PreToolUse", f"{reason}\nTell the user and stop (in a headless worker: end the run with `STATUS: BLOCKED`, quoting it; the person lifts it with `wt resume`). Until the user answers, every agent dispatch and git commit or merge is denied; reading and reporting still work.")
 	if os.path.isfile(holdFile) and isHeld(data):
 		with open(holdFile, encoding="utf-8") as f:
 			held = f.read().strip()
@@ -487,7 +545,7 @@ def onMainPreToolUse(data, root, directory):
 
 def onUserPrompt(directory):
 	"""A person answered: lift the hold. A headless worker's prompts come from its wrapper, not a
-	person; worker-control.py lifts its hold on `wt resume`."""
+	person; worker-control.py lifts its ALERT, HOLD and NOTICE on `wt resume`."""
 	if os.environ.get("CLAUDE_WORKER_MINUTES"):
 		return
 	try:

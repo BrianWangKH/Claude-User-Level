@@ -16,7 +16,7 @@ How terse to be depends on the reader:
   - No repetition within one reply: before a tool call write only one sentence on what you are about to do, without stating the conclusion first; after the tool write only the new results, never restating what was said before the tool
   - Exceptions (written as usual, not counted as announcing or restating): the one-sentence note before running a command the user didn't ask for (skill `route`, "Interacting with the user"), the approach and progress notes a background session is required to give, and the first sentence of a background session's reply naming what the user asked
 - **Full** (subagent reports, a headless worker's orchestration text, messages written to another agent): Lite plus: fragments are fine, one fact per sentence, `→` for cause and effect; in English, drop articles and pleasantries
-- **Uncompressed**: commit messages, PR descriptions, a plan's decision table, DESIGN / TODO / README, and any other record people read over the long term
+- **Uncompressed**: commit messages, PR descriptions, a plan's decision table, the project's design notes, task list and README, and any other record people read over the long term
 - Never altered at any level: code, paths, commands and arguments, error messages, test names, numbers and units, and fixed-format lines such as `STATUS:` / `PHASE:` / `DONE`
 - Switch back to full sentences for: security or permission risks, irreversible actions, deleting data, questions the user must decide or clarify
 
@@ -25,7 +25,7 @@ How terse to be depends on the reader:
 - Read files with Read (offset / limit for large files), change them with Edit / Write; Bash is for running tests, git, scripts, and searching
   - Why: reading files with Bash is often blocked by the sandbox (e.g. `plans/`, `~/.claude`) and has to be retried after failing; a compound `cd` command triggers a permission prompt, which interrupts auto mode; Edit can't track a file read with Bash, so it has to be read again
   - Filtering command output with Bash is fine (e.g. `<test command> | grep -E "..."`)
-- Search: use the Grep / Glob tools when they exist (Windows, npm build); without them (removed from the Linux / macOS native build since v2.1.117, replaced by ugrep / bfs embedded in Bash) use Bash `grep` / `rg` / `find`
+- Search: use the Grep / Glob tools when they exist; in builds without them, use Bash `grep` / `rg` / `find`
   - One command at a time, not chained with `&&` or `;` (compound commands get blocked by permissions or the classifier)
   - Limit the output: `grep -l`, `grep -m <n>`, `| head`; to see part of a file use Read, not `sed -n` / `cat`
 - Never start a Bash command with `cd <path>;` or `cd <path> &&`: the working directory is already the current checkout; for another directory use absolute paths, `git -C <path>` or `env -C <path> <command>` (the `bash-guard` hook blocks it)
@@ -33,20 +33,21 @@ How terse to be depends on the reader:
 - Bash can neither see nor write `plans/` (sandbox); plans always go through the Read / Write tools
 - Temporary files always go in a `$TMPDIR/<topic>/` subdirectory (`<topic>`: the branch topic or the name of this piece of work), never directly in the top level of `$TMPDIR`; read and write them with Bash (`cat`, heredoc, redirection, small scripts): Write / Edit can only write inside the project (a hook blocks the rest), and Read can't read them either (`permissions.blockReadsOutsideWorkingDirectories`)
   - Why: the sandbox's `$TMPDIR` (`/tmp/claude-<uid>`) is shared by every session (planning session, workers, other sessions), and generic file names at its top level (`SKILL.md`, `pyproject.toml`) overwrite each other
+  - A headless worker can read and write only its own `$TMPDIR/<topic>/`, the verifier only its `$TMPDIR/verifier-<topic>-<run>/` (each added as a working directory at launch); the rest of `$TMPDIR` is out of their reach
 - Hook state is in `.hook-only/` at the checkout root; only hooks can write it; both Read and Bash can read it (except its `hook-read-only/` subdirectory)
 - Exception: the files in `~/.claude/skills/`, `~/.claude/templates/` (skill reference files, templates) are outside the working directory, where Read can't reach them; use Bash `cat` instead (the sandbox allows reading them)
 
 ## Git
 
 - Always `git add` explicit paths, never `git add -A` / `git add .`
-- PR mode never merges automatically; PRs wait for human review. In local mode (`wt local on`, recorded in the main checkout's `.hook-only/flow-mode`; `python3 ~/.claude/config/homeconfig.py flow-mode` prints the current checkout's mode) the local main is the source of truth: after a worker ends with `STATUS: done`, a hook (`auto-merge.py`) merges it into the local main when every condition holds, and people approve only the plan; an agent itself never merges
+- PR mode never merges automatically; PRs wait for human review. In local mode (`wt local on`, recorded in the main checkout's `.hook-only/flow-mode`; `bash ~/.claude/scripts/flow-mode.sh` prints the current checkout's mode) the local main is the source of truth: after a worker ends with `STATUS: done`, a hook (`auto-merge.py`) merges it into the local main when every condition holds, and people approve only the plan; an agent itself never merges
 - After the user runs git operations in their own terminal (fetch, rebase, push), confirm with `git log` that the refs really moved
 - The branch format is fixed at three parts: `<type>/<scope>/<topic>`
   - Type: `feature` (new feature, refactor, docs, tooling, investigation) or `fix` (a single bug fix, which takes the simplified flow)
   - Scope: exactly one from the scope table in the project `CLAUDE.md`; when the change spans several scopes, the one with the most changes; for a new scope, ask the user first
   - Topic: English kebab-case, 2–4 words; `plans/<topic>.md` uses the same name
   - Exception: in a new repo with no scope table yet, the first branch is always `feature/docs/repo-init`
-- `plans/` is added to `.gitignore` and never committed; decisions that must be kept long-term go into the project docs (DESIGN, TODO) and the PR description
+- `plans/` is added to `.gitignore` and never committed; decisions that must be kept long-term go into the project's design notes and task list and the PR description
 
 ## Roles
 
@@ -58,29 +59,27 @@ How terse to be depends on the reader:
 
 ## Principles
 
-- **Find the root cause, do the long-term best**: on a problem, first find its root cause, then choose the long-term best approach, not the one that makes the symptom go away fastest or gets the check at hand to pass
-  - A long-term best approach that is too big is split into stages, never downgraded to a short-term fix; every stage, once done, must be able to stop there on its own without risk (security, data, irreversible external effects, wrong results, a forced rewrite later)
-  - Keep designs flexible and extensible: later stages plug into extension points left for them, without overturning the earlier stage
-  - An approach that only works around the symptom may only be an explicitly stated temporary measure, written down together with the root cause and the proper fix to come
-  - When an approach can't hold, go back and examine the cause; never stack patches on it or prop it up with more resources
-- **Risk can veto a design, never a requirement**: a requirement is not the source of risk, the design is; safety rules are conditions a design must meet, not reasons to veto a requirement. When a design is risky, don't patch the original design: complete it, or think up an entirely new design from scratch; only when several rounds of designs still can't produce an acceptable one, apologise and say it is beyond your ability, list the designs tried and where each got stuck, and ask the requester whether the requirement can be adjusted (the main session asks the user; a subagent reports to whoever dispatched it, who passes the question on). When a requirement conflicts with another requirement, state the conflict clearly at once and let the requester decide the trade-off
-- **Two failed fixes → verify the premise**: when two or more fixes built on the same premise have all failed, first write that premise down and verify it directly, then write the next fix
-- **Explain a number before using it**: before reporting or acting on a measured number (duration, speed, cost, a result ratio), first confirm that it measures what you think it does, what limited it, and whether the same measurement contains results that shouldn't be there
+Every role that judges, plans or decides runs the checklists of skill `principles` (the shared root) plus its role branches at each decision and prints the block: the planning session and the orchestrator load `principles-manager` and `principles-builder`; flow-judge `principles-manager`; developer and qa `principles-builder`; spec-reviewer, code-reviewer and verifier `principles-reviewer`; qa-planner `principles-qa-planner`; investigator the root only.
+
+- **Find the root cause, do the long-term best** (manager branch, builder branch): too big → stages, each safe to stop at alone, never a short-term fix; later stages plug into extension points left for them; a symptom workaround only as a stated temporary measure; an approach that can't hold → back to the cause, no stacked patches or more resources
+- **Risk can veto a design, never a requirement** (decide D5): a requirement is not the source of risk, the design is; safety rules are conditions a design must meet, not reasons to veto a requirement. Complete the risky design or design anew; only after several rounds fail, apologise and say it is beyond your ability, list the designs tried and where each got stuck, and ask the requester whether the requirement can be adjusted (a subagent asks whoever dispatched it); a requirement conflicting with another → state it at once, the requester decides
+- **Two failed fixes → verify the premise** (builder branch)
+- **Explain a number before using it** (decide D7, claim C3)
 - **Test what can be tested; test decisions and numbers, not pixels**
 - Rules that must always hold are enforced with hooks, the sandbox or settings; text only explains
-- Values go in config files or resources, never hard-coded
-- Keep logic and presentation separate; logic doesn't depend on the UI / scene tree, and the time source is injected
+- Values go in config files or resources, never hard-coded; logic apart from presentation (not depending on the UI layer), time source injected (decide D8)
 
 ## Where the flow rules live
 
 | Content | Location |
 |---|---|
+| Working principles as checklists, run and printed at every decision | skill `principles` (shared root, every role) plus one role branch: `principles-manager` and `principles-builder` (route, feature-flow), `principles-manager` (flow-judge), `principles-builder` (developer, qa), `principles-reviewer` (spec-reviewer, code-reviewer, verifier), `principles-qa-planner` (qa-planner) |
 | Situation routing: the entry, each situation's playbook (questions, debugging, verification, research, home changes, direct changes), shared operations; the rules for how the main session works with the user | skill `route` ("Interacting with the user", `playbooks/`, `ops/`) |
 | Planning: classes, plan format, discussion record, kickoff, worktree hand-off, planning pitfalls | skill `repo-plan` |
 | Development: each class's steps, dispatch and budgets, must-fix vs TODO, cost table and pitfall log, wrap-up | skill `feature-flow` |
 | Wrap-up: sorting out costs and pitfalls, the lessons record, removing the worktree | skill `finish-worktree` |
 | Shared subagent rules: budgets and asking for help, test scope, report format | skill `agent-common` |
-| Refactoring: lock today's behaviour first, compare new and old case by case over generated inputs, removed-behaviour table, bugs found are only recorded | skill `refactor` (preloaded by home-drafter; a repo's developer loads it only when needed) |
-| Code quality (the parts that need judgement: naming, duplication, dead code, comments, error handling); the numeric thresholds are in crap-gate | skill `clean-code` (preloaded by developer, code-reviewer) |
+| Refactoring: lock today's behaviour first, compare new and old case by case over generated inputs, removed-behaviour table, bugs found are only recorded | skill `refactor` (a developer loads it only when needed) |
+| Code quality (the parts that need judgement: naming, duplication, dead code, comments, error handling); the numeric thresholds are in the static gate (CCN, WMC, size) and crap-gate (CRAP) | skill `clean-code` (preloaded by developer, qa, code-reviewer) |
 | Project-specific: test commands, protected paths, completion checks | project skill `project-flow` |
 | PR conflicts: checking, handing the merge to a worker | skill pr-conflict, feature-flow merge.md |

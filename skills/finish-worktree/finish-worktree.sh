@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check that a feature worktree can be removed: merged into the integration branch (base-ref.sh:
-# origin's default branch, or the local main in local mode) and clean.
+# origin's default branch, or the local main in local mode) and clean (scripts/clean_worktree.py, the one clean rule).
 # Without --remove it only checks. The sandbox can't remove a worktree (its plans/ is a sandbox
 # mount), so the finish-worktree hook re-runs this script outside the sandbox with --remove,
 # which repeats every check before removing the worktree. The branch is kept: deleting it writes
@@ -61,12 +61,16 @@ fi
 base=$(bash ~/.claude/skills/feature-flow/base-ref.sh "${path}") || fail "cannot find the integration branch (base-ref.sh)";
 git merge-base --is-ancestor "${branch}" "${base}" || fail "${branch} is not merged into ${base} yet";
 
-# Untracked PR descriptions are expected leftovers; anything else would be lost.
-leftovers=$(git -C "${path}" status --porcelain --untracked-files=all | grep -v -E '^\?\? PR_DESCRIPTION[^/]*\.md$');
-if [ -n "${leftovers}" ]; then
-	echo "${leftovers}";
-	fail "${path} has uncommitted changes or untracked files";
-fi
+# Anything uncommitted would be lost with the worktree. Whether the worktree is clean is decided by the one clean
+# rule, scripts/clean_worktree.py (untracked PR descriptions and sandbox placeholders are not changes; every other
+# entry is), and by nothing in this script. Both passes run it the same way: exit 0 continues; exit 1 is not clean
+# (the rule printed the entries); any other code means it couldn't tell or couldn't run, and the pass refuses,
+# naming the rule's file (fails closed): nothing is removed.
+cleanRule="${here}/../../scripts/clean_worktree.py";
+python3 "${cleanRule}" "${path}";
+ruleStatus=$?;
+[ "${ruleStatus}" -ne 1 ] || fail "${path} has uncommitted changes or untracked files";
+[ "${ruleStatus}" -eq 0 ] || fail "cannot run the clean rule (${cleanRule}): exit ${ruleStatus}; ${path} is not removed";
 
 if [ -z "${remove}" ]; then
 	echo "OK: ${branch} is merged into ${base} and ${path} is clean.";

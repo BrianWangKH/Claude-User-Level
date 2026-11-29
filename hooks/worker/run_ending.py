@@ -12,10 +12,14 @@ mutation scan is not dropped. Two facts bound the wait after the final turn with
   claude call because its final turn was followed by more than ending_idle_max_seconds of waiting; written
   before the signal, with the final turn's message, so run-steps.py invocation always sees it once claude is
   gone.
+- run-ending-watch `<run>-ending-watch.json` (run-steps.py watch, the only writer): how many passes of its loop the
+  watcher has begun in the call started at invocation_started_at (`polls`, one write per ending_poll_seconds); a
+  pass begins only after the previous one finished its checks, so polls n+1 means pass n ran to its end without a
+  cut. The observable a test waits on instead of a fixed time.
 run-steps.py invocation then rewrites the call's output file (cutOutput): the final turn's text, claude's own
 output kept under `raw`, and CUT_KEY, which run-steps.py next-invocation reads as "the call ended on its final
 turn" (run code 0, no further claude call).
-Reads/Writes: the two kinds above through statefile (config/registry/state-registry.json).
+Reads/Writes: the three kinds above through statefile (config/registry/state-registry.json).
 Fails: the callers decide (worker-stop.py and run-steps.py fail open: no record or no cut record leaves claude's
 own wait, bounded by CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS).
 """
@@ -33,6 +37,7 @@ import statefile  # noqa: E402
 
 TURN = "run-ending"
 CUT = "run-ending-cut"
+WATCH = "run-ending-watch"
 SCHEMA = 1
 CUT_KEY = "worker_ending_cut"
 VALUE_WORD = re.compile(r"[A-Za-z-]+")  # the value's word, read in either case by runstate.workerStatus
@@ -44,7 +49,7 @@ class NoStatus(ValueError):
 
 def isStatusText(text):
 	"""Whether a turn's first header line is `STATUS: done|needs-decision|blocked`, the value in either case
-	(`STATUS: DONE`, R2's enum; more text may follow the value on that line, as worker-stop.py has always accepted):
+	(`STATUS: DONE`, R2's enum; more text may follow the value on that line):
 	the only turn that ends a run."""
 	fields = report_header.parse(text or "")
 	if next(iter(fields), None) != "STATUS":
@@ -95,6 +100,13 @@ def recordCut(root, run, *, file, startedAt, turn, idleMaxSeconds):
 		"raw": {"last_assistant_message": (turn.get("raw") or {}).get("last_assistant_message")},
 	}
 	return statefile.write(root, CUT, body, run)
+
+
+def recordWatchPoll(root, run, *, startedAt, polls):
+	"""One pass of the watcher's loop begun: polls counts them in the call started at startedAt (a small file of
+	its own, single writer, so no record lock is taken every ending_poll_seconds)."""
+	body = {"schema": SCHEMA, "invocation_started_at": startedAt, "polls": polls, "polled_at": clock.isoNow()}
+	return statefile.write(root, WATCH, body, run)
 
 
 def cutOf(root, run, file, startedAt):

@@ -34,13 +34,14 @@ enforces at hand-back; a report without a valid header (report-check lets one th
 stops the flow.
 Next steps: dispatch (assignment in .hook-only/flow/prompts/<n>.md, read by the agent; every assignment names the
 agent's round: its dispatches in that role on this topic, this one included), commit (this hook stages exactly
-the files the committing role changed, below; the orchestrator runs one `git commit`), STATUS stop, MANUAL (the
-written flow: wrap-up, /code-review for a small fix). There is no PHASE step: the orchestrator's context stays
+the files the committing role changed, below; the orchestrator runs one `git commit`), STATUS stop,
+MANUAL (the written flow: wrap-up). There is no PHASE step: the orchestrator's context stays
 small here (next.md and reports), so a phase compaction would cost more than it saves; the tests commit leads
-straight to the developer and the implementation commit straight to the first code review. Anything it
+straight to the developer and the implementation commit (a small fix too) straight to the first code review. Anything it
 can't read (no status line, no verdict, no DECISION line, a second CHECKPOINT, the round cap) is a
 `STATUS: needs-decision` stop. Round caps (budget settings): flow_review_rounds_max spec or code review rounds
-without APPROVE and decision rounds of open questions; flow_refused_commits_max refused commits of one kind
+without APPROVE and decision rounds of open questions; flow_post_approve_rounds_max code review rounds after the
+first APPROVE (re-reviews of the fixes flow-judge's final check asked for), counted apart; flow_refused_commits_max refused commits of one kind
 (tests or implementation) in a row: the commit step that would meet the last refusal tells the orchestrator to
 end with `STATUS: needs-decision` on a denial instead of sending it to a fresh agent (a denied commit fires no
 hook, so the hook can't see it; the state stays at that commit step, and a resume tries it again).
@@ -129,9 +130,9 @@ def dirtyState(root):
 
 
 def roundCaps():
-	"""(flow_review_rounds_max, flow_refused_commits_max) of the budget settings."""
+	"""(flow_review_rounds_max, flow_refused_commits_max, flow_post_approve_rounds_max) of the budget settings."""
 	budget = homeconfig.load("budget")
-	return budget["flow_review_rounds_max"], budget["flow_refused_commits_max"]
+	return budget["flow_review_rounds_max"], budget["flow_refused_commits_max"], budget["flow_post_approve_rounds_max"]
 
 
 def appendUnder(root, topic, heading, line):
@@ -274,13 +275,32 @@ class Flow:
 			return self.dispatch("developer", "dev-fix", "dev-fix", text=item["text"])
 		return self.review()
 
+	def reviewCounts(self):
+		"""(rounds without APPROVE, rounds after APPROVE): the code review rounds before the first APPROVE that
+		returned findings, and the rounds dispatched after it (re-reviews of the fixes the final check asked for)."""
+		rounds = self.s.get("review_round", 0)
+		approvedIn = self.s.get("approved_round")
+		if approvedIn is None:
+			return rounds, 0
+		return approvedIn - 1, rounds - approvedIn
+
+	def reviewCapStop(self, last):
+		"""Stop when the code review used up its cap: rounds without APPROVE until the first APPROVE, then the
+		rounds after it (flow_post_approve_rounds_max); the reason names both counts."""
+		without, after = self.reviewCounts()
+		cap, _refused, postCap = roundCaps()
+		if self.s.get("approved_round") is None:
+			if without >= cap:
+				raise Stop(f"code review: {without} rounds without APPROVE (flow_review_rounds_max), {after} rounds "
+					f"after APPROVE (flow_post_approve_rounds_max); {last}")
+		elif after >= postCap:
+			raise Stop(f"code review: {after} rounds after APPROVE re-reviewing fixes the final check asked for "
+				f"(flow_post_approve_rounds_max), {without} rounds without APPROVE (flow_review_rounds_max); {last}")
+
 	def review(self):
 		rid = self.s.get("reviewer_id")
-		rounds = self.s.get("review_round", 0)
-		cap = roundCaps()[0]
-		if rid and rounds >= cap:
-			raise Stop(f"code review: {cap} rounds without APPROVE (flow_review_rounds_max); the last "
-				"report is in .hook-only/flow/reports/")
+		if rid:
+			self.reviewCapStop("the last report is in .hook-only/flow/reports.jsonl")
 		since = self.s.get("review_commits") or []
 		self.s["review_commits"] = []
 		if rid:
@@ -330,19 +350,14 @@ class Flow:
 		if self.s.get("reviewer_id"):
 			self.s.setdefault("review_commits", []).append(short)
 		after = pending["after"]
-		# "phase-tests" / "phase-dev" name the first tests / implementation commit of a test-first topic (kept
-		# as labels so saved states still read); neither stops at a phase any more (module doc).
+		# "phase-tests" / "phase-dev" name the first tests / implementation commit of a test-first topic (labels
+		# only); neither stops at a phase (module doc).
 		if after in ("phase-tests", "small-dev"):
 			return self.dispatch("developer", "dev", "dev")
-		if after == "phase-dev":
+		if after in ("phase-dev", "small-review"):
 			return self.review()
 		if after == "dev-finish":
 			return self.dispatch("developer", "dev-finish", "dev-finish")
-		if after == "small-review":
-			self.s["phase"] = "wrapup"
-			return {"do": "manual", "text": "Small fix: run `/code-review low` on the branch; route its must-fix "
-				"findings as small-fix.md says (the scripted flow ends here), then follow \"Wrap up\" in "
-				"feature-flow SKILL.md and end with `STATUS: done`."}
 		return self.nextFix()
 
 	def reported(self, agentId, role, text):
@@ -426,6 +441,7 @@ class Flow:
 				raise Stop(f"spec review: {cap} rounds without APPROVE (flow_review_rounds_max); last report:\n\n{text}")
 			return self.dispatch("qa-planner", "planner-revise", "plan-revise", text=text)
 		if verdict == "APPROVE":
+			self.s.setdefault("approved_round", self.s.get("review_round", 0))
 			return self.judge("approve", text)
 		queue = []
 		for name, who in (("FIX-QA", "qa"), ("FIX-DEVELOPER", "developer")):
@@ -434,9 +450,7 @@ class Flow:
 				queue.append({"role": who, "text": f"Your findings: {ids} (the reviewer's report follows).\n\n{text}"})
 		if not queue:
 			return self.judge("route", text)
-		cap = roundCaps()[0]
-		if self.s.get("review_round", 0) >= cap:
-			raise Stop(f"code review: {cap} rounds without APPROVE (flow_review_rounds_max); last report:\n\n{text}")
+		self.reviewCapStop(f"last report:\n\n{text}")
 		self.s["queue"] = queue
 		return self.nextFix()
 
@@ -527,11 +541,16 @@ def call(action):
 		f'description="{action["role"]}: {action["purpose"]}", prompt="{message}")')
 
 
+def estimateNote(action):
+	"""The estimate line on its own below a dispatch call (empty without one)."""
+	return f"\n{action['estimate']}\n" if action["estimate"] else ""
+
+
 def render(action, seq):
 	top = f"# Next step (flow-next #{seq})\n\n"
 	do = action["do"]
 	if do == "dispatch":
-		return top + f"Make exactly this call, {WAIT}\n\n{call(action)}\n"
+		return top + f"Make exactly this call, {WAIT}\n\n{call(action)}\n{estimateNote(action)}"
 	if do == "commit":
 		refused = action["refused"]
 		if refused["do"] == "status":
@@ -699,14 +718,14 @@ def retry(worktree):
 			action = flow.stop(str(stop))
 			locked.state["stopped_from"] = stopped
 		if action is None:
-			print("flow-next: the report no longer matches a waiting agent", file=sys.stderr)
+			print("flow-next: the report matches no waiting agent", file=sys.stderr)
 			return 1
 		print(locked.save(action, "retry"))
 	return 0
 
 
 def legacyStop(root, state):
-	"""A stop saved before `stopped_from` existed: the last report in reports.jsonl, waited for again under
+	"""A stop saved without `stopped_from`: the last report in reports.jsonl, waited for again under
 	the newest assignment of its role (the state the report found, as far as a report changes it)."""
 	if state.get("phase") != "stopped":
 		return {}

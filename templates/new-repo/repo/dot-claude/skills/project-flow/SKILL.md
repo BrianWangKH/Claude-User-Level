@@ -5,7 +5,7 @@ description: Project-specific steps for feature-flow in this repo - completion c
 
 # Project flow
 
-Setup and test commands are in the project `CLAUDE.md` "Environment" (older projects: 「環境」). What only one agent needs is in its notes skill: `qa-notes` (qa-planner, qa), `developer-notes`, `code-reviewer-notes`, `spec-reviewer-notes`.
+Setup and test commands are in the project `CLAUDE.md` "Environment". What only one agent needs is in its notes skill: `qa-notes` (qa-planner, qa), `developer-notes`, `code-reviewer-notes`, `spec-reviewer-notes`.
 
 ## Completion check
 

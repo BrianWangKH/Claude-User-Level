@@ -7,11 +7,10 @@ command that commits (`git commit`, `git merge --continue`), in any session. Den
     or `|||||||`, alone or followed by a space) that neither parent has: a line both sides already had,
     such as docs that show git's markers, is content, not a leftover.
 `=======` is left out: Markdown uses it as a heading underline, and a leftover conflict always keeps
-its `<<<<<<<` or `>>>>>>>` line too (seen: a hand-resolved TODO.md kept
-`>>>>>>> origin/main` and the full test suite, which reads no docs, passed; the merge review caught it).
+its `<<<<<<<` or `>>>>>>>` line too.
 A compound command (`git add f && git commit`) is checked before any of it runs, so the files are seen as
 they were before its `git add`: the denial then says to run the earlier steps as their own call and the
-commit alone (otherwise a correct resolution was refused and read as a false block).
+commit alone.
 crap-gate.py asks it (check) before running the suite for a commit, so a commit this guard refuses
 doesn't wait for the suite.
 

@@ -1,122 +1,91 @@
 # Claude Code Dev Flow
 
-A Claude Code home configuration (`~/.claude`) that turns Claude Code into a small, test-first development team, with the rules that must always hold enforced by hooks instead of prompts.
+A `~/.claude` configuration that turns Claude Code into a small, test-first development team.
+
+Left to itself, a coding agent can skip tests, grade its own work and drift from the plan. This configuration splits the job into planning (with you) and building (a background worker with specialist subagents), and enforces the rules with hooks instead of prompts, so an agent cannot talk its way past them.
 
 [Traditional Chinese](README.zh-TW.md)
 
+## Quick start
+
+After [installing](#installation), in your own terminal and outside any git repository:
+
+```bash
+bash ~/.claude/templates/new-repo.sh my-app --lang python
+```
+
+Then open Claude Code in `my-app-Workforest/my-app/` and:
+
+1. Type `/repo-plan` and talk through your first task until the plan is settled.
+2. Type `wt queue <topic>` to start building it.
+3. Watch with `wt status`. When every check passes, the work is merged into your local `main`.
+
 ## Features
 
-- **Separate planning and building.** You agree on a plan in an interactive session; a headless worker builds it in its own git worktree.
-- **Test-first subagent team.** A test planner, spec reviewer, QA, developer and a plan-blind code reviewer, each limited to its own job.
-- **Hook-enforced rules.** Guards block out-of-role edits, quality gates check complexity, coverage and mutation results, and budgets stop runaway runs.
-- **Real-data verification.** A finished branch is checked by scripted commands and an independent verifier agent before it can merge.
-- **Executing separated from judging.** In scripted mode a hook picks each next step and the orchestrator only carries it out; what the hook can't decide goes to a read-only judge agent, then to you.
-- **Agents can't grade or change their own work.** Each subagent's changes are checked before and after its run, malformed reports are refused at hand-back, acceptance checks fail closed, and the verifier is started by a hook.
-- **Agent proposes, trusted code executes.** The code reviewer picks a few targeted mutants; a hook runs them and reports each result.
-- **Budgets fitted on history.** Each agent's budget comes from a model fitted on past estimate-vs-actual runs, with a replay tool to test settings before changing them.
-- **Hands-off local mode.** Finished topics are verified, merged into your local `main` and cleaned up automatically; queued topics start in turn.
-- **Worker pane.** A side panel showing each worker's progress, spend and pending decisions, with launch / resume / stop controls.
-
-## How it works
-
-```
-/repo-plan (you + planning session)
-    │  writes the plan, estimate and real-data checks
-    ▼
-wt launch / wt queue
-    │
-worker (headless claude, own worktree)
-    │  qa-planner → spec-reviewer → qa → developer → code-reviewer
-    │  hooks: guards, quality gates, budgets
-    ▼
-STATUS: done
-    │
-verify.py (scripted checks) → verifier agent (judgement on real data)
-    │
-auto-merge into local main → wrap-up → next queued topic
-```
-
-When a decision needs a person, the worker stops and notifies you; you answer in the planning session and resume it.
+- **You plan, a worker builds.** The plan is agreed in a normal session; a background worker builds it in its own git worktree, so your checkout stays untouched.
+- **Tests come first.** A test planner, spec reviewer, QA, developer and a code reviewer who never sees the plan each do one job.
+- **Rules are enforced, not requested.** Hooks block out-of-role edits, check function size, complexity, coverage and mutation results, and stop runs that overspend.
+- **Checked on real data.** A finished branch can be verified by scripted checks and an independent verifier agent before it merges.
+- **Hands-off merging.** In local mode, finished work is merged and cleaned up for you; queued work starts in turn.
+- **A worker pane.** A side panel shows each worker's progress and spend, with launch, resume and stop buttons.
 
 ## Requirements
 
 - Linux or WSL2
-- [Claude Code](https://docs.claude.com/en/docs/claude-code) with a logged-in account
-- Python 3.12 and [uv](https://docs.astral.sh/uv/)
+- [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in, with auto permission mode, the sandbox and plugin directories (the bundled `settings.json` uses all three)
+- Python 3 and [uv](https://docs.astral.sh/uv/)
 - git
-- bubblewrap (`bwrap`), used to run quality gates without network access
-- Go toolchain, only for Go repositories
+- bubblewrap (`bwrap`), which runs the quality gates without network access
+- Optional: a systemd user session with cgroup v2 (resource limits for gates) and a Go toolchain (for Go repositories)
 
 ## Installation
 
-1. Back up your existing `~/.claude`.
-2. Clone this repository as `~/.claude`. The included `settings.json` registers every hook, loads the worker pane plugin and sets the sandbox; review its `sandbox` and `permissions` sections for your machine.
-3. Add your personal values to `~/.claude/config/local.json` (see [Configuration](#configuration)) and your personal rules, such as reply language, to a file under `~/.claude/rules/`. Both are git-ignored.
-4. Check the configuration:
+1. Back up your existing `~/.claude`, then clone this repository as `~/.claude`.
+2. Open `~/.claude/settings.json` and adjust what is specific to your machine: the sandbox paths (`/mnt` and `/run/WSL` exist only on WSL2, `/run/user/<uid>` needs your user id), the allowed network domains, `model` and `permissions.defaultMode`.
+3. Put your own values in `~/.claude/config/local.json` and your personal rules, such as reply language, in a file under `~/.claude/rules/`. Both stay out of git.
+4. Check the result:
 
    ```bash
    python3 ~/.claude/config/homeconfig.py check
    ```
 
-## Quick start
-
-1. Create a repository with the starter kit:
-
-   ```bash
-   bash ~/.claude/templates/new-repo.sh my-app --lang python
-   ```
-
-   It creates the main checkout and a sibling `worktrees/` directory, commits a skeleton and enables local mode.
-2. Open Claude Code in the main checkout and type `/repo-plan`. Discuss the first topic until the plan is settled.
-3. Approve and run it with `wt queue <topic>` (or `wt launch <topic>`).
-4. Watch progress with `wt pane` or `wt status`. The topic merges into `main` on its own when every check passes.
-
 ## Usage
 
-`wt` commands are handled by a hook and cost no model turn.
+Type these in a Claude Code prompt. `/repo-plan` starts a conversation; the `wt` commands are answered by a hook and cost no model turn.
 
-| Command | What it does |
+| You type | What happens |
 |---|---|
-| `/repo-plan` | Plan topics, start a repository, check progress |
-| `wt queue [<topic> ...]` | Queue topics and start those that can run; no argument shows the queue |
-| `wt queue drop <topic>` | Remove a topic that has not started |
-| `wt launch <topic>` | Start a worker for a topic without the queue |
-| `wt resume <topic>` | Continue a topic after a decision or a stop |
-| `wt stop <topic>` | Stop a worker |
-| `wt status [<topic>]` | Show what each run is doing |
-| `wt merge <topic>` | Approve a merge that was held for a person |
-| `wt wrapup <topic>` | Finish a wrap-up that did not complete |
-| `wt reconcile [--dry-run]` | Find and finish owed wrap-ups and follow-up runs |
-| `wt pane` | Open or close the worker pane |
-| `wt auto [on\|off]` | Launch or resume workers automatically after planning (this session only) |
-| `wt local [on\|off]` | Switch between local mode and PR mode |
-| `/pr-conflict <topic>` | PR mode: hand a conflicting PR to the worker to merge |
-| `/finish-worktree <topic>` | PR mode: clean up after a PR merges |
-| `/feature-flow <topic>` | Run the build flow by hand in a worktree |
+| `/repo-plan` | You and Claude settle a plan; Claude opens a worktree for it |
+| `wt queue <topic>` | The worker starts, or waits its turn if others are running |
+| `wt status` | Shows what each run is doing |
+| `wt resume <topic>` | Continues a worker that stopped to ask you something |
+| `wt merge <topic>` | Approves a merge the checks held back |
 
-### Local mode and PR mode
+Also available: `wt launch`, `wt stop`, `wt wrapup`, `wt reconcile`, and `/finish-worktree` and `/pr-conflict` for PR mode. The worker pane plugin adds `wt pane` (open the panel), `wt auto` (start workers automatically after planning) and `wt local` (switch mode).
 
-| | Local mode (default) | PR mode |
-|---|---|---|
-| Source of truth | local `main` | `origin`'s default branch |
-| Merge | automatic, when every condition holds | you push and open a PR |
-| Clean-up | automatic | `/finish-worktree` after the PR merges |
+**Local mode and PR mode.** In local mode the finished branch is merged into your local `main` when all checks pass. In PR mode you push and open a pull request yourself. Repositories made by `new-repo.sh` start in local mode; any other checkout starts in PR mode until you run `wt local on`.
 
-A topic merges automatically only when no guard alert is open, the branch contains the latest `main`, no protected path changed (settings, CI, dependency files), the code review approved, all tests and checks pass, and both real-data layers passed. Otherwise you are notified and decide with `wt merge`.
+## How it works
+
+```
+/repo-plan  ->  worker in its own worktree  ->  checks  ->  merge
+ (you)          qa-planner, spec-reviewer,      gates,      (local main)
+                qa, developer, code-reviewer    verifier
+```
+
+The planning session writes the plan, the estimate and any real-data checks. The worker follows the plan step by step; hooks run quality gates at each hand-back and commit, and budgets stop a run that overspends. When a decision needs a person, the worker stops and notifies you. The merge conditions are listed in `hooks/worker/auto-merge.py`.
+
+Quality gates cover function size, complexity against coverage, and mutation results. Python and Go work out of the box. TypeScript files get the size checks automatically; its coverage and mutation gates need the repository to list `typescript` in `.claude/quality-gates.json` with its own commands. When the machine supports it, gate commands also run under CPU and memory limits (`cgroup_guard`).
+
+The role of every skill and agent is described in its own file under `skills/` and `agents/`; the design of the whole system is in [ARCHITECTURE.md](ARCHITECTURE.md); the conventions for changing hooks are in [hooks/RULES.md](hooks/RULES.md).
 
 ## Configuration
 
-All settings are read through `config/homeconfig.py`.
+- `config/home.json` holds every default, with a note beside each key explaining it.
+- `config/local.json` holds your overrides; invalid values fall back to the default with a warning.
+- A repository can set `.claude/quality-gates.json` (test, coverage and lint commands), `.claude/flow.json` (queue limits) and `.claude/guard-paths.json` (which paths are tests).
 
-| File | Purpose |
-|---|---|
-| `config/home.json` | Defaults for every value, with a note beside each key |
-| `config/local.json` | Your overrides (git-ignored); invalid values fall back to the default with a warning |
-| `<repo>/.claude/quality-gates.json` | Per-repo test, coverage and lint commands; defaults come from the language profile |
-| `<repo>/.claude/flow.json` | Per-repo queue limits |
-| `<repo>/.claude/guard-paths.json` | Which paths count as tests |
-
-Example override:
+For example, to give budgets more headroom:
 
 ```json
 { "budget": { "budget_headroom_factor": 1.5 } }
@@ -124,42 +93,14 @@ Example override:
 
 Read one effective value with `python3 ~/.claude/config/homeconfig.py get <section> <key>`.
 
-## Project structure
-
-```
-~/.claude/
-├── CLAUDE.md          global rules loaded by every session
-├── settings.json      hook registrations, sandbox, permissions
-├── agents/            subagent definitions
-├── skills/            flow skills (planning, building, routing, review, wrap-up)
-├── hooks/
-│   ├── hook-entry.py  single entry point for every hook
-│   ├── guards/        allow or block tool calls
-│   ├── gates/         quality gates and real-data checks
-│   ├── budget/        time, cost and quota tracking
-│   ├── worker/        worker lifecycle and wt commands
-│   ├── lib/           shared modules
-│   ├── tools/         helper scripts (hook entry listing, new-repo setup)
-│   └── tests/         test suite
-├── config/            settings reader and defaults
-├── templates/         new-repository kit and settings templates
-└── mods/wt-pane/      worker pane plugin
-```
-
-## Testing
-
-```bash
-uv run --no-project --with pytest --with pytest-cov --with pytest-xdist \
-  python -m pytest ~/.claude/hooks/tests -n auto
-```
+The public version holds no tests and no public-check or rehearsal tooling: `hooks/tests/`, the mod tests, `hooks/tools/public-check.py` and `hooks/tools/rehearse.py` are not included in the public version (`public_check_verification_only` in `config/home.json`).
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `wt ...` does nothing | The hook is not registered; check `UserPromptSubmit` in `settings.json` |
-| A worker cannot reach a domain | Add the domain to the repository's `.claude/settings.json` sandbox allow list, then `wt resume` |
-| A worker cannot find a tool | Set the tool's path in `config/local.json` under `toolchains.tools` |
-| A run shows as orphan | `wt status <topic>`, then `wt resume <topic>` |
+| `wt ...` does nothing | The hook is not registered; check `UserPromptSubmit` in `settings.json`. For `wt pane`, `wt auto` and `wt local`, check `CLAUDE_CODE_PLUGIN_DIRS` instead |
 | A gate says `bwrap unavailable` | Run `bwrap --ro-bind / / --unshare-net true` to see why |
-| A change to `quality-gates.json` has no effect | Gates read it from `main`; merge it first |
+| A worker cannot reach a domain | Add it to the repository's `.claude/settings.json` sandbox allow list, then `wt resume` |
+| A worker cannot find a tool | Set its path in `config/local.json` under `toolchains.tools` |
+| A change to `quality-gates.json` has no effect | Gates read it from the integration branch; merge it first |

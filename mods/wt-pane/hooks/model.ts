@@ -37,7 +37,7 @@ function parse<T>(text: string | undefined): T | undefined {
   }
 }
 
-// `date -Is` ("2026-10-30T18:13:34+08:00"); events.jsonl's local "2026-10-30T18:13:34" parses as local time.
+// `date -Is` (ISO 8601 with the UTC offset); events.jsonl's local time, written without an offset, parses as local time.
 function timeMs(text: string | undefined): number | undefined {
   const ms = text === undefined ? NaN : Date.parse(text.trim())
   return Number.isNaN(ms) ? undefined : ms
@@ -121,7 +121,7 @@ export async function worker(
   const startedMs =
     timeMs(await files.read(`${runs}/start-${run}`)) ?? (state.started ?? 0) * 1000
   // est-<n>.json (worker-control.py): the estimate (minutes, usd) and the run's limits, budget_headroom_factor
-  // above it (cap_minutes, cap). Files from before the headroom change have no cap_minutes.
+  // above it (cap_minutes, cap). cap_minutes may be absent.
   const est = parse<{ minutes?: number; usd?: number | null; cap?: number; cap_minutes?: number }>(
     await files.read(`${runs}/est-${run}.json`),
   )
@@ -236,7 +236,7 @@ export async function snapshot(files: Files, mainRoot: string, nowMs: number, li
 }
 
 // The share of the estimate used, time or spend, whichever is more: past 1 the run is in the
-// headroom (budget_headroom_factor) before its limits. Older files with only a cap: spend against the cap.
+// headroom (budget_headroom_factor) before its limits. Without an estimate, spend is measured against the cap.
 export function used(row: WorkerRow, nowMs: number): number | undefined {
   const parts: number[] = []
   if (row.estMinutes) parts.push((nowMs - row.startedMs) / 60000 / row.estMinutes)

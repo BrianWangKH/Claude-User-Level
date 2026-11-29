@@ -2,15 +2,15 @@
 """Every event [every session, every agent]: run one entry of hooks/lib/hook_entries.py, its steps in order.
 
 `python3 ~/.claude/hooks/hook-entry.py <entry>` is the settings command of every entry (pre, handback, start,
-stop, prompt, post; the hand-kept hooks of settings.json, checked by hook-entries.py --check-settings). The steps of an entry used to be separate hooks, which Claude
-Code runs in parallel (hooks docs, Hook handler fields: "When an event fires, its matching hooks run in
-parallel"), so a write of one could happen while another denied the same call. Here they run one after the
-other, and on PreToolUse the first deny ends the entry.
+stop, prompt, post, session; the hand-kept hooks of settings.json, checked by hook-entries.py --check-settings). The steps of an entry run one after the other, and on PreToolUse the first deny ends the entry,
+because Claude Code runs separate hooks in parallel (hooks docs, Hook handler fields: "When an event fires, its
+matching hooks run in parallel"), so a write of one could happen while another denied the same call.
 
 Combining the steps' outputs:
 - PreToolUse: the first deny wins (its reason); else the strongest decision by the documented precedence
   (deny > defer > ask > allow) with its reason and updatedInput (only dispatch_guard sets one);
   additionalContext of every step that ran, joined.
+- SessionStart, SubagentStart: contexts joined.
 - UserPromptSubmit, PostToolUse, SubagentStop: the first `decision: block` with its reason; contexts joined.
 - systemMessage of every step joined (the person's warnings).
 A program step's exit 2 is its refusal (its stderr the reason), as Claude Code reads a hook's exit 2.
@@ -47,6 +47,7 @@ NAME = "hook-entry"
 HERE = os.path.dirname(os.path.realpath(__file__))
 PRECEDENCE = ("deny", "defer", "ask", "allow")
 BLOCK_EVENTS = ("UserPromptSubmit", "PostToolUse", "SubagentStop", "Stop")
+CONTEXT_EVENTS = ("PreToolUse", "UserPromptSubmit", "PostToolUse", "SubagentStart", "SessionStart")
 AGENT_CHECK = "hook-entry-agent-type"
 
 
@@ -182,7 +183,7 @@ class Combined:
 				specific["permissionDecisionReason"] = self.reason
 			if self.updatedInput is not None and self.decision == "allow":
 				specific["updatedInput"] = self.updatedInput
-		if self.contexts and self.event in ("PreToolUse", "UserPromptSubmit", "PostToolUse", "SubagentStart"):
+		if self.contexts and self.event in CONTEXT_EVENTS:
 			specific["additionalContext"] = "\n".join(self.contexts)
 		if specific:
 			out["hookSpecificOutput"] = {"hookEventName": self.event, **specific}

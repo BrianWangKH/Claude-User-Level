@@ -1,7 +1,7 @@
 """UserPromptSubmit [every session]: a subagent's CHECKPOINT report arrives with `git status --short` beside it.
 
 feature-flow agents.md, "When an agent returns": after a CHECKPOINT the orchestrator records the files
-that really exist, not the ones the report lists (a checkpoint report has named files it never wrote).
+that really exist, not the ones the report lists (a report can name files it never wrote).
 This adds the checkout's `git status --short` as context, so that step doesn't rest on a text rule.
 A background subagent's report reaches the session that started it as a UserPromptSubmit
 (hooks docs, UserPromptSubmit: "A background subagent reporting back to the session that started it");
@@ -25,7 +25,7 @@ import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on 
 import hookio
 import hookonly
 
-# The report header (report-schema.json) writes `STATUS: CHECKPOINT`; the bare word is the older form.
+# The report header (report-schema.json) writes `STATUS: CHECKPOINT`; the bare word is accepted too.
 STATUS_LINE = re.compile(r"^\W*(?:STATUS:\s*)?CHECKPOINT\b", re.MULTILINE)
 MAX_LINES = 60
 

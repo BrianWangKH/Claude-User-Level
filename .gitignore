@@ -7,17 +7,13 @@
 !/skills/
 !/hooks/
 !/commands/
-!/docs/
 !/templates/
 !/mods/
 __pycache__/
 /skills/synced/
 /skills/.trash/
+!/scripts/
 !/README.md
 !/README.zh-TW.md
+!/ARCHITECTURE.md
 !/config/
-# config/local.json, local.test.json and mode: the person's overrides and config mode, never tracked
-# (config/.gitignore says the same)
-/config/local.json
-/config/local.test.json
-/config/mode

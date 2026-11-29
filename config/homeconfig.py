@@ -3,12 +3,11 @@
 
 Two kinds of files, each read in one place:
 - values: config/home.json holds every default, one section per area (SECTIONS), tracked; a section's keys
-  are documented by its own `_note_<key>` entries. config/local.json, untracked (the home .gitignore and
-  config/.gitignore), may override any value: the same sections, dicts merge recursively, anything else
+  are documented by its own `_note_<key>` entries. config/local.json, never published (config/.gitignore), may override any value: the same sections, dicts merge recursively, anything else
   replaces: {"budget": {"budget_headroom_factor": 1.5}, "toolchains": {"tools": {"uv": "~/.local/bin/uv"}}}.
   Per value: local.json's when it is there and valid, else home.json's. Invalid (problems(), each
-  {"key", "why"}): a key home.json doesn't have at that depth (keys starting with "_" are comments), an old
-  section or key name (RENAMED_SECTIONS, RENAMED_KEYS: the why names the new one; there is no alias), a
+  {"key", "why"}): a key home.json doesn't have at that depth (keys starting with "_" are comments), a
+  renamed section or key name (RENAMED_SECTIONS, RENAMED_KEYS: the why names the new one; there is no alias), a
   registry section, a section that isn't an object, a value of another type than home.json's (a number for
   a number, a list for a list, ...), a negative number where home.json's isn't, a fraction where home.json
   has a whole number, a value above its registry ceiling (CEILINGS: a gate deadline above its settings.json
@@ -17,13 +16,13 @@ Two kinds of files, each read in one place:
   once per distinct problem (wt_controls.announceInvalid, a setting-invalid event); `homeconfig.py check`
   lists them and exits 1.
 - config mode: config/mode holds DEV or TEST (configMode(); no file = DEV). DEV reads config/local.json as
-  above. TEST (for an external test harness, not included) reads config/local.test.json in its place, strictly:
+  above. TEST (for an external test harness, not included in the public version) reads config/local.test.json in its place, strictly:
   a missing file, broken JSON, anything but an object, or any problem a local.json would have is a
   ConfigError, never a fallback to local.json or to home.json's value. Any other content of config/mode is a
-  ConfigError too. Both files are untracked (the home .gitignore); no environment variable switches either.
+  ConfigError too. Neither file is published (config/.gitignore); no environment variable switches either.
 - registries: config/registry/<name>.json (REGISTRIES: environment variables, path-check rules, state kinds,
-  events, the home conventions), each with its own schema and readers; never overridden by local.json (a
-  section of that name is a problem, ignored).
+  events, the home conventions, the session logs), each with its own schema and readers; never overridden by
+  local.json (a section of that name is a problem, ignored).
 home.json itself (tracked, the defaults) is strict: broken JSON, a missing or unknown section, a value above its
 ceiling is a ConfigError.
 - repo settings (.claude/quality-gates.json "limits" and "languages", .claude/flow.json "queue"): merged by
@@ -40,6 +39,12 @@ Environment variables: config/registry/env.json registers every variable home co
 provides it, its default, optionally its allowed values). env(name) is the one way to read one: the
 variable's value, else the registry default; empty counts as unset; an unregistered name or a value outside
 "allowed" raises ConfigError, so a typo never silently means the default.
+
+Session logs: sessionLogs() is the one reader of config/registry/session-logs.json, the directories sessions
+append log files to. It returns
+the "paths" list or raises ConfigError, never an empty or partial list: the file missing or unreadable, not an
+object, "paths" not a non-empty list, or an entry that isn't a plain relative directory path below a top-level
+directory (two or more segments of letters, digits, ".", "_", "-"; no "." or ".." segment) or is listed twice.
 
 Flow mode and integration branch (the only readers; every hook, skill script and the wt-pane mod asks
 these, in Python or through the CLI below):
@@ -59,15 +64,15 @@ these, in Python or through the CLI below):
 - integrationBranch(root, mode=None): the branch features start from, merge into and are compared with, in
   the mode given or flowMode(root). local: main, else master (local branches); None without either.
   origin: origin/master, else origin/main; a ConfigError when origin/HEAD is set and names another (or a
-  missing) branch, or when both exist and origin/HEAD is unset (the PR-mode scripts and gates used to pick
-  differently there; PR mode gets no new behaviour, so the ambiguity is an error); None without either.
+  missing) branch, or when both exist and origin/HEAD is unset (the choice would be
+  ambiguous, so it is an error); None without either.
   Refs are shared by every checkout of a repository, so root only picks the repository and the mode.
 - integrationBase(root): (the merge-base of HEAD with integrationBranch(root), or "" with why there is none):
   the base the planning session's run-result.py and worker-status.py diff a topic's worktree against.
 
 The config directory is this file's own (it lives in config/, so a sandbox that may read config/ reaches
-loader and settings with hooks/ closed); nothing at run time moves it (tests replace configDir itself, or run
-a copy of the tree). Importers put config/ on sys.path relative to their own realpath, never through ~.
+loader and settings with hooks/ closed); only readingFrom (a tool that checks another tree's settings) moves it at
+run time, for one block (tests replace configDir itself, or run a copy of the tree). Importers put config/ on sys.path relative to their own realpath, never through ~.
 Results are cached per process and directory.
 
 CLI (for shell scripts):
@@ -77,6 +82,7 @@ CLI (for shell scripts):
   homeconfig.py check                     prints the config mode line, then validates home.json and the mode's
                                           local file; exit 1 listing each local problem (DEV: readers fall
                                           back to home.json for those; TEST: readers refuse)
+  homeconfig.py session-logs              prints sessionLogs(), one path per line; exit 1 with the error
   homeconfig.py env <NAME>                prints the variable's value or its registry default (empty line
                                           for a null default); exit 1 with a message when the name is
                                           unregistered or the value is not allowed
@@ -86,10 +92,12 @@ CLI (for shell scripts):
                                           prints integrationBranch(<path>); exit 1 with a message when
                                           there is none or on an error
 """
+import contextlib
 import copy
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 
@@ -102,12 +110,12 @@ CONFIG_MODES = {"DEV": "local.json", "TEST": "local.test.json"}
 DEFAULT_CONFIG_MODE = "DEV"
 REGISTRY_DIR = "registry"
 SECTIONS = ("budget", "quality", "prices", "toolchains", "gate_sandbox", "auto_merge_hold", "hooks")
-REGISTRIES = ("env", "path-refs", "state-registry", "events", "rules")
+REGISTRIES = ("env", "path-refs", "state-registry", "events", "rules", "session-logs")
 NAMES = SECTIONS + REGISTRIES
-# The files the config merge folded into home.json sections, by their old local.json section.
+# Section names local.json rejects, each with the section to use instead.
 RENAMED_SECTIONS = {"budget-defaults": "budget", "quality-defaults": "quality", "qg_sandbox": "gate_sandbox",
 	"auto-merge-hold": "auto_merge_hold"}
-# Keys renamed in the config merge (hooks/RULES.md C3, Q8: the unit in the name), as (old path, new path)
+# Key names local.json rejects (hooks/RULES.md C3: the unit in the name), as (rejected path, path to use)
 # inside a section; "*" matches any key (a model id).
 RENAMED_KEYS = (
 	(("budget", "minutes"), ("budget", "fallback_minutes")),
@@ -139,8 +147,17 @@ SAFETY = {
 	("gate_sandbox", "env_pass"): "grow",
 	("gate_sandbox", "env_set"): "change",
 	("auto_merge_hold", "paths"): "shrink",
-	("hooks", "home_draft_small_paths"): "grow",
-	("hooks", "home_draft_small_excluded_paths"): "shrink",
+	("hooks", "agent_guard_project_config_paths"): "shrink",
+	("hooks", "headless_claude_flags"): "shrink",
+	("hooks", "worker_start_guarded_paths"): "shrink",
+	("hooks", "public_check_verification_only"): "shrink",
+	("hooks", "public_check_private_data"): "shrink",
+	("hooks", "public_check_record_patterns"): "shrink",
+	("hooks", "cgroup_guard"): "replace",
+	("hooks", "cpu_reserve_count"): "replace",
+	("hooks", "cgroup_memory_swap_max_bytes"): "replace",
+	("hooks", "cgroup_root"): "replace",
+	("hooks", "cgroup_systemd_path"): "replace",
 }
 # Values with an upper bound kept in a registry: the gate deadlines can't pass the settings.json ceiling of their
 # hook registration (registry rules hook_ceilings_seconds, keyed like the deadlines).
@@ -150,6 +167,7 @@ FLOW_MODES = ("origin", "local")
 FLOW_DEFAULT = "origin"  # a main checkout without a record works in the PR flow until `wt local on`
 # hooks/lib/hookonly.py NAME: config/ can't import hooks/ (closed to a sandboxed caller such as base-ref.sh)
 FLOW_RECORD = (".hook-only", "flow-mode")
+STATUS_DIR = (FLOW_RECORD[0], "status")  # the published run status (hooks/lib/runstate.py publishStatus)
 
 _cache = {}
 
@@ -158,8 +176,36 @@ class ConfigError(Exception):
 	pass
 
 
+def statusPath(mainDir, topic, run):
+	"""<main>/.hook-only/status/<topic>.<run>.json: the published status of one run (topics never hold a ".")."""
+	return os.path.join(str(mainDir), *STATUS_DIR, f"{topic}.{run}.json")
+
+
+def archivePath(mainDir, topic):
+	"""<main>/.hook-only/archive/<topic>: the archived runs of a topic (a directory)."""
+	return os.path.join(str(mainDir), FLOW_RECORD[0], "archive", topic)
+
+
+def statusCurrentPath(mainDir, topic):
+	"""<main>/.hook-only/status/<topic>.current.json: {"schema": 1, "run": n}, the run to read without a run."""
+	return os.path.join(str(mainDir), *STATUS_DIR, f"{topic}.current.json")
+
+
 def configDir():
 	return HERE
+
+
+@contextlib.contextmanager
+def readingFrom(directory):
+	"""Inside the block every reader takes its files from directory (configDir is replaced and the cache is keyed
+	by it, so two directories never mix); the previous configDir is back when the block ends, by return or by error."""
+	global configDir
+	previous = configDir
+	configDir = lambda: str(directory)  # noqa: E731  (the seam the tests replace too)
+	try:
+		yield
+	finally:
+		configDir = previous
 
 
 def configMode():
@@ -373,6 +419,15 @@ def _merge(base, override):
 	return out
 
 
+def registryItem(name, key, item):
+	"""A fresh copy of registry name's [key][item] alone, None when [key] has no such item: for a lookup made often,
+	where copying the whole registry each time (load) costs far more than the lookup. Registries only (ConfigError for
+	any other name): a section or local.json is read through load, which merges and validates them."""
+	if name not in REGISTRIES:
+		raise ConfigError(f"registryItem reads a registry ({', '.join(REGISTRIES)}), not {name!r}")
+	return copy.deepcopy(_registry(name)[key].get(item))
+
+
 def load(name, defaultsOnly=False):
 	"""A section of home.json with local.json's valid section of that name merged in (defaultsOnly: home.json's
 	alone), or a registry as it is; a fresh copy each call."""
@@ -393,6 +448,29 @@ def get(name, dotted, defaultsOnly=False):
 			raise KeyError(f"no key {dotted!r} in {where(name)}")
 		value = value[part]
 	return value
+
+
+# A session log path segment (sessionLogs): no glob character a git pathspec would expand, no space a shell line splits.
+_LOG_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def sessionLogs():
+	"""The session log directories (module doc, "Session logs"); ConfigError naming the file and the first problem."""
+	file = path("session-logs")
+	try:
+		data = _registry("session-logs")
+	except OSError as error:
+		raise ConfigError(f"{file}: can't read the session logs ({error})") from error
+	logs = data.get("paths") if isinstance(data, dict) else None
+	if not isinstance(logs, list) or not logs:
+		raise ConfigError(f"{file}: \"paths\" must be a non-empty list of directory paths")
+	for log in logs:
+		parts = log.split("/") if isinstance(log, str) else []
+		if len(parts) < 2 or any(p in (".", "..") or not _LOG_SEGMENT.fullmatch(p) for p in parts):
+			raise ConfigError(f"{file}: {log!r} is not a plain relative directory path below a top-level directory")
+	if len(set(logs)) != len(logs):
+		raise ConfigError(f"{file}: a path is listed twice in {logs}")
+	return list(logs)
 
 
 def source(name, dotted):
@@ -574,6 +652,8 @@ def main(argv):
 		if len(argv) == 3 and argv[0] == "get":
 			value = get(argv[1], argv[2])
 			print(value if isinstance(value, str) else json.dumps(value))
+		elif argv == ["session-logs"]:
+			print("\n".join(sessionLogs()))
 		elif len(argv) == 2 and argv[0] == "env":
 			value = env(argv[1])
 			print("" if value is None else value)
@@ -594,7 +674,7 @@ def main(argv):
 			check()
 			print(f"ok: {path(LOCAL)}" if os.path.exists(path(LOCAL)) else f"ok: no {path(LOCAL)}")
 		else:
-			print("usage: homeconfig.py get <name> <dotted.key> | env <NAME> | flow-mode [<path>] | "
+			print("usage: homeconfig.py get <name> <dotted.key> | session-logs | env <NAME> | flow-mode [<path>] | "
 				"integration-branch [<path>] | check", file=sys.stderr)
 			return 2
 	except KeyError as error:

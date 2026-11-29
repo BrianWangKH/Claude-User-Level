@@ -54,8 +54,14 @@ export type Phase = 'none' | 'launching' | 'running' | 'finishing' | 'ended' | '
 // What the person can do about the run (runstate.human's todo): text to show, the `wt` command it means.
 export type RunTodo = { text?: string; command?: string }
 
+// One thing the person has to read before deciding (wt_controls.py "decision", runstate.pendingOf): a pending
+// agent-guard ALERT, HOLD or NOTICE, or the result of a run that ended needs-decision or blocked. text is whole
+// (the hooks cut a very long one and say so in it); file is where it came from.
+export type DecisionItem = { name: string; text: string; file?: string }
+
 export type Control = {
   topic: string
+  decision?: DecisionItem[] // absent: nothing to read; the row's `read …` button opens it under the row
   action?: Action // absent: nothing to send (why says what is missing)
   why?: string
   run?: number
@@ -141,6 +147,7 @@ declare module 'claude-code' {
       armed: Shaped<Armed>
       pending: Shaped<Pending[]>
       notices: Shaped<Notices>
+      reading: Shaped<string>
     }
   }
 }

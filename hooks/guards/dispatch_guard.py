@@ -5,7 +5,7 @@ Main session only (a call with agent_id comes from a subagent and is ignored).
 Every dispatch or resume of a budgeted agent type (home.json budget "fallback_minutes") must carry one line
   Budget: <minutes> min, $<usd>
 (usd optional; the estimate of the work: subagent_budget.py stops the agent at budget_headroom_factor x it. A
-trailing `, full` or `, checkpoint` from the old two-stage rule is still accepted and means nothing).
+trailing `, full` or `, checkpoint` is accepted and means nothing).
 The orchestrator normally writes only its raw estimate and the hook adds the Budget line (so
 the orchestrator spends no request on `cost-history.py estimate agent` and keeps its output out of its
 context):
@@ -34,13 +34,22 @@ the hook writes .hook-only/runs/auto-resume-<run>.json: the minutes and USD a re
 dispatch (its budget, the gate wait, the wrap-up margins and worker_resume_startup_minutes/_usd). The
 run stopped only for room, so the run's wrap-up (run-steps.py, its next step) offers that record to worker-control.py
 auto, which starts
-one bounded automatic resume (home.json budget worker_auto_resume_*). The record is hook-written:
+one bounded automatic resume (home.json budget worker_auto_resume_*). The deny message announces one only as far as
+the record allows (resumeNote): without USD or above the minutes or USD limit it says none starts and what the next
+run needs; within them it says the wrap-up decides. The record is hook-written:
 agents can't write .hook-only, so a model can't ask for an automatic resume on its own. A later dispatch
 that fits removes the record: the run went on, so a later stop has another cause.
 The gate wait: a code-reviewer round (not a `Merge review:` spawn) waits for the mutation scan and a
 developer round for crap-gate's coverage run before its report goes back, outside its own budget
-(budget_state.excludeWait) but inside the run's minutes; cost-history.py checkoutWait gives the longest of
-the last 5 recorded waits of that agent (0 without quality gates). The budget itself is the estimate,
+(budget_state.excludeWait) but inside the run's minutes. A code-reviewer's scan wait is estimated by scale
+(scanEstimate): the newest timed full scan (mutation.py auto-*.json with `at`, `end`, `baselines`, `results`; this
+checkout's, else the main checkout's) gives its baseline seconds and seconds per mutant, and the wait is
+(baseline + per mutant x this round's mutants) x (1 + quality mutation_wait_margin_pct / 100), the mutants counted from above
+(mutantBound: every changed source line's, at most mutation_max); 0 when no source file changed. Without a timed
+scan anywhere (the no-data fallback), and for a developer, cost-history.py checkoutWait gives the longest of the
+last 5 recorded waits of that agent (0 without quality gates). A code-reviewer gets 0 when the scan of
+the code as it is now is already done (scanDone: mutation.py's auto-<fingerprint>.json exists), since its
+hand-back then gets the result at once. The budget itself is the estimate,
 not the limit: the headroom above it stays for overruns.
 
 code-reviewer spawn (Agent): the prompt is replaced with the fixed plan-blind review prompt plus the
@@ -52,14 +61,25 @@ words itself must not stand in for the plan-blind one), leaves
 .hook-only/hook-read-only/mutation/merge-review-pending so mutation.py skips its automatic scan for
 that reviewer (the SubagentStart input carries no prompt).
 
-The run record (hooks/lib/runstate.py, migration step 2: dual write): writing auto-resume-<run>.json also writes the
+One write agent per checkout: a dispatch or resume of a write agent (agent_guard.isWriter: developer, qa) is
+denied while another write agent of this checkout still runs, since agent-guard compares each round's
+start and stop snapshots of the one working tree, so each would take the other's edits for its own (false
+ALERT and HOLD). Running = an open round of budget_state.openRounds: subagent_budget.py's state from
+SubagentStart to SubagentStop, until its clock reaches budget x budget_headroom_factor, from where every
+tool call but the hand-back is denied anyway (so a round a killed agent left stops blocking there). A
+resume of that same agent (SendMessage to its id) is not blocked by its own round. A record that can't be
+read denies the write dispatch with its path (fail closed); read-only agents are never blocked.
+
+The run record (hooks/lib/runstate.py): writing auto-resume-<run>.json also writes the
 record's dispatch_stop, removing it clears that, through runstate.dualWrite (a record write that fails is
 reported once and changes nothing here).
 
 It is the last step of hook-entry.py's `pre` entry: it runs, and writes pending-<key>.json, auto-resume-<run>.json
 and merge-review-pending, only when no earlier check denied the call.
 
-Reads: the hook input, budget, cost history (cost-history.py), runstate, the session transcript.
+Reads: the hook input, budget, cost history (cost-history.py), runstate, the session transcript, the quality-gates
+config and the mutation scan results of this checkout and the main checkout, budget/<agent_id>.json
+(budget_state.openRounds).
 Writes: budget/pending-<key>.json, runs/auto-resume-<run>.json (+ run record), agent-guard/ and mutation/
 merge-review-pending.
 Output: check(data) returns the PreToolUse deny, an allow with updatedInput, or None.
@@ -75,9 +95,12 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
+import agent_guard  # noqa: E402
+import budget_state  # noqa: E402
 import homeconfig  # noqa: E402
 import hookio  # noqa: E402
 import hookonly  # noqa: E402
+import qg_common  # noqa: E402
 import runstate  # noqa: E402
 import usage  # noqa: E402
 
@@ -104,13 +127,17 @@ REVIEW_PROMPT = (
 TIME_MESSAGE = ("Not enough worker time for this dispatch: {need:g} min for the agent, {wait:g} min for its "
 	"quality gate's wait, {margin:g} min to wrap up, {left:.0f} of {limit:g} min left. Don't dispatch. Write the planned dispatch and its estimate "
 	"into plans/<topic>.md, then end your run with a last message starting with `STATUS: blocked`: what is "
-	"done, the next dispatch and its estimate. The hook recorded this dispatch for one automatic resume; "
-	"write the plan entry anyway.")
+	"done, the next dispatch and its estimate. {resume} Write the plan entry anyway.")
 USD_MESSAGE = ("Not enough worker budget for this dispatch: ${need:.2f} for the agent plus ${margin:.2f} "
 	"to wrap up, ${left:.2f} left in this run. Don't dispatch. Write the planned dispatch and its estimate into "
 	"plans/<topic>.md, then end your run with a last message starting with `STATUS: blocked`: what is done, "
-	"the next dispatch and its estimate. The hook recorded this dispatch for one automatic resume; write "
-	"the plan entry anyway.")
+	"the next dispatch and its estimate. {resume} Write the plan entry anyway.")
+RESUME_MAYBE = ("The hook recorded this dispatch; the run's wrap-up may then start one automatic resume (it can "
+	"refuse, e.g. when one already ran; the person gets that as an event).")
+RESUME_ABOVE = ("No automatic resume will start: a resume for this dispatch needs {minutes} min and {usd}, and the "
+	"limits of an automatic one are {maxMinutes:g} min and ${maxUsd:g}. Say in your last message that the next run "
+	"needs at least that from the person.")
+RESUME_UNRECORDED = "No automatic resume will start: no started run was found to record this dispatch for."
 
 
 def deny(reason):
@@ -197,10 +224,94 @@ def usdRemaining(root, transcript):
 	return float(attachment["remaining"]) if attachment is not None else None
 
 
-def gateWait(root, agentType, mergeReview):
-	"""Minutes a gate will hold this dispatch's agent at hand-back (see the module doc); 0 when none."""
-	if agentType not in GATED or (agentType == "code-reviewer" and mergeReview):
+def scanDone(root):
+	"""True when the automatic mutation scan of the code as it is now already has its result (mutation.py
+	auto-<fingerprint>.json): the reviewer's hand-back gets it at once, so there is no scan wait to reserve.
+	Any error reading it -> False (the wait stays reserved)."""
+	try:
+		fp = qg_common.fingerprint(root, qg_common.defaultBase(root))
+		return os.path.isfile(os.path.join(hookonly.stateDir(root, "mutation", strict=True), f"auto-{fp}.json"))
+	except Exception as error:
+		print(f"dispatch-guard: mutation result not checked, wait reserved ({error})", file=sys.stderr)
+		return False
+
+
+def scanTiming(result):
+	"""(baseline seconds, seconds per mutant) of a scan result (mutation.py auto-<fingerprint>.json), or None when it
+	doesn't time a full scan: no end time, a rescan (its baselines are an earlier
+	scan's), a failed baseline, no sandbox, or no mutant run."""
+	if (not isinstance(result, dict) or "end" not in result or result.get("rescan") or result.get("baseline_failed")
+			or result.get("sandbox_unavailable") or not result.get("results") or not result.get("baselines")):
+		return None
+	baseline = sum(float(b["seconds"]) for b in result["baselines"].values())
+	return baseline, (float(result["end"]) - float(result["at"]) - baseline) / len(result["results"])
+
+
+def newestTiming(directories):
+	"""scanTiming of the newest timed scan (by its `at`) in the first directory that has one, or None."""
+	for directory in directories:
+		newest = None
+		names = os.listdir(directory) if os.path.isdir(directory) else []
+		for name in names:
+			if not (name.startswith("auto-") and name.endswith(".json")):
+				continue
+			try:
+				with open(os.path.join(directory, name), encoding="utf-8") as f:
+					result = json.load(f)
+			except (OSError, ValueError):
+				continue
+			timing = scanTiming(result)
+			if timing is not None and (newest is None or result["at"] > newest[0]):
+				newest = (result["at"], timing)
+		if newest is not None:
+			return newest[1]
+	return None
+
+
+def scanDirs(root):
+	"""Where recorded scans are looked for, in order: this checkout's, then the main checkout's (the one git names as
+	the repository's main checkout, runstate.mainCheckoutOf)."""
+	main = runstate.mainCheckoutOf(root)
+	dirs = [hookonly.stateDir(root, "mutation", strict=True)]
+	if os.path.realpath(main) != os.path.realpath(root):
+		dirs.append(hookonly.stateDir(main, "mutation", strict=True))
+	return dirs
+
+
+def mutantBound(root, changes, most):
+	"""This round's mutant count from above: the mutants of every changed source line (the scan keeps only the lines
+	its baseline executes, which is unknown before it runs), at most `most` (quality mutation_max)."""
+	import qg_complexity
+	import qg_mutate
+	langs, count = qg_common.loadLangs(), 0
+	for lang, files in changes.items():
+		profile = qg_common.syntaxProfile(langs, lang)  # a language with none: ConfigError, which reviewWait catches (recorded wait reserved)
+		for path, lines in files.items():
+			text = qg_common.readText(root, path)
+			count += len(qg_mutate.fileMutants(path, text, lines, profile, qg_complexity.markedLines(text, profile)))
+	return min(count, most)
+
+
+def scanMinutes(timing, mutants, margin):
+	"""The scan wait by scale: (baseline seconds + seconds per mutant x mutants) x (1 + margin), in minutes."""
+	baseline, perMutant = timing
+	return round((baseline + perMutant * mutants) * (1 + margin) / 60, 1)
+
+
+def scanEstimate(root, config, limits):
+	"""Minutes the reviewer's scan of the code as it is now will take (module doc), or None without a timed scan
+	in scanDirs. 0 when no source file changed: the scan then runs nothing."""
+	timing = newestTiming(scanDirs(root))
+	if timing is None:
+		return None
+	changes = qg_common.sourceChanges(root, qg_common.defaultBase(root), config)
+	if not changes:
 		return 0.0
+	return scanMinutes(timing, mutantBound(root, changes, limits["mutation_max"]), float(limits["mutation_wait_margin_pct"]) / 100)
+
+
+def historyWait(root, agentType):
+	"""The longest of the agent's last 5 recorded waits (cost-history.py checkoutWait); 0 when unknown."""
 	try:
 		return float(loadCostHistory().checkoutWait(root, agentType))
 	except Exception as error:
@@ -208,13 +319,36 @@ def gateWait(root, agentType, mergeReview):
 		return 0.0
 
 
+def reviewWait(root):
+	"""The scan wait of a review round: scanEstimate, else the no-data fallback."""
+	try:
+		config, limits = qg_common.loadConfig(root)
+		estimate = None if config is None else scanEstimate(root, config, limits)
+	except Exception as error:
+		print(f"dispatch-guard: scan not estimated, recorded wait reserved ({error})", file=sys.stderr)
+		estimate = None
+	if estimate is not None:
+		return estimate
+	# The no-data fallback: no timed scan anywhere, so the longest recent recorded wait (never 0 for missing data).
+	return historyWait(root, "code-reviewer")
+
+
+def gateWait(root, agentType, mergeReview):
+	"""Minutes a gate will hold this dispatch's agent at hand-back (see the module doc); 0 when none."""
+	if agentType not in GATED or (agentType == "code-reviewer" and (mergeReview or scanDone(root))):
+		return 0.0
+	if agentType == "code-reviewer":
+		return reviewWait(root)
+	return historyWait(root, agentType)
+
+
 def recordAutoResume(root, budget, wait, config, agentType):
 	"""Write .hook-only/runs/auto-resume-<run>.json for the newest started run (runstate.current): what a resume
-	needs (module doc)."""
+	needs (module doc). Returns what the deny message says about an automatic resume (resumeNote)."""
 	runsDir = os.path.join(root, hookonly.NAME, "runs")
 	found = runstate.current(root)
 	if found is None:
-		return
+		return RESUME_UNRECORDED
 	run = found["run"]
 	minutes = budget["minutes"] + wait + float(config["worker_dispatch_margin_minutes"]) \
 		+ float(config["worker_resume_startup_minutes"])
@@ -225,6 +359,18 @@ def recordAutoResume(root, budget, wait, config, agentType):
 	with open(os.path.join(runsDir, f"auto-resume-{run}.json"), "w", encoding="utf-8") as f:
 		json.dump({"minutes": math.ceil(minutes), "usd": usd, "agent_type": agentType, "at": time.time()}, f)
 	runstate.dualWrite(root, "dispatch-guard", runstate.recordDispatchStop, run, math.ceil(minutes), usd)
+	return resumeNote(math.ceil(minutes), usd, config)
+
+
+def resumeNote(minutes, usd, config):
+	"""What the deny message may say about an automatic resume: worker-control.py auto refuses a record without USD
+	or above worker_auto_resume_max_minutes / _usd; within them it still decides at the run's wrap-up."""
+	maxMinutes = float(config["worker_auto_resume_max_minutes"])
+	maxUsd = float(config["worker_auto_resume_max_usd"])
+	if usd is not None and minutes <= maxMinutes and usd <= maxUsd:
+		return RESUME_MAYBE
+	return RESUME_ABOVE.format(minutes=minutes, maxMinutes=maxMinutes, maxUsd=maxUsd,
+		usd="an unknown USD (the dispatch has no USD budget)" if usd is None else f"${usd:.2f}")
 
 
 def clearAutoResume(root):
@@ -258,15 +404,34 @@ def checkWorkerRoom(data, root, budget, config, agentType, mergeReview):
 		left = limit - (time.time() - started) / 60
 		margin = float(config["worker_dispatch_margin_minutes"])
 		if budget["minutes"] + wait + margin > left:
-			recordAutoResume(root, budget, wait, config, agentType)
-			deny(TIME_MESSAGE.format(need=budget["minutes"], wait=wait, margin=margin, left=left, limit=limit))
+			resume = recordAutoResume(root, budget, wait, config, agentType)
+			deny(TIME_MESSAGE.format(need=budget["minutes"], wait=wait, margin=margin, left=left, limit=limit,
+				resume=resume))
 	if budget["usd"]:
 		left = usdRemaining(root, data.get("transcript_path"))
 		margin = float(config["worker_dispatch_margin_usd"])
 		if left is not None and budget["usd"] + margin > left:
-			recordAutoResume(root, budget, wait, config, agentType)
-			deny(USD_MESSAGE.format(need=budget["usd"], margin=margin, left=left))
+			resume = recordAutoResume(root, budget, wait, config, agentType)
+			deny(USD_MESSAGE.format(need=budget["usd"], margin=margin, left=left, resume=resume))
 	clearAutoResume(root)
+
+
+def checkOneWriter(root, agentType, target, headroom):
+	"""Deny a write agent's dispatch while another write agent of this checkout still runs (module doc)."""
+	if not agent_guard.isWriter(agentType):
+		return
+	for other in budget_state.openRounds(root, headroom):
+		if other["agent_id"] == target:
+			continue
+		if "unreadable" in other:
+			deny(f"the round record {other['path']} can't be read ({other['unreadable']}), so whether a write "
+				f"agent still runs in this checkout is unknown; {agentType} is not dispatched. Wait for the running "
+				f"agents' hand-back; if none runs, the person removes that file (agents can't write {hookonly.NAME}) "
+				"or subagent_budget.py's SubagentStart sweep removes it after 7 days.")
+		if agent_guard.isWriter(other["agent_type"]):
+			deny(f"another write agent still runs in this checkout: {other['agent_type']} ({other['agent_id']}), "
+				f"started {other['minutes_ago']:.0f} min ago. Two write agents in one checkout see each other's "
+				f"edits as their own (agent-guard ALERT). Wait for its hand-back, then dispatch {agentType}.")
 
 
 def check(data):
@@ -279,12 +444,14 @@ def check(data):
 	config = homeconfig.load("budget")
 	budgeted = config["fallback_minutes"]
 
+	target = None
 	if tool == "SendMessage":
 		target = str(toolInput.get("to") or "")
 		agentType, key, text = agentTypeOf(budgetDir, target), target, toolInput.get("message")
 	else:
 		agentType = toolInput.get("subagent_type") or ""
 		key, text = agentType, toolInput.get("prompt")
+	checkOneWriter(root, agentType, target, float(config["budget_headroom_factor"]))
 	modelled = modelBudget(root, agentType, text) if agentType in budgeted else None
 	if modelled is not None:
 		text = modelled

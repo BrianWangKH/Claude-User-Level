@@ -1,24 +1,38 @@
 {
+  "language": "English",
   "syncClaudeAiSkills": false,
   "syncClaudeAiPlugins": false,
   "permissions": {
     "allow": [
       "Edit(./plans/tests/**)",
-      "Bash(bash ~/.claude/skills/feature-flow/verify-untouched.sh *)",
+      "Bash(bash ~/.claude/scripts/base-ref.sh *)",
+      "Bash(bash ~/.claude/scripts/cost-history.sh add *)",
+      "Bash(bash ~/.claude/scripts/cost-history.sh estimate *)",
+      "Bash(bash ~/.claude/scripts/cost-history.sh snapshot *)",
+      "Bash(bash ~/.claude/scripts/cost-history.sh bias *)",
+      "Bash(bash ~/.claude/scripts/flow-mode.sh *)",
+      "Bash(bash ~/.claude/scripts/pr-conflict.sh *)",
+      "Bash(bash ~/.claude/scripts/related-tests.sh *)",
+      "Bash(bash ~/.claude/scripts/removed-table.sh *)",
+      "Bash(bash ~/.claude/scripts/repo-check.sh)",
+      "Bash(bash ~/.claude/scripts/run-result.sh *)",
+      "Bash(bash ~/.claude/scripts/suite-log.sh check *)",
+      "Bash(bash ~/.claude/scripts/verify-untouched.sh *)",
+      "Bash(bash ~/.claude/scripts/where.sh *)",
+      "Bash(bash ~/.claude/scripts/worker-status.sh *)",
       "Bash(bash ~/.claude/skills/new-worktree/new-worktree.sh *)",
-      "Bash(bash ~/.claude/skills/finish-worktree/finish-worktree.sh *)",
-      "Bash(python3 ~/.claude/skills/repo-plan/cost-history.py add *)",
-      "Bash(python3 ~/.claude/skills/repo-plan/cost-history.py estimate *)",
-      "Bash(python3 ~/.claude/skills/repo-plan/cost-history.py snapshot *)",
-      "Bash(python3 ~/.claude/skills/repo-plan/cost-history.py bias *)",
-      "Bash(python3 ~/.claude/skills/repo-plan/worker-status.py *)"
+      "Bash(bash ~/.claude/skills/finish-worktree/finish-worktree.sh *)"
     ],
     "deny": [
       "Edit(~/.claude/agents/**)",
       "Edit(~/.claude/settings.json)",
       "Edit(~/.claude/hooks/**)",
+      "Edit(~/.claude/scripts/**)",
+      "Edit(~/.claude/skills/**)",
       "Edit(//mnt/**)",
       "Edit(//etc/**)",
+      "Edit(~/**/.claude/settings.json)",
+      "Edit(~/**/.claude/settings.local.json)",
       "Edit(./.claude/settings.json)",
       "Edit(./.claude/settings.local.json)",
       "Edit(./.mcp.json)",
@@ -32,10 +46,14 @@
       "WebSearch"
     ],
     "defaultMode": "auto",
+    "denyInsteadOfPrompting": true,
     "disableBypassPermissionsMode": "disable",
     "blockReadsOutsideWorkingDirectories": true,
+    "blockWritesOutsideWorkingDirectories": true,
     "additionalDirectories": [
-      "../worktrees/"
+      "../worktrees/",
+      "~/.claude/scripts",
+      "~/.claude/skills"
     ],
     "useAutoModeDuringPlan": false,
     "_commented_disableAutoMode": "disable"
@@ -60,6 +78,13 @@
       {
         "matcher": "Bash",
         "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git *)",
+            "command": "python3 ~/.claude/hooks/gates/static-gate.py",
+            "timeout": 90,
+            "onFailure": "block"
+          },
           {
             "type": "command",
             "if": "Bash(git *)",
@@ -144,6 +169,10 @@
           {
             "type": "command",
             "command": "python3 ~/.claude/skills/repo-plan/repo-check.py --hook"
+          },
+          {
+            "type": "command",
+            "command": "python3 ~/.claude/hooks/hook-entry.py session"
           }
         ]
       }
@@ -175,7 +204,6 @@
     },
     "filesystem": {
       "allowWrite": [
-        "~/.claude/docs",
         "~/go",
         "~/.cache/go-build",
         "~/.cache/uv"
@@ -184,7 +212,9 @@
         "/mnt",
         "~/**/plans",
         "~/godot",
-        "~/**/.hook-only"
+        "~/**/.hook-only",
+        "~/.claude/scripts",
+        "~/.claude/skills"
       ],
       "denyRead": [
         "/mnt",
@@ -196,7 +226,6 @@
       "allowRead": [
         "~/.gitconfig",
         "~/.config/git/ignore",
-        "~/.claude/docs",
         "~/godot",
         "~/.claude/templates",
         "~/.claude/README.md",

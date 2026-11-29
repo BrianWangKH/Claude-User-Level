@@ -31,7 +31,7 @@ CHECKS_FILE = os.path.join(HERE, "repo-check.json")
 HOOK_ONLY = ".hook-only"
 
 
-# Never run the repo's own hooks or fsmonitor: tools/new-repo.py calls this script outside the sandbox, on a repo
+# Never run the repo's own hooks or fsmonitor: hooks/tools/new-repo.py calls this script outside the sandbox, on a repo
 # whose config the person or a test may not have written.
 SAFE_GIT = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 
@@ -53,7 +53,7 @@ def builtIn(root, commonDir, fix):
 		results.append(("OK", "worktrees-dir", ""))
 	else:
 		results.append(("MISSING", "worktrees-dir",
-			f"{worktrees} does not exist; clone with wclone, or create it in a terminal (the sandbox can't) and restart the session"))
+			f"{worktrees} does not exist; clone the repo, then create the worktrees directory beside it in a terminal (the sandbox can't) and restart the session"))
 
 	if isIgnored(root, HOOK_ONLY + "/"):
 		results.append(("OK", "hook-only-ignored", ""))

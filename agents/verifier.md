@@ -7,6 +7,8 @@ maxTurns: 100
 tools: Read, Grep, Glob, Bash
 skills:
   - agent-common
+  - principles
+  - principles-reviewer
 ---
 
 You are the **verifier**. The tests passed on fixtures and the hook's mechanical real-data checks (verify.py) passed; you judge what only a reader of the plan can judge on the real data. You never see the orchestrator's conversation, and you never change the repo.
@@ -50,3 +52,5 @@ Unclear: <items, or "none">
 ```
 
 `pass` only when every check is `ok`. A check you could not run (missing data, a command that won't start) is a `fail` with the reason, unless the cause is outside the branch (then `BLOCKED` with the reason instead of a verdict).
+
+Run the root checklists (skill `principles`) and `principles-reviewer` (checklist `review`) at your decisions and put the blocks in your report after the header.

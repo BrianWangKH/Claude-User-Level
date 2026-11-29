@@ -40,7 +40,7 @@ mainRoot=$(dirname "${commonDir}");
 worktreesDir="$(dirname "${mainRoot}")/worktrees";
 path="${worktreesDir}/${topic}";
 
-[ -d "${worktreesDir}" ] || fail "${worktreesDir} does not exist; ask the user to create it (the sandbox can't)";
+[ -d "${worktreesDir}" ] || fail "${worktreesDir} does not exist; ask the user to create it (this script never creates it)";
 [ ! -e "${path}" ] || fail "${path} already exists";
 git rev-parse --verify --quiet "refs/heads/${branch}" >/dev/null && fail "branch ${branch} already exists locally (finish-worktree keeps merged branches; if it is merged into ${base}, delete it in your terminal: git branch -D ${branch})";
 git rev-parse --verify --quiet "refs/remotes/origin/${branch}" >/dev/null && fail "branch ${branch} already exists on origin";

@@ -13,8 +13,8 @@ every command run in a worktree reads that copy.
   bias agent <agent>
       The estimate model (below) for one agent: its last estimate_window_count valid rows, any branch.
   bias branch <type/scope> <class>
-      The model for a whole branch: the last estimate_window_count valid "branch" rows of the same type/scope;
-      if fewer, filled with the same class, then with any branch.
+      The model for a whole branch: the last estimate_window_count valid "branch" rows of the same class,
+      those of the same type/scope first, then the same class from other scopes; never another class.
   estimate branch <type/scope> <class> <usd> <minutes> [--reviews <n>] [--dev-rounds <n>] [--merge]
       A worker run: <usd> and <minutes> are the work itself, without the quality gates' waits. Prints
       the `bias branch` lines, the corrected USD and minutes, plus the hook-wait reserve: <n> code-reviewer
@@ -25,14 +25,13 @@ every command run in a worktree reads that copy.
       logic and wiring (test-first) need both (a `Merge review:` round runs no scan: leave it out of
       --reviews), small fix only --dev-rounds, other classes neither. Then the limits worker-control.py
       derives (x budget_headroom_factor, home.json budget) and the plans/worker/<topic>.json content
-      (with the class, which crap-gate.py reads). No floors: the headroom and the reserve cover what
-      the floors did.
+      (with the class, which crap-gate.py reads).
       --merge: a merge run (skill pr-conflict, feature-flow merge.md), estimated on its own: the model
-      comes from the last estimate_window_count valid "merge" rows of any branch (none yet: the raw estimate), only --dev-rounds applies
+      comes from the last estimate_window_count valid "merge" rows of any branch (none: the raw estimate), only --dev-rounds applies
       (a `Merge review:` runs no scan; developer resolves implementation conflicts in any class), and
       the json gets "mode": "merge", which worker-control.py turns into the merge prompt.
       --fix: a fix run (worker-control.py auto-fix, after the real data showed a finished branch wrong): the
-      model comes from the last estimate_window_count valid "fix" rows of any branch (none yet: the raw estimate);
+      model comes from the last estimate_window_count valid "fix" rows of any branch (none: the raw estimate);
       the class's gate waits apply as for the branch, one round of each gated agent the class dispatches unless
       --reviews / --dev-rounds say otherwise (a fix: a qa fixture, one developer round, one review). No "mode" in
       the json: worker-control.py starts the run itself.
@@ -48,11 +47,11 @@ every command run in a worktree reads that copy.
       command only shows the model.
   snapshot <worktree>
       Copy this checkout's history into <worktree>/.claude-cost/history.tsv (header only when there
-      is no history yet, so a missing copy always means the copy failed).
+      is no history, so a missing copy always means the copy failed).
   rows [<checkout>]
       The subagent rounds of a checkout (default: this one) as Cost table rows, from the hooks'
       records: estimate = the dispatch's raw `Estimate:` line (note `est=raw`, the budget in the note),
-      or for older rounds without one the `Budget:` line (not used for bias), as subagent_budget.py
+      or, for a round without one, the `Budget:` line (not used for bias), as subagent_budget.py
       claimed them (.hook-only/budget/events.jsonl),
       actual = subagent-cost.py's this_round.usd and started_at..stopped_at (.hook-only/cost/).
       A round the budget hook stopped (a "Budget used up" or "80% of the budget used" deny in
@@ -74,27 +73,26 @@ every command run in a worktree reads that copy.
       rewritten to a file beside it, then renamed over it, under history.tsv.lock, which add holds as well),
       and an import whose key the history holds already adds nothing and writes the marker.
 
-Estimate model (replacing a single bias factor and its floor): per metric (USD, minutes), over
+Estimate model: per metric (USD, minutes), over
 the last estimate_window_count valid rows with a raw estimate (home.json budget), newest first:
   fixed = the estimate_fixed_quantile of their actuals (default the median): what a round or run needs
           whatever its size (an agent's set-up, a reviewer's scratch copy and mutants, a worker's start,
           compactions and wrap-up)
   slope = the largest (actual - fixed) / raw estimate over the same rows, at least 0
   need  = fixed + slope x raw
-A single factor scaled small jobs below their fixed part and stopped them (code-reviewer at 8.7 of 5
-minutes; a docs worker run at 4.0 of a 4-minute limit), and a floor only hid that. Replayed over the
-history (skills/repo-plan/estimate-replay.py; a round counts as stopped when its actual exceeds
-budget_headroom_factor x the budget the model would have given from the rows before it): subagent rounds 3 of 96
-stopped (the floored maximum 4; median budget 2.04 x actual, minutes rounded up), worker runs 4 of 32 (the
-weighted mean 15), branch rows 1 of 15 (3). A budget-stopped row is a lower bound of its need; the
-maximum slope takes it as it is. No rows: the raw estimate as it is. Re-run the replay when the window or
+A single factor would scale small jobs below their fixed part and stop them. To replay the
+history use skills/repo-plan/estimate-replay.py (a round counts as stopped when its actual exceeds
+budget_headroom_factor x the budget the model would have given from the rows before it). A budget-stopped row is a lower bound of its need; the
+maximum slope takes it as it is. A metric with fewer than estimate_min_pairs_count pairs (0 included; one pair
+can't give a slope: the fixed part would be that single actual whatever the raw estimate): the raw estimate as it
+is, and the model line says so. A branch's pairs come from rows of its own class only. Re-run the replay when the window or
 quantile change.
 `estimate agent ... --resume` (the round after a CHECKPOINT): that round already proved the estimate low,
 so the budget is never below the raw estimate of the remaining work (the model may still raise it).
 Below 1 means past estimates were too high; above 1, too low. estimate multiplies by every bias that
 has at least one pair, in full; a metric without pairs stays at x1 and says so.
-The metrics are minutes and USD. The estTok/actTok columns stay in the file for the rows that have them;
-no estimate or bias reads them.
+The metrics are minutes and USD. The estTok/actTok columns are kept in the file; no estimate or bias reads
+them.
 """
 import csv
 import fcntl
@@ -110,7 +108,7 @@ import sys
 from datetime import datetime
 
 # The home config next to this skill (skills/repo-plan/ -> config/), not ~: the files this copy belongs to. Only
-# config/, not hooks/lib (homepath): this runs in the sandbox, where hooks/ is closed (README, Changing ~/.claude, item 7).
+# config/, not hooks/lib (homepath): this runs in the sandbox, where hooks/ is closed.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "config"))  # homeconfig
 import homeconfig  # noqa: E402
 
@@ -175,11 +173,10 @@ def isValid(row):
 def bias(rows):
 	"""rows newest first; returns {metric: (bias, count)} over rows having both numbers.
 
-	USD and minutes use only rows whose estimate is the raw one (RAW_MARK). Older rows hold the budget
-	the dispatch was given, already multiplied by the bias and raised to a floor, so actual / budget
-	compounds the bias; and the budget hook caps the actual at that budget, so the ratio stayed below 1
-	and every correction shrank the next budget (1 of 48 counted rounds above its budget,
-	26 of 56 budgets at the floor). A stopped round stays in as a lower bound: its real need was at
+	USD and minutes use only rows whose estimate is the raw one (RAW_MARK). A row that holds the budget
+	the dispatch was given has it already multiplied by the bias and raised to a floor, so actual / budget
+	compounds the bias; and the budget hook caps the actual at that budget, so the ratio stays below 1
+	and every correction shrinks the next budget. A stopped round stays in as a lower bound: its real need was at
 	least what it used, and dropping it removed exactly the rounds that showed an underestimate."""
 	out = {}
 	for name, estKey, actKey in METRICS:
@@ -206,37 +203,46 @@ def modelSettings():
 	return int(defaults["estimate_window_count"]), float(defaults["estimate_fixed_quantile"])
 
 
+def minPairs():
+	return int(loadDefaults()["estimate_min_pairs_count"])
+
+
 def model(rows, window=None, q=None):
 	"""{metric: (fixed, slope, n)} from rows newest first (module doc, Estimate model): raw-estimate rows
-	only (budget-stopped ones included, as lower bounds); a metric without pairs is left out."""
+	only (budget-stopped ones included, as lower bounds). A metric with fewer than estimate_min_pairs_count
+	pairs (0 included) has fixed and slope None: no model, the raw estimate is used."""
 	if window is None or q is None:
 		window, q = modelSettings()
+	minimum = minPairs()
 	out = {}
 	for name, estKey, actKey in METRICS:
 		pairs = [(number(r[estKey]), number(r[actKey])) for r in rows if RAW_MARK in (r.get("note") or "")]
 		pairs = [(e, a) for e, a in pairs if e and a][:window]
-		if pairs:
-			fixed = quantile([a for _, a in pairs], q)
-			slope = max(max(a - fixed, 0) / e for e, a in pairs)
-			out[name] = (fixed, slope, len(pairs))
+		if len(pairs) < minimum:
+			out[name] = (None, None, len(pairs))
+			continue
+		fixed = quantile([a for _, a in pairs], q)
+		slope = max(max(a - fixed, 0) / e for e, a in pairs)
+		out[name] = (fixed, slope, len(pairs))
 	return out
 
 
 def applyModel(usd, minutes, fitted, resume=False):
 	"""(usd, minutes) the model gives for a raw estimate; with resume, never below the raw estimate."""
 	def one(name, raw):
-		if name not in fitted:
-			return raw
 		fixed, slope, _ = fitted[name]
+		if fixed is None:
+			return raw
 		need = fixed + slope * raw
 		return max(need, raw) if resume else need
 	return round(one("usd", usd), 2), math.ceil(one("min", minutes))
 
 
 def describeModel(label, fitted):
-	if not fitted:
-		return f"{label}: no estimate/actual pairs yet (the raw estimate as it is)"
-	parts = [f"{name} {fixed:.2f} + {slope:.2f} x raw (n={n})" for name, (fixed, slope, n) in fitted.items()]
+	minimum = minPairs()
+	parts = [f"{name} {fixed:.2f} + {slope:.2f} x raw (n={n})" if fixed is not None
+		else f"{name}: {n} pair(s), fewer than estimate_min_pairs_count {minimum}: raw estimate"
+		for name, (fixed, slope, n) in fitted.items()]
 	return f"{label}: " + ", ".join(parts)
 
 
@@ -331,18 +337,13 @@ def cmdBias(path, args):
 
 
 def branchRows(rows, scope, klass):
-	"""Last estimate_window_count valid "branch" rows of the same type/scope, filled with the same class, then any."""
+	"""Last estimate_window_count valid "branch" rows of the same class: those of the same type/scope first,
+	then the same class from other scopes. Never another class: its actuals say nothing about this class's fixed part."""
 	window = modelSettings()[0]
-	branchRows = [r for r in rows if r["agent"] == "branch"]
+	sameClass = [r for r in rows if r["agent"] == "branch" and r["class"] == klass]
 	prefix = scope.rstrip("/") + "/"
-	picked = [r for r in branchRows if r["branch"].startswith(prefix)]
-	for extra in ([r for r in branchRows if r["class"] == klass], branchRows):
-		for r in extra:
-			if len(picked) >= window:
-				break
-			if r not in picked:
-				picked.append(r)
-	return picked[:window]
+	inScope = [r for r in sameClass if r["branch"].startswith(prefix)]
+	return (inScope + [r for r in sameClass if r not in inScope])[:window]
 
 
 def loadDefaults():
@@ -442,10 +443,16 @@ def waitReserve(rows, checkout, klass, counts):
 	return total, lines
 
 
+def copyMissing(path):
+	"""Whether a worktree lacks its history copy; the main checkout without a file has no history yet, not a failure."""
+	here, main = checkouts()
+	return here != main and not os.path.isfile(path)
+
+
 def cmdEstimate(path, args):
 	if "--merge-review" in args:
-		# Older feature-flow text passed it to skip the code-reviewer floor; there are no floors now.
-		print("note: --merge-review is no longer needed; ignored")
+		# Accepted and ignored.
+		print("note: --merge-review is ignored")
 		args = [a for a in args if a != "--merge-review"]
 	merge = "--" + MERGE in args
 	fix = "--" + FIX in args
@@ -460,7 +467,7 @@ def cmdEstimate(path, args):
 		sys.exit("usage: --reviews, --dev-rounds, --merge and --fix only go with estimate branch")
 	if len(args) < 3 or args[0] not in ("branch", "agent"):
 		sys.exit(f"usage: {USAGE_BRANCH} | estimate agent <agent> <usd> <minutes>")
-	if not os.path.isfile(path):
+	if copyMissing(path):
 		sys.exit(f"FAIL: no history at {path}. In a worktree it is the copy new-worktree.sh makes;"
 			" ask the planning session to run `cost-history.py snapshot <worktree>` (a headless worker ends"
 			" with `STATUS: blocked`).")
@@ -523,7 +530,7 @@ def cmdEstimate(path, args):
 	newUsd, newMin = applyModel(usd, minutes, fitted, resume)
 	print(f"modelled: ${newUsd:g}, {newMin} min")
 	# The lines go into the dispatch verbatim: dispatch_guard.py matches the Budget line only when it
-	# stands alone (a sentence after it on the same line was denied). The Estimate
+	# stands alone (a sentence after it on the same line is denied). The Estimate
 	# line carries the raw numbers to the history, so the bias compares actual with them.
 	print("Paste these three lines into the dispatch as they are:")
 	print(f"Budget: {newMin} min, ${newUsd:g}")

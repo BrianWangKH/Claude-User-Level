@@ -1,5 +1,5 @@
 """The one time source of home code (hooks/RULES.md X1, X2): stored timestamps are local ISO 8601 with
-the UTC offset, to the second (2026-11-04T10:00:00+08:00), never epoch numbers.
+the UTC offset, to the second, never epoch numbers.
 
 now() is the current local time as an aware datetime; tests replace the source with useSource(fn) (fn
 returns an aware datetime) and restore it with useSource(None). Durations may still be computed from

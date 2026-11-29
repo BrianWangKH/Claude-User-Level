@@ -114,10 +114,9 @@ def readJsonl(path, schema):
 
 def kind(name):
 	"""The registry entry of a state kind; StateError for an unregistered or malformed one."""
-	kinds = homeconfig.load(REGISTRY)["kinds"]
-	if name not in kinds:
+	entry = homeconfig.registryItem(REGISTRY, "kinds", name)
+	if entry is None:
 		raise StateError(f"statefile: state kind {name!r} is not registered in {homeconfig.path(REGISTRY)}")
-	entry = kinds[name]
 	if entry["format"] not in FORMATS:
 		raise StateError(f"statefile: kind {name!r} has format {entry['format']!r}, not one of {FORMATS}")
 	if not isinstance(entry.get("multi_writer"), bool):

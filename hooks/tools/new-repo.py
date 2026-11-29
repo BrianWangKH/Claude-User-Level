@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Create a new repo for the flow from the home kit templates/new-repo/ (a tool, not a hook; the person runs it in
-their own terminal through templates/new-repo.sh; an external test harness, not included, may run it too).
+their own terminal through templates/new-repo.sh).
 
 Usage: new-repo.py <name> --lang go|python [--parent <dir>]
   Makes <parent>/<name>-Workforest/<name>/ (the main checkout) and <parent>/<name>-Workforest/worktrees/ (where

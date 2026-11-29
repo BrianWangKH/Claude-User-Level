@@ -8,7 +8,7 @@ Usage: hook-entries.py --check-settings [--file PATH]
                     ceiling has a timeout at least that ceiling (registry rules hook_ceilings_seconds). The
                     timeouts are outer safety nets the person keeps in settings.json; the gates enforce their own
                     deadlines (home.json quality.hook_timeouts). The sandbox can't read settings.json: run it in
-                    the person's terminal (apply.sh does).
+                    the person's terminal (the apply tool, not included in the public version, does).
 Exit 0 ok, 1 differs or unreadable, 2 usage.
 """
 

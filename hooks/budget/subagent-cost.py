@@ -4,7 +4,7 @@ The completion notification only reports the context size of the last request. T
 usage of every API request in the subagent's own transcript (agent_transcript_path; read through
 usage.py): input, cache writes, cache reads and output, their plain sum (all_tokens) and their USD cost
 (usd, prices.py: the unit of budgets and of the plan's Cost table; unpriced_requests counts requests of
-a model missing from home.json prices). Older records may also carry weighted_tokens; nothing reads it.
+a model missing from home.json prices).
 One line per stop is appended to
 <checkout>/.hook-only/cost/<agent_id>.jsonl (see hookonly.py), with the running total and the delta since the previous
 stop (= that round, since a resumed agent keeps one transcript).
@@ -12,9 +12,8 @@ stop (= that round, since a resumed agent keeps one transcript).
 Rounds: SubagentStart (a fresh spawn or a resume) stores the transcript's totals at that moment in
 <agent_id>.start.json; every stop's this_round is "now - that start". A background subagent fires
 SubagentStop twice (its turn ends, then again after SubagentHandback), so both lines carry the whole
-round instead of the second one holding only the last request (seen: 19.6k of ~650k).
-The start file is kept, and the next SubagentStart overwrites it. Without one (an agent started
-before this hook listened to SubagentStart), this_round falls back to the delta since the previous
+round instead of the second one holding only the last request.
+The start file is kept, and the next SubagentStart overwrites it. Without one, this_round falls back to the delta since the previous
 record.
 
 When SubagentStop fires, the final response is not in the transcript yet. So the hook hands the

@@ -23,7 +23,10 @@ Steps, outside Claude Code's sandbox:
   3. `claude -p "/verify-topic <topic> <run>"` in the worktree (skill verify-topic forks agent verifier), with
      --max-budget-usd = budget x budget_headroom_factor + verifier_session_usd (the outer session's own turn); stopped
      after the budget's minutes x budget_headroom_factor + verifier_grace_minutes (a command still running when the
-     budget hook stops the agent, then its report)
+     budget hook stops the agent, then its report), and
+     --add-dir <home.json hooks headless_tmp_root>/verifier-<topic>-<run> (created and checked first,
+     headless_tmp.ownTmpDir; refused: "error"), the $TMPDIR folder agents/verifier.md works in, which its Bash
+     could not read otherwise (permissions.blockReadsOutsideWorkingDirectories in -p)
   4. the worktree must be as before: HEAD, the branch and `git status --porcelain`
   5. the report's `VERDICT: pass|fail` line (agents/verifier.md) decides
 Result: <worktree>/.hook-only/runs/verifier-<run>.json {"run", "verdict": "passed" | "failed" | "error", "report",
@@ -35,11 +38,11 @@ step waits (skipped verifier-retry) and a wrap-up run again retries the verifier
 none is left the merge runs and refuses, and the person decides. Fails closed: never "passed" without a verdict
 line.
 Each outcome is an event (wt_events.py, kind "verified").
-The run record (hooks/lib/runstate.py, migration step 2: dual write): the result is also the record's steps.verifier
-(read back from the file as the legacy adapter reads it: passed PASS and failed FAIL, done; anything else ERROR,
+The run record (hooks/lib/runstate.py): the result is also the record's steps.verifier
+(read back from the result file: passed PASS and failed FAIL, done; anything else ERROR,
 failed with the why), through
 runstate.dualWrite: a record write that fails is reported once and changes nothing here.
-The start condition (migration step 5): verify-<run>.json passed, and the run record (runstate.status from the
+The start condition: verify-<run>.json passed, and the run record (runstate.status from the
 record) holds the verify step as PASS too; a run without a usable record or with another verify step gets the
 verdict "error" (why: the record's verify step), so no agent is started and the person sees why.
 """
@@ -57,8 +60,11 @@ import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402  (config/ and the hooks/ role directories on sys.path; HOME_ROOT)
+import headless_claude  # noqa: E402
+import headless_tmp  # noqa: E402
 import homeconfig  # noqa: E402
 import hookonly  # noqa: E402
+import launch_guard  # noqa: E402
 import qg_common  # noqa: E402
 import runstate  # noqa: E402
 import verify  # noqa: E402
@@ -119,13 +125,27 @@ def prepare(worktree, topic, run, mainDir, spec, layer1):
 	return inputs
 
 
+def ownTmpDir(topic, run):
+	"""The verifier's own temp directory, created and checked: <hooks.headless_tmp_root>/verifier-<topic>-<run>
+	(agents/verifier.md copies the data there; headless_tmp.ownTmpDir); Failed when refused."""
+	try:
+		return headless_tmp.ownTmpDir(f"verifier-{topic}-{run}")
+	except headless_tmp.TmpDirError as error:
+		raise Failed(f"no temp directory for the verifier: {error}") from error
+
+
 def launch(worktree, topic, run, given, defaults, sessionId):
-	"""The headless session; returns its parsed JSON output."""
+	"""The headless session; returns its parsed JSON output. Not started (Failed) while the worktree holds an uncommitted
+	change under the guarded paths: a sibling session can write them after the worker ended (launch_guard.py)."""
+	refused = launch_guard.refusal(worktree)
+	if refused:
+		raise Failed(refused)
 	headroom = float(defaults["budget_headroom_factor"])
 	cap = round(given["usd"] * headroom + float(defaults["verifier_session_usd"]), 2)
 	seconds = math.ceil(given["minutes"] * headroom + float(defaults["verifier_grace_minutes"])) * 60
 	argv = ["claude", "-p", f"/verify-topic {topic} {run}", "--permission-mode", "auto", "--output-format", "json",
-		"--max-budget-usd", f"{cap:.2f}", "--session-id", sessionId, "--append-system-prompt", RELAY]
+		"--max-budget-usd", f"{cap:.2f}", "--session-id", sessionId, "--append-system-prompt", RELAY,
+		"--add-dir", ownTmpDir(topic, run), *headless_claude.flags()]  # no local settings, no MCP servers
 	# Not a worker run: the worker's own limits (worker_budget.py, worker-stop.py) don't apply to it.
 	env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_WORKER_")}
 	process = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -173,7 +193,7 @@ def check(worktree, topic, run, mainDir):
 	recorded = recordedVerify(worktree, topic, run, mainDir)
 	if recorded != "PASS":
 		return {"verdict": "error", "why": f"verify-{run}.json passed but the run record's verify step is {recorded}: "
-			"the verifier starts only when both say passed (runstate, migration step 5)"}
+			"the verifier starts only when both say passed (runstate)"}
 	defaults = homeconfig.load("budget")
 	sessionId = str(uuid.uuid4())
 	result = {"session_id": sessionId}
