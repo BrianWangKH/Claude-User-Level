@@ -24,7 +24,7 @@ An item waits while, in order:
   - the subscription's usage is at a limit: the state kind quota-usage (<home>/state/quota/usage.json, written by
     quota-snapshot.py from the status line, read through statefile) says the 5-hour or the weekly window is at queue_max_five_hour_pct / queue_max_seven_day_pct or
     above and hasn't reset yet; a window past its resets_at counts as fresh. With no snapshot (a file without
-    "schema": 1, as older versions wrote the snapshot, reads as none), or one
+    "schema": 1 reads as none), or one
     older than queue_quota_max_age_minutes with a window not reset since (usage only grows, and the
     workers report none), queue_quota_unknown decides: "wait" (the default) or "start". These are the
     person's, not the repo's: home.json budget only
@@ -50,7 +50,7 @@ is an error, never ignored.
 Starting one: new-worktree.sh <branch> from the main checkout (the branch from the main of that moment),
 the plan copied to <worktree>/plans/<topic>.md, the estimate written to plans/worker/<topic>.json, then
 worker-control.py with the prompt `wt launch <topic>`, the same path as a typed launch.
-Config mode TEST (hooks/lib/config_mode_guard.py) outside a rehearsal repo: tick starts nothing and creates no
+Config mode TEST (hooks/lib/config_mode_guard.py) outside a repo of the flow harness (not included in the public version): tick starts nothing and creates no
 worktree; every item waits with the refusal (before materialize, so nothing is made for a run that can't start).
 Local mode only (homeconfig.flowMode of the main checkout): "after" needs the local main to say what is merged;
 the local main is homeconfig.integrationBranch in local mode whatever the main checkout's mode, since the queue
@@ -341,7 +341,7 @@ def busyTopics(mainDir, pidAlive=None):
 
 def quotaReason(now=None):
 	"""Why the subscription's usage stops new starts now (module doc), or None. A snapshot of another schema
-	(the schema-less file of older versions included) reads as none: usage unknown."""
+	(a schema-less file included) reads as none: usage unknown."""
 	now = time.time() if now is None else now
 	defaults = homeconfig.load("budget")
 	snap = statefile.read(None, QUOTA_KIND)

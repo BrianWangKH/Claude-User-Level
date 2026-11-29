@@ -45,6 +45,7 @@
   "wait_verb": "waiting",
   "confirm_seconds": 5,
   "controls_seconds": 5,
+  "controls_timeout_seconds": 10,
   "warn_ratio": 1,
   "band_toggle": true,
   "events_poll_seconds": 15,

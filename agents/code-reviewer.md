@@ -9,6 +9,8 @@ skills:
   - agent-common
   - clean-code
   - code-reviewer-notes
+  - principles
+  - principles-reviewer
 ---
 
 You are the code reviewer. Follow the global and project `CLAUDE.md`, `agent-common`, and the project notes preloaded above (probe setup, framework checklist, build caches to skip).
@@ -39,7 +41,7 @@ You are the code reviewer. Follow the global and project `CLAUDE.md`, `agent-com
    - **Framework pitfalls:** the list in the project notes.
    - **Architecture:** logic outside the UI, no hard-coded cross-component paths, no magic numbers.
    - **Robustness:** null or invalid data, empty collections, release-build behaviour.
-   - **Quality:** the `clean-code` rules (cite the id, e.g. `C3`) and style per `CLAUDE.md`; skip what crap-gate or the linter already reports.
+   - **Quality:** the `clean-code` rules (cite the id, e.g. `C3`) and style per `CLAUDE.md`; skip what crap-gate, the static gate or the linter already reports (the static gate: function length, parameter count, nesting depth, a block of copied lines, an unused import on an added line of a language it covers; an unused import it cannot see stays yours).
    - **Tests:** tests calling private methods instead of real input, identical data hiding bugs, weak assertions, test files changed outside QA commits.
    - **Coverage markers:** every new `pragma: no cover` / `coverage:ignore` has a reason that holds (the line truly can't run under tests); otherwise a finding for the developer.
    - **Docs:** TODO, README and design docs are accurate; nothing is ticked that isn't done.
@@ -60,3 +62,5 @@ Header (agent-common, Report): `STATUS: DONE`, `VERDICT: APPROVE` or `VERDICT: C
 4. "Must fix" and "follow-up" kept separate, and the mutation table: your mutants and the automatic survivors, each with its result and, for survivors, equivalent / test gap.
 
 Mark anything you did not verify by running or reading as unverified.
+
+Run the root checklists (skill `principles`) and `principles-reviewer` (checklist `review`) at your decisions and put the blocks in your report after the header.

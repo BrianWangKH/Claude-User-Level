@@ -19,7 +19,10 @@ automatic merge was refused for a reason a person can approve (not "merge_run"),
 (hooks/lib/runstate.py status: none, launching, running, finishing, ended, orphan, unknown; the pane counts a
 worker running by it) and "human" (runstate.human: {"schema", "topic", "run", "phase", "line", "todo": null |
 {"text", "command", "button"}}, in the status_language setting), or "status_error" when the run state can't be
-read}. The wt-pane mod runs this and only draws the rows (its buttons still submit `wt <action> <topic>`);
+read; and, when there is something the person has to read before deciding, "decision": [{"name", "file", "text",
+"cut"}] (runstate.pendingOf: each pending agent-guard ALERT, HOLD and NOTICE and the result of a run that ended
+needs-decision or blocked, whole up to pending_text_max_chars; display only, the pane opens it on the row)}.
+The wt-pane mod runs this and only draws the rows (its buttons still submit `wt <action> <topic>`);
 worker-control.py reads the same runstate.status, so a typed `wt resume` and a button agree. Each run is also a
 trigger of the reconciler (reconciler.triggerFrom: at most once per reconcile_wt_interval_minutes per main checkout,
 detached; inside Claude Code's sandbox it can't write its state and starts nothing, and a reconcile started there
@@ -34,9 +37,9 @@ Files read (the same worker-control.py writes or reads):
   <main>/plans/worker/<topic>.json              the planning session's estimate (needed to start)
   <main>/.hook-only/workers/<topic>.json        wt's state: session_id
   the run's state                               runstate.status(main, topic, root=<worktree>): the run record,
-                                                else today's runs/ files through its legacy adapter; agent-guard
+                                                else the runs/ files through legacyRecord; agent-guard
                                                 ALERT / HOLD
-Decisions (migration step 4 of the run record: every one from runstate.status, none from runs/ files here):
+Decisions (every one from runstate.status, none from runs/ files here):
   action    running or finishing: "stop"; launching: none ("run <n> is starting"); otherwise, with an
             estimate, status "resumable": refused (ok false) gives its why (unknown state, STATUS done and no
             estimate newer than the last run a person or the queue started: by time, not by numbers, two merge
@@ -46,7 +49,7 @@ Decisions (migration step 4 of the run record: every one from runstate.status, n
             while it runs or can't be checked. An orphan whose worker ended STATUS done with its wrap-up
             unfinished (resumable code wrapup-left) offers "wrapup" instead, estimate or not: `wt wrapup`
             checks the wrapper and finishes the kept steps. No pid check here: this process may be sandboxed
-  held      an agent-guard ALERT or HOLD the person has not decided (status "held", Q6)
+  held      an agent-guard ALERT or HOLD the person has not decided (status "held")
   auto      never stop, never across an ALERT or HOLD (resume lifts a HOLD, and that is the person's decision),
             never an orphan (closing a run is the person's call)
   merge     status "merge": the last run ended and its automatic merge was refused for the person, not as a
@@ -90,11 +93,18 @@ def alive(pid):
 	return True
 
 
-def isOurWrapper(pid, topic, wrapper=WRAPPER):
-	try:
-		argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-	except OSError:
-		return False
+def isOurWrapper(pid, topic, wrapper=WRAPPER, procDir="/proc", ticks=None):
+	"""Whether pid is the wrapper (run-worker.sh) of topic. False for a pid that is gone, a zombie or another
+	program. A command line still unreadable after runstate.readArgvs' window (a process right after its exec reads
+	an empty one; so does a read error other than gone) is decided by the wrapper's recorded start ticks (ticks:
+	the same process or not), else True: a caller that waits for the wrapper to end keeps waiting rather than
+	starting on top of it (auto_start's own 180 s wait is the bound)."""
+	import runstate
+
+	argv = runstate.readArgv(pid, procDir)
+	if argv is None:
+		same = runstate.sameStart(pid, ticks, procDir)
+		return True if same is None else same
 	return str(wrapper).encode() in argv and topic.encode() in argv
 
 
@@ -107,7 +117,7 @@ def releaseApproval(worktree, run, pid, isAlive=alive):
 	approval record if it is this process's (pid) or its process is gone; a record of another live process stays.
 	Under runs/approve.lock, which worker-control.py holds while it starts run-steps.py and writes the record, so
 	the record always carries the pid first. Removing it
-	also clears the run record's approve (runstate.dualWrite, migration step 2)."""
+	also clears the run record's approve (runstate.dualWrite)."""
 	import fcntl
 
 	import runstate
@@ -213,6 +223,9 @@ def control(mainDir, topic):
 	elif status["merge"]:
 		row["merge"] = {"reason": str(status["merge"].get("reason") or "")[:300], "files": changedFiles(worktree)}
 	row.update({"phase": status["phase"], "human": view})
+	decision = runstate.pendingOf(status)
+	if decision:
+		row["decision"] = decision
 	return row
 
 
@@ -222,10 +235,16 @@ def controls(mainDir):
 
 def behindOrigin(mainDir):
 	"""Commits origin's copy of the local integration branch (homeconfig.integrationBranch in local mode) has
-	that the local one lacks, or None when git can't tell."""
+	that the local one lacks; 0 when the repo has no origin remote at all (nothing to lag behind); None when git
+	can't tell (no local main or master, an origin without a copy of it, or git failing)."""
 	branch = homeconfig.integrationBranch(str(mainDir), "local")
 	if branch is None:
 		return None
+	remotes = subprocess.run(["git", "-C", str(mainDir), "remote"], capture_output=True, text=True, timeout=10)
+	if remotes.returncode != 0:
+		return None
+	if "origin" not in remotes.stdout.split():
+		return 0
 	result = subprocess.run(["git", "-C", str(mainDir), "rev-list", "--count", f"{branch}..origin/{branch}"],
 		capture_output=True, text=True, timeout=10)
 	return int(result.stdout.strip() or 0) if result.returncode == 0 else None
@@ -299,6 +318,27 @@ def invalidText(problem):
 	return f"local {problem['key']} invalid ({problem['why']}), using home value"
 
 
+def announceOnce(mainDir, kind, eventKind, texts):
+	"""Tell each text once: under the state kind's lock, read the seen list, record the texts not in it (state
+	kind `kind`, a multi-writer json kind holding {"schema": 1, "seen": [...], "seen_at"}), then emit one
+	wt_events event (eventKind, topic "config") per new text. The lock makes the read, the record and the events
+	one step, so two hook processes announcing the same text emit it once. The record is written before the events,
+	so a failed write (StateError, OSError: a sandboxed caller) emits nothing and propagates to the caller."""
+	import clock
+	import statefile
+	import wt_events
+
+	with statefile.locked(str(mainDir), kind):
+		record = statefile.read(str(mainDir), kind) or {}
+		seen = list(record.get("seen", []))
+		new = [text for text in texts if text not in seen]
+		if not new:
+			return
+		statefile.write(str(mainDir), kind, {"schema": 1, "seen": seen + new, "seen_at": clock.isoNow()})
+		for text in new:
+			wt_events.emit(mainDir, eventKind, "config", text)
+
+
 def announceInvalid(mainDir):
 	"""Once per distinct local.json problem (homeconfig.problems: the reader already uses home.json's value):
 	one setting-invalid event (wt_events, topic "config") with invalidText, which the pane shows once as a toast
@@ -306,9 +346,7 @@ def announceInvalid(mainDir):
 	before its event, so it never repeats; when the record can't be written (a sandboxed caller) the problem
 	goes to stderr instead and nothing is emitted. Never refuses anything; a broken home.json shows through
 	the controls themselves."""
-	import clock
 	import statefile
-	import wt_events
 
 	try:
 		found = [invalidText(p) for p in homeconfig.problems()]
@@ -317,17 +355,9 @@ def announceInvalid(mainDir):
 	if not found:
 		return
 	try:
-		record = statefile.read(str(mainDir), INVALID_KIND) or {}
-		seen = list(record.get("seen", []))
-		new = [text for text in found if text not in seen]
-		if not new:
-			return
-		statefile.write(str(mainDir), INVALID_KIND, {"schema": 1, "seen": seen + new, "seen_at": clock.isoNow()})
+		announceOnce(mainDir, INVALID_KIND, "setting-invalid", found)
 	except (statefile.StateError, OSError) as error:
 		print(f"wt_controls: config/local.json: {'; '.join(found)} (not recorded: {error})", file=sys.stderr)
-		return
-	for text in new:
-		wt_events.emit(mainDir, "setting-invalid", "config", text)
 
 
 def main(argv):

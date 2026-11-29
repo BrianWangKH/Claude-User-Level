@@ -1,10 +1,11 @@
-"""Config mode TEST (homeconfig.configMode) starts workers only in rehearsal repos.
+"""Config mode TEST (homeconfig.configMode) starts workers only in the repos of the flow harness
+(not included in the public version).
 
-TEST runs on config/local.test.json (an external test harness, not in this repository: shorter waits, the
+TEST runs on config/local.test.json (the external test harness, not included in the public version: shorter waits, the
 usage guard off). Left behind (a killed run, a power loss) it would drive the person's real workers with those
-values, so while the mode is TEST no worker starts in a repo without the rehearsal marker:
-<main>/.hook-only/rehearsal/repo.json (state kind rehearsal-repo, written only by that harness when it creates
-a rehearsal repo; .hook-only/ is closed to agents).
+values, so while the mode is TEST no worker starts in a repo without the harness marker:
+<main>/.hook-only/rehearsal/repo.json (state kind rehearsal-repo; the harness, not included in the public version, writes it only
+when it creates one of its repos; .hook-only/ is closed to agents).
 
 - refusal(mainDir): None when a worker may start in the main checkout mainDir (DEV, or TEST in a marked repo);
   else why not, with the command that restores DEV. An unreadable mode or marker is a refusal (fails closed).

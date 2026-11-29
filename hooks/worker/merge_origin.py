@@ -17,10 +17,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
 import hookio
 
-SCRIPT = os.path.expanduser("~/.claude/skills/feature-flow/merge-origin.sh")
+SCRIPT = os.path.expanduser("~/.claude/skills/feature-flow/merge-origin.sh")  # run with --merge, outside the sandbox
+# The command feature-flow merge.md gives (the scripts/ entry point a headless worker may run), as typed or expanded.
+ENTRY = "~/.claude/scripts/merge-origin.sh"
 COMMANDS = {
-	"bash ~/.claude/skills/feature-flow/merge-origin.sh",
-	f"bash {SCRIPT}",
+	f"bash {ENTRY}",
+	f"bash {os.path.expanduser(ENTRY)}",
 }
 
 

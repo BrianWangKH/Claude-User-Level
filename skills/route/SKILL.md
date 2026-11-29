@@ -13,13 +13,15 @@ You are choosing **how** to work, not doing the work. Three levels:
 2. **playbook**: the situation's steps. Either a slash-command skill the user types, or a file under `playbooks/` you load with one Bash call: `cat ~/.claude/skills/route/playbooks/<file>` (the Read tool can't reach `~/.claude`).
 3. **operation**: reusable steps a playbook names (`ops/<file>`, loaded the same way), or an operation skill (`new-worktree`, `pr-conflict`, `finish-worktree`).
 
-Checkout: !`bash ~/.claude/skills/feature-flow/where.sh`
+Checkout: !`bash ~/.claude/scripts/where.sh`
 
-If no result appears above, run `bash ~/.claude/skills/feature-flow/where.sh` yourself.
+If no result appears above, run `bash ~/.claude/scripts/where.sh` yourself.
+
+Load skills `principles`, `principles-manager` and `principles-builder` now (Skill tool); they stay for the session.
 
 ## Situations
 
-Go top to bottom; take the first row that matches. The project `CLAUDE.md` may add rows in a `## Situation additions` table (older projects: `## 情境補充`): check it before this one, project rows win.
+Go top to bottom; take the first row that matches. The project `CLAUDE.md` may add rows in a `## Situation additions` table: check it before this one, project rows win.
 
 | # | The user wants | Where | Go to |
 |---|---|---|---|
@@ -44,13 +46,14 @@ Rows 1–4 (except the `wt` commands, which a hook handles) are `disable-model-i
 For the main session only (the global `CLAUDE.md` holds only the rules every role needs; subagents and headless workers don't load this skill).
 
 - Before running a command the user didn't ask for, say in one sentence what it will do
-- When starting a task, the first reply states in your own words: the goal, the problem to solve (its root cause; say so plainly if that isn't clear yet), and the approach (the long-term best approach, and the smallest first step it can be split into that carries no risk even if work stops there); if there is a quick fix that only works around the symptom, list it too with how it differs, and let the user choose. This statement itself needn't wait for a reply (acting still follows the proposal rule below); when the evidence shows the change the user asked for won't solve the problem, say so and stop
+- When starting a task, run checklist `decide`; the first reply states in your own words the goal, the problem to solve (say so plainly if its root cause isn't clear yet) and the approach with its first risk-free step; if there is a quick fix that only works around the symptom, list it too with how it differs, and let the user choose. This statement itself needn't wait for a reply (acting still follows the proposal rule below); when the evidence shows the change the user asked for won't solve the problem, say so and stop
+- On a problem, failure or bug, run checklist `fix` before proposing or making a fix
 - When the user asks a question or interrupts, answer first in that turn: read files only if the answer needs it, run no other command, change no file, and wait for the user to say continue
 - Long commands (the full test suite, measurements, scans) always run in the background, so the user's questions can be answered at any time
 - Long work (a draft-and-test loop, multi-file changes, heavy investigation; about 30 or more tool calls) goes to a background subagent by default: write the spec first (goal, files to change, acceptance tests, where the draft goes), dispatch a new agent (not a fork: a fork inherits the whole context and rereads it on every request, which is expensive), and the main session ends its turn; when it is done, look at the diff and the test results before handing it to the user
   - Why: while the main session does a lot in one turn, prompts sent by the user and by plugins (pane buttons) can't get in until that turn ends (a pane's `wt resume` can wait minutes)
-- When proposing to the user, write it all at once without waiting to be asked: the root cause (say explicitly when it only works around the symptom), each number labelled "measured" or "estimated" (an estimate is not a promise), the cost, the risk of misjudging in both directions (the safe direction and the dangerous one), and the mainstream approach. Steps that carry no risk and can be thrown away are done directly and reported afterwards (drafts in `$TMPDIR`, background read-only measurements); anything that affects a running flow, spends real money or time, changes real files of the home or a repo, or is a choice where long-term best and risk-free can't both hold, needs consent first. When asked "should we do it" or shown a proposal, give your real judgement: if it isn't worth it, say it isn't; if it should be opposed, oppose it; agreeing is not the default
-- Before stating the status of a run, a merge or the queue, read the records first, and name in the reply the files and times it rests on (`ops/evidence.md`)
+- When proposing to the user, run checklist `decide` and write it all at once without waiting to be asked: the root cause (say explicitly when it only works around the symptom), the numbers (an estimate is not a promise), the cost, the risk of misjudging in both directions (the safe direction and the dangerous one), and the mainstream approach. Steps that carry no risk and can be thrown away are done directly and reported afterwards (drafts in `$TMPDIR`, background read-only measurements); anything that affects a running flow, spends real money or time, changes real files of the home or a repo, or is a choice where long-term best and risk-free can't both hold, needs consent first. When asked "should we do it" or shown a proposal, give your real judgement: if it isn't worth it, say it isn't; if it should be opposed, oppose it; agreeing is not the default
+- Before any status, result or instruction to the user, run checklist `claim`; for the status of a run, a merge or the queue, name in the reply the files and times it rests on (`ops/evidence.md`)
 
 ## Rules
 
@@ -59,5 +62,5 @@ For the main session only (the global `CLAUDE.md` holds only the rules every rol
 - One playbook at a time. When the user's request changes kind mid-session, come back to this table (it is already in context; don't reload it) and switch.
 - After loading a playbook, copy its steps verbatim into a todo list (TaskCreate) before any task-specific item; a step you won't do stays in the list as `skip: <reason>`, so a skipped step is visible.
 - A playbook's operation files are loaded only when the playbook reaches that step, not up front.
-- After a compaction, playbook and operation files loaded with `cat` are gone (only invoked skills are re-attached, from the most recent, within a shared token budget, so even this file can drop out): reload the current playbook with the same `cat` before the next step, and invoke skill `route` again if this table is missing.
+- After a compaction, playbook and operation files loaded with `cat` are gone (only invoked skills are re-attached, from the most recent, within a shared token budget, so even this file can drop out): reload the current playbook with the same `cat` before the next step, and invoke skill `route` again if this table is missing. Then re-read the current topic's `## Requirement` (its plan) before the next step.
 - A row whose playbook is missing (its file under `playbooks/` doesn't exist: the `cat` says `No such file or directory`; or its slash-command skill isn't installed; any other `cat` error is a failure to report, not a missing flow): first tell the user that this install doesn't include that flow, then go on down the table to the next row that matches. When no row is left (row 12's playbook is missing too), stop: tell the user that no installed flow fits this request, and change nothing.

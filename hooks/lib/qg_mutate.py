@@ -2,7 +2,8 @@
 
 Operators, applied only where the language profile's masking leaves code (never inside strings or
 comments), one mutant per occurrence:
-  0 comparison   <  <=  >  >=  ==  !=   (each to its boundary or negated twin)
+  0 comparison   <  <=  >  >=  ==  !=   (each to its boundary or negated twin; with the profile's comparison_spaced
+                 only an operator with a space on both sides, see qg_complexity "Profile keys")
   1 boolean      and <-> or, && <-> ||; drop a negation (not / !)
   2 delete       replace a simple statement with the profile's `delete_with` (pass / empty)
   3 literal      True <-> False, true <-> false
@@ -23,11 +24,20 @@ def _sub(line, start, end, text):
 	return line[:start] + text + line[end:]
 
 
-def lineMutants(raw, masked, profile, depthBefore):
-	"""Mutants of one line: [(priority, op, mutated line)]."""
+def comparisonMutants(raw, masked, spaced):
+	"""Priority-0 mutants of one line's comparison operators. spaced (profile comparison_spaced): only an operator with
+	a space on both sides, so a generic `Array<string>` or an arrow `x=>1` is never read as one."""
 	out = []
 	for m in COMPARISON.finditer(masked):
+		if spaced and not (masked[m.start() - 1:m.start()].isspace() and masked[m.end():m.end() + 1].isspace()):
+			continue
 		out.append((0, f"{m.group(1)} -> {SWAP[m.group(1)]}", _sub(raw, m.start(), m.end(), SWAP[m.group(1)])))
+	return out
+
+
+def lineMutants(raw, masked, profile, depthBefore):
+	"""Mutants of one line: [(priority, op, mutated line)]."""
+	out = comparisonMutants(raw, masked, profile.get("comparison_spaced"))
 	for a, b in profile.get("bool_swap") or []:
 		for old, new in ((a, b), (b, a)):
 			pattern = rf"\b{re.escape(old)}\b" if old.isalpha() else re.escape(old)

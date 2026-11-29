@@ -21,9 +21,16 @@
       "elif",
       "for",
       "while",
-      "except",
-      "case"
+      "except"
     ],
+    "decision_patterns": [
+      "(?m)^[ \\t]*case[ \\t]+(?![=.,)\\]}:+/%&|^<>@!]|(?:in|if|else|and|or|is|not|for)\\b)(?=[^\\n]*(?::|[(\\[{,][ \\t\\r]*$))"
+    ],
+    "uncounted_patterns": [
+      "(?m)^[ \\t]*case[ \\t]+(?![=.,)\\]}:+/%&|^<>@!]|(?:in|if|else|and|or|is|not|for)\\b)[^\\n:]*?[ \\t](if)\\b(?=[^\\n]*(?::|[(\\[{,][ \\t\\r]*$))"
+    ],
+    "interpolation": {"open": "{", "close": "}", "prefix": "[fF]"},
+    "decorator": "^\\s*@",
     "bool_ops": [
       "and",
       "or"
@@ -44,7 +51,18 @@
     ],
     "delete_with": "pass",
     "block_open": ":",
-    "marker_native": true
+    "marker_native": true,
+    "params": {"style": "named", "receiver_names": ["self", "cls"]},
+    "import_line": "^\\s*(?:import\\s+\\S|from\\s+\\S+\\s+import\\b)",
+    "import_names": {
+      "clause": "^\\s*(?:from\\s+\\S+\\s+)?import\\s+\\(?\\s*(.*?)\\s*\\)?\\s*$",
+      "item": "^(?:[\\w.]+\\s+as\\s+)?(\\w+)(?:\\.\\w+)*$"
+    },
+    "import_exempt": "#\\s*noqa(?!\\s*:)|#\\s*noqa\\s*:[^#\\n]*\\bF401\\b|^\\s*from\\s+__future__\\s+import\\b",
+    "export_list": "^__all__\\s*\\+?=\\s*[\\[(]([^\\]\\)]*)[\\])]",
+    "string_fields": "\\{([^{}]*)\\}",
+    "nesting_blocks": ["if", "for", "while", "with", "try", "match"],
+    "nesting_continue": ["elif", "else", "except", "finally", "case"]
   },
   "go": {
     "extensions": [
@@ -67,6 +85,8 @@
     "body": "brace",
     "function": "^func\\s+(?:\\([^)]*\\)\\s*)?(\\w+)",
     "class": null,
+    "type_literal_words": ["struct", "interface"],
+    "method_owner": "^func\\s*\\(\\s*(?:\\w+\\s+)?\\*?\\s*(\\w+)",
     "decisions": [
       "if",
       "for",
@@ -92,7 +112,11 @@
     ],
     "delete_with": "",
     "block_open": "{",
-    "marker_native": false
+    "marker_native": false,
+    "params": {"style": "go"},
+    "import_line": "^\\s*import\\b",
+    "nesting_blocks": ["if", "for", "switch", "select"],
+    "nesting_continue": ["else"]
   },
   "gdscript": {
     "extensions": [
@@ -138,6 +162,59 @@
     ],
     "delete_with": "pass",
     "block_open": ":",
-    "marker_native": false
-  }
+    "marker_native": false,
+    "params": {"style": "named", "receiver_names": []},
+    "import_line": "^\\s*(?:extends|class_name)\\b|^\\s*(?:const|var)\\s+\\w+\\s*(?::\\s*\\w+\\s*)?:?=\\s*(?:pre)?load\\(",
+    "nesting_blocks": ["if", "for", "while", "match"],
+    "nesting_continue": ["elif", "else"]
+  },
+  "typescript": {
+    "extensions": [".ts", ".tsx", ".mts", ".cts"],
+    "line_comment": "//",
+    "block_comment": ["/*", "*/"],
+    "strings": ["`", "\"", "'"],
+    "multiline_strings": ["`"],
+    "escape": "\\",
+    "regex_literal_prev": "(,=:[!&|?{};",
+    "body": "brace",
+    "block_open": "{",
+    "type_brace_prev": ":|&<,(",
+    "bodyless_end": ";",
+    "function": [
+      "^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:async\\s+)?function\\b\\s*(?:\\*\\s*)?([\\w$]+)",
+      "^\\s*(?:(?:public|private|protected|static|readonly|override|abstract|async)\\s+)*(?:(?:get|set)\\s+)?(?:\\*\\s*)?(?!(?:if|for|while|switch|catch|return|function|with|else|do|new|typeof|await|yield|throw|delete|void)\\b)([\\w$]+)(?=\\s*(?:<[^>(]*>\\s*)?\\([^)]*\\)\\s*(?::[^;=]*)?\\{\\s*$)",
+      "^\\s*(?:export\\s+)?(?:default\\s+)?(?:(?:const|let|var|public|private|protected|static|readonly)\\s+)*([\\w$]+)(?=\\s*(?::[^=]+?)?=\\s*(?:async\\s+)?(?:<[^>(]*>\\s*)?\\([^)]*\\)\\s*(?::[^=]+?)?=>\\s*\\{)",
+      "^\\s*(?:export\\s+)?(?:const|let|var)\\s+([\\w$]+)(?=\\s*(?::[^=]+?)?=\\s*(?:async\\s+)?function\\b)"
+    ],
+    "class": "^\\s*(?:export\\s+)?(?:default\\s+)?(?:abstract\\s+)?(?:class|interface|namespace|enum)\\s+([\\w$]+)",
+    "decisions": ["if", "for", "while", "case", "catch"],
+    "bool_ops": ["&&", "||", "??"],
+    "decision_patterns": ["(?<!\\?)\\?(?![?.:,)])"],
+    "interpolation": {"open": "${", "close": "}", "quotes": ["`"]},
+    "import_line": "^\\s*import\\s+(?:type\\s+)?[\\w${*\"'`]",
+    "import_names": [
+      {
+        "clause": "^\\s*import\\b(.*?)\\bfrom\\s*[\"'`]",
+        "item": "^(?:type\\s+)?\\{?\\s*(?:type\\s+)?(?:(?:[A-Za-z_]\\w*|\\*)\\s+as\\s+)?([A-Za-z_]\\w*)\\s*\\}?$"
+      },
+      {
+        "clause": "^\\s*(?:export\\s+)?import\\s+(?:type\\s+)?([A-Za-z_]\\w*)\\s*=",
+        "item": "^([A-Za-z_]\\w*)$"
+      }
+    ],
+    "import_exempt": "//\\s*noqa(?!\\s*:)|//\\s*noqa\\s*:[^\\n]*\\bF401\\b",
+    "string_fields": "\\$\\{([^{}]*)\\}",
+    "marker": "//\\s*coverage:ignore",
+    "marker_native": false,
+    "bool_swap": [["&&", "||"]],
+    "negation": "(?<![\\w)\\]])!(?!=)",
+    "literals": [["true", "false"]],
+    "delete_with": "",
+    "comparison_spaced": true,
+    "params": {"style": "named", "receiver_names": ["this"]},
+    "nesting_blocks": ["if", "for", "while", "switch", "try", "do"],
+    "nesting_continue": ["else", "catch", "finally"]
+  },
+  "_note_python": "Python: `case` is a soft keyword, a decision only as a match clause, so it is not in decisions: decision_patterns counts a line that starts with `case <pattern>` and has its colon on the line (or ends with an opening bracket or a comma, a pattern over several lines), unless what follows `case` is an operator, a dot, a closing bracket or one of in/if/else/and/or/is/not/for (a variable named case); uncounted_patterns blanks the `if` of a guard (`case n if n > 0:`: ast counts the clause once), looking only up to the first colon, so a guard after a mapping pattern with a colon in it is counted as an if (a known limit; a one-line body such as `case 1: return 2 if a else 3` is no guard). interpolation: the replacement fields of an f-string are code and count (mask still blanks the whole string); decorator: the decorator lines above a nested function are not the enclosing function's own lines (ast counts none of them).",
+  "_note_typescript": "TypeScript (.ts .tsx .mts .cts; not .js .jsx .mjs) on the generic engine, with the optional keys multiline_strings (template strings), regex_literal_prev, decision_patterns (a ternary ? counts; ??, ?., ?: and ?, ?) do not), comparison_spaced (so Array<string> and => are never mutated as comparisons), type_brace_prev and bodyless_end (type literals in a header; overload and declare signatures). function lists four header patterns, first match wins, group 1 the name. Known limits, each giving a lower or a higher count and none a crash: a header on several lines (const f = (\\n a,\\n) => {), export default function ( with no name, a single bare parameter x => {, an object property arrow foo: () => {, and a callback passed to a call (it(\"x\", function () {, named by the callee) are not found or are named oddly; an angle-bracket comma in a parameter type (Map<string, number>) counts as two parameters; a conditional type T extends U ? X : Y counts its ?; a regex literal after a keyword (return /re/) and a nested template string inside ${...} are not masked; a?.5:1 counts as no ternary; === and !== are not mutated; JSX text inside .tsx (its < and {) is outside what the profile reads, only the functions around it are measured. Patterns run on agent-written source outside the sandbox: anchored at the line start, no nested quantifiers, no two adjacent quantifiers over the same characters."
 }

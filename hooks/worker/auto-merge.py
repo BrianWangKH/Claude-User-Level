@@ -29,17 +29,26 @@ recorded or git shows, never the orchestrator's report:
      earlier automatic merges (merges.jsonl), the answer is "a merge run is needed"; anything else moved
      it, maybe an agent, so a person looks
   4. the branch already contains the integration branch (otherwise a merge run is needed first); the
-     worktree is clean apart from PR_DESCRIPTION*.md and sandbox placeholders
-  5. no path a person must see: the home list in auto_merge_hold (homeconfig, ~/.claude/config/) (.claude/, CI,
-     dependency manifests), plus the repo's "auto_merge_hold" in quality-gates.json; and no added line
+     worktree is clean by the one clean rule (scripts/clean_worktree.py: nothing uncommitted apart from
+     PR_DESCRIPTION*.md and sandbox placeholders; what it can't tell is refused)
+  5. no path a person must see: the home list in auto_merge_hold (homeconfig, ~/.claude/config/) (.claude/, the
+     hooks' own state .hook-only/, CI, dependency manifests), plus the repo's "auto_merge_hold" in quality-gates.json; and no added line
      with a URL in any changed text file except docs (.md, .txt, .rst) and test paths (a new outbound
-     address can hide in a script or config as well as in code)
+     address can hide in a script or config as well as in code). Every check that reads the branch's changed paths
+     (5, and 6's source test and docs-only exception) sees each path as the file is really named and every path the
+     branch changed: git's NUL-separated output read as bytes (changedPaths; git's quoted text for a name holding a
+     quote, a backslash, a control or non-ASCII byte matches no prefix or extension), without rename detection
+     (--no-renames: a rename lists its old name and its new one, each judged on its own, so renaming a held file
+     or a source file to a name the check passes can't hide it), and the URL scan diffs each non-exempt file by its
+     literal name
   6. the last full code-reviewer verdict agent-guard recorded (.hook-only/reviews.jsonl) is APPROVE, and
-     the branch's own source changes after that commit are covered: walking the first-parent commits,
-     a plain commit may not touch source; a merge commit counts only what differs from git's automatic
-     merge of its parents (hand resolution, git merge-tree), and that needs a merge-review APPROVE at that
-     commit (feature-flow merge.md step 7; reviews of kind "merge").
-     Exception, a docs-only branch: every changed file is a doc (.md, .txt, .rst) outside the test paths
+     the branch's own changes after that commit are covered: walking the first-parent commits,
+     a plain commit may change documentation only (isDoc: .md, .txt, .rst outside the test paths; any
+     other file, source or not, test, config, script, needs a newer full APPROVE); a merge commit counts
+     only what differs from git's automatic merge of its parents (hand resolution, git merge-tree), and
+     anything of that which is not documentation needs a merge-review APPROVE at that commit
+     (feature-flow merge.md step 7; reviews of kind "merge").
+     Exception, a docs-only branch: every changed file is a doc (isDoc, the same rule as above)
      and no full code-reviewer verdict is recorded (docs topics get no reviewer). A config file is not a
      doc (it changes behaviour), nor is a .txt under a test path (test data); a recorded verdict is always
      honoured. The decision records "review": "docs-only" so these merges can be found later
@@ -53,8 +62,14 @@ recorded or git shows, never the orchestrator's report:
   9. when that spec has a "verifier" section, verifier.py's result for this run (runs/verifier-<run>.json)
      says "passed": the verifier agent found every rule of the approved plan and every judge item holding
      on the real data
-Then `git merge --no-ff` in the main checkout (the repo's git hooks off), the message from
-PR_DESCRIPTION.md. Right before it, the merge intent (state kind merge-intent, <main>/.hook-only/auto-merge/
+Then `git merge --no-ff` in the main checkout (the repo's git hooks off) of the commit sha the checks ran on (the
+branch's head taken before them; never the branch's name, which a tag of the same name would take first, and the
+merge refuses when the branch is at another commit by then), and the merge commit's parents must be exactly the
+intent's base and that tip (else Unproven: refused, nothing recorded, a person looks). The message is from
+PR_DESCRIPTION.md, opened without following a symlink and read only when it is a regular file of at most
+hooks.auto_merge_description_max_bytes; a symlink, another kind of file or a larger one refuses the merge (fail
+closed, before any intent is written: merging with a default message would hide that the branch pointed the
+message at another file), a missing one gives an empty body. Right before it, the merge intent (state kind merge-intent, <main>/.hook-only/auto-merge/
 intent-<topic>-<run>.json: the branch, base = the integration branch's head, tip = the branch's head, the
 message's subject, the review), which only hooks can write: proof that every condition above was checked.
 A crash between the merge and its merges.jsonl line (merge seam) leaves main moved without a record; an evaluation
@@ -65,8 +80,7 @@ person's `wt merge`), tip the worktree's head now; its subject the intent's; its
 --write-tree base tip` computes now (so even a commit made by hand holds exactly what this merge would have made);
 nothing on the branch after it. Any of it failing refuses with what failed, asking the person to check and `wt
 merge` (the person's `wt merge` itself then goes through the checks as usual). Without an intent, or with the
-branch still at the intent's base, nothing is proven and the checks run as before. A bad merge is one `git revert -m 1 <commit>` away. This program only decides (migration step
-6 of the run record): what follows a decision is run-steps.py's, which reads merge-<run>.json after this exits.
+branch still at the intent's base, nothing is proven and the checks run as usual. A bad merge is one `git revert -m 1 <commit>` away. This program only decides: what follows a decision is run-steps.py's, which reads merge-<run>.json after this exits.
 After a merge its finish step starts auto-finish.py detached: once the run's wrapper is gone it archives the
 worktree's records, imports the cost, queues the friction for the next planning session and removes the worktree.
 When the only obstacle is that the branch lacks the latest main (3: moved only by automatic merges, or 4:
@@ -84,12 +98,12 @@ finishing together can't both pass the "main unchanged" check and stack an untes
 evaluation waiting for the lock sees the decision of the one before it.
 
 Already merged, checked first under the lock, before any condition above: a duplicate evaluation must not
-undo a merge (seen: a second `wt merge` waited for the lock, found main holding the first one's merge
-commit, judged "the branch doesn't contain main", overwrote merge-<run>.json with "merge_run", so the finish
-failed and merge runs with nothing to merge looped). The run is already merged when its merge-<run>.json
+undo a merge: a second evaluation finds main holding the first one's merge
+commit and must leave merge-<run>.json alone, or the finish would fail and merge runs with nothing to merge
+would loop. The run is already merged when its merge-<run>.json
 says merged, or when the branch tip is an ancestor of the integration branch and merges.jsonl records this
 branch with a commit that is in it (a branch just created from main has no record, and goes through the
-checks as before). Then:
+checks as usual). Then:
   - merge-<run>.json exists (any decision): nothing is rewritten, no event, nothing started
   - it doesn't (a later run of a merged branch, e.g. a merge run that found nothing to merge): the worktree
     must be clean (else refused, waiting for a person); the decision is {"decision": "merged", "commit":
@@ -98,16 +112,16 @@ checks as before). Then:
 A `wt merge` approval record (runs/approve-<run>.json, worker-control.py) belongs to the run-steps.py process
 that runs this one, which removes it when its steps end (wt_controls.releaseApproval); this program removes it
 only when its owner is gone.
-The run record (hooks/lib/runstate.py, migration step 2: dual write): every merge-<run>.json written here is also the
-record's steps.merge (read back from the file as the legacy adapter reads it: outcome merged, already-merged or
+The run record (hooks/lib/runstate.py): every merge-<run>.json written here is also the
+record's steps.merge (read back from the file: outcome merged, already-merged or
 refused, the reason, the commit, the merge_run and fix_run flags), through runstate.dualWrite: a record write that
 fails is reported once and changes nothing here. run-steps.py marks the step running before it starts this
 program (an earlier attempt's decision stays in it until this one's replaces it); only a done merge step counts
 as a decision here (recordedMerge).
-The run's facts (migration step 5): conditions 1 (STATUS, ALERT/HOLD), 3 (where main was at the start), 8 and 9
-come from runstate.gateView, both stories of the run at once: the record (runs/<run>.json) and today's files
-(result-, main-, verify-, verifier-<run>.json, read by the legacy adapter), each through runstate.status. While
-today's files are still written they are still the truth, so every fact must hold in both: a run without a
+The run's facts: conditions 1 (STATUS, ALERT/HOLD), 3 (where main was at the start), 8 and 9
+come from runstate.gateView, both stories of the run at once: the record (runs/<run>.json) and the run files
+(result-, main-, verify-, verifier-<run>.json, read by legacyRecord), each through runstate.status. The
+run files and the record are both written, so every fact must hold in both: a run without a
 usable record (none, an unknown schema, a missing field, a value outside its enum, a time without an offset), a
 phase other than finishing or ended (an orphan included: no pid check, so a stale heartbeat refuses), a stop, an
 exit other than completed, a worker outcome other than a STATUS, a STATUS other than done or not leading the
@@ -116,17 +130,18 @@ step that didn't PASS where the topic's verify spec (as it reads now) asks for i
 (plans/ not visible included) where the verifier step would decide: each is a refusal written like any other.
 A fix run is asked for only when both stories hold the failed step (verify FAIL naming its failed checks, as
 verify.py writes them; verifier FAIL under a spec whose "verifier" section is set); any disagreement between them
-waits for a person. The gate is never looser than the checks of today's files alone (the old check, frozen in
-tests/legacy_rules.py; tests/test_auto_merge.py runs both over every phase and step outcome).
-Any exception (migration step 5, the audit's S7): the decision {"decision": "error", "reason": <one line>} and a
+waits for a person. The gate is never looser than the checks of the run files alone.
+Any exception: the decision {"decision": "error", "reason": <one line>} and a
 "refused" event, unless the decision file changed since this evaluation began (its own decision written, or
 another evaluation's): that one stands and only the event says what failed; then exit 1.
 Fails: closed — any missing, unknown or contradicting fact refuses; a crash leaves an error decision.
 """
+import errno
 import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -135,12 +150,14 @@ import traceback
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
+import clean_worktree  # noqa: E402
 import clock  # noqa: E402
 import homeconfig  # noqa: E402
 import hookonly  # noqa: E402
 import qg_common  # noqa: E402
 import runstate  # noqa: E402
 import statefile  # noqa: E402
+import suite_command  # noqa: E402
 import wt_controls  # noqa: E402
 import wt_events  # noqa: E402
 
@@ -173,16 +190,36 @@ def git(cwd, *args, check=True):
 	return result.stdout.strip()
 
 
+def gitBytes(cwd, *args):
+	"""git's stdout as bytes, undecoded (a name or a line of content may not be text); Refused when git fails."""
+	result = subprocess.run(["git", "-C", cwd, "-c", "core.hooksPath=/dev/null", *args], capture_output=True)
+	if result.returncode != 0:
+		raise Refused(f"git {' '.join(args[:3])} failed: "
+			+ (result.stderr or result.stdout).decode("utf-8", "replace").strip()[:300])
+	return result.stdout
+
+
+def changedPaths(worktree, *revs):
+	"""Every path `git diff revs` says changed, as the files really are named: NUL-separated bytes decoded with
+	os.fsdecode (as scripts/clean_worktree.py reads paths), never git's quoted text (a name with a quote, a backslash,
+	a control or non-ASCII byte comes quoted without -z, and no prefix or extension test sees it), and without rename
+	detection (--no-renames), so a rename lists the old name and the new one, each judged on its own."""
+	names = gitBytes(worktree, "diff", "--name-only", "-z", "--no-renames", *revs).split(b"\0")
+	return [os.fsdecode(name) for name in names if name]
+
+
+def shown(path):
+	"""path for a message: a byte that isn't text is written as an escape, so a message is always valid text."""
+	return os.fsencode(path).decode("utf-8", "backslashreplace")
+
+
 def leftovers(worktree):
-	out = []
-	for line in git(worktree, "status", "--porcelain", "--untracked-files=all").splitlines():
-		path = line[3:]
-		if line.startswith("?? ") and (re.fullmatch(r"PR_DESCRIPTION[^/]*\.md", path)
-				or os.path.exists(os.path.join(worktree, path)) and not os.path.isfile(os.path.join(worktree, path))
-				and not os.path.isdir(os.path.join(worktree, path))):
-			continue
-		out.append(line)
-	return out
+	"""The entries that make the worktree not clean, by the one clean rule (scripts/clean_worktree.py leftovers: its
+	lines, for people only); [] is clean. Refused when the rule can't tell. Nothing is judged here."""
+	try:
+		return clean_worktree.leftovers(worktree)
+	except clean_worktree.Undecidable as error:
+		raise Refused(f"can't tell whether the worktree is clean: {error}") from error
 
 
 def heldPaths(changed, config):
@@ -192,14 +229,17 @@ def heldPaths(changed, config):
 
 def addedUrls(worktree, base, config):
 	"""Added lines with a URL in changed text files, docs and test paths left out (module doc, 5)."""
-	found, path = [], None
-	for line in git(worktree, "diff", "-U0", "--no-color", f"{base}...HEAD").splitlines():
-		if line.startswith("+++ "):
-			path = line[6:] if line.startswith("+++ b/") else None
-			if path and (path.endswith(DOC_EXTENSIONS) or qg_common.isExcluded(path, config["exclude"])):
-				path = None
-		elif path and line.startswith("+") and URL.search(line):
-			found.append(f"{path}: {line[1:].strip()[:120]}")
+	found = []
+	for path in changedPaths(worktree, f"{base}...HEAD"):
+		if path.endswith(DOC_EXTENSIONS) or qg_common.isExcluded(path, config["exclude"]):
+			continue
+		patch = gitBytes(worktree, "--literal-pathspecs", "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff",
+			"--no-textconv", f"{base}...HEAD", "--", path).decode("utf-8", "replace")
+		inHunk = False  # the header's own lines (+++ b/name) come before the first @@; a content line may start with +++ too
+		for line in patch.splitlines():
+			inHunk = inHunk or line.startswith("@@")
+			if inHunk and line.startswith("+") and URL.search(line):
+				found.append(f"{shown(path)}: {line[1:].strip()[:120]}")
 	return found
 
 
@@ -217,24 +257,28 @@ def ownChanges(worktree, commit):
 	what differs from git's automatic merge of its parents (hand resolution)."""
 	parents = git(worktree, "rev-list", "--parents", "-n", "1", commit).split()[1:]
 	if len(parents) < 2:
-		return [p for p in git(worktree, "diff", "--name-only", f"{commit}^", commit).splitlines() if p]
+		return changedPaths(worktree, f"{commit}^", commit)
 	result = subprocess.run(["git", "-C", worktree, "merge-tree", "--write-tree", parents[0], parents[1]],
 		capture_output=True, text=True)
 	tree = (result.stdout.splitlines() or [""])[0].strip()
 	if not tree:
 		raise Refused(f"git merge-tree failed for {commit[:10]}: {result.stderr.strip()[:200]}")
-	return [p for p in git(worktree, "diff", "--name-only", tree, commit).splitlines() if p]
+	return changedPaths(worktree, tree, commit)
+
+
+def isDoc(path, config):
+	"""The one definition of pure documentation (module doc, 6): a doc extension outside the test paths."""
+	return path.endswith(DOC_EXTENSIONS) and not qg_common.isExcluded(path, config["exclude"])
 
 
 def docsOnly(changed, config):
-	"""Module doc, 6, exception: every changed file is a doc outside the test paths."""
-	return bool(changed) and all(p.endswith(DOC_EXTENSIONS) and not qg_common.isExcluded(p, config["exclude"])
-		for p in changed)
+	"""Module doc, 6, exception: every changed file is a doc."""
+	return bool(changed) and all(isDoc(p, config) for p in changed)
 
 
 def checkApproval(worktree, config, changed):
-	"""Module doc, 6: returns how the branch passed ("approved" or "docs-only"); raises Refused unless the
-	branch's source changes are all reviewed."""
+	"""Module doc, 6: returns how the branch passed ("approved" or "docs-only"); raises Refused unless every
+	change after the approved commit that is not pure documentation is reviewed."""
 	recorded = reviews(worktree)
 	full = [r for r in recorded if r.get("kind", "full") != "merge"]
 	if not full and docsOnly(changed, config):
@@ -244,15 +288,16 @@ def checkApproval(worktree, config, changed):
 	approvedMerges = {r.get("head") for r in recorded if r.get("kind") == "merge" and r.get("verdict") == "APPROVE"}
 	approved = full[-1]["head"]
 	for commit in git(worktree, "rev-list", "--first-parent", "--reverse", f"{approved}..HEAD").splitlines():
-		source = [p for p in ownChanges(worktree, commit) if qg_common.isSource(p, config)]
-		if not source:
+		changes = [p for p in ownChanges(worktree, commit) if not isDoc(p, config)]
+		if not changes:
 			continue
 		isMerge = len(git(worktree, "rev-list", "--parents", "-n", "1", commit).split()) > 2
 		if not isMerge:
-			raise Refused(f"source changed after the approved commit {approved[:10]} (in {commit[:10]}: "
-				+ ", ".join(source[:5]) + ")")
+			kind = "source" if any(qg_common.isSource(p, config) for p in changes) else "non-documentation files"
+			raise Refused(f"{kind} changed after the approved commit {approved[:10]} (in {commit[:10]}: "
+				+ ", ".join(shown(p) for p in changes[:5]) + ")")
 		if commit not in approvedMerges:
-			raise Refused(f"merge {commit[:10]} resolved source by hand ({', '.join(source[:5])}) without a "
+			raise Refused(f"merge {commit[:10]} resolved files by hand ({', '.join(shown(p) for p in changes[:5])}) without a "
 				"merge-review APPROVE (feature-flow merge.md step 7)")
 	return "approved"
 
@@ -279,10 +324,17 @@ def readDecision(path):
 	return value if isinstance(value, dict) else {}
 
 
+def branchName(worktree, check=True):
+	"""The checked-out branch's own name. Not `symbolic-ref --short`: with a tag of the same name it prints
+	heads/<name>, a name no record holds."""
+	ref = git(worktree, "symbolic-ref", "-q", "HEAD", check=check)
+	return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+
+
 def alreadyMerged(worktree, mainDir):
 	"""Module doc, already merged: (target, the merge commit that brought the branch tip in) or None."""
 	target = homeconfig.integrationBranch(worktree, "local")
-	branch = git(worktree, "symbolic-ref", "-q", "--short", "HEAD", check=False)
+	branch = branchName(worktree, check=False)
 	head = git(worktree, "rev-parse", "-q", "--verify", "HEAD", check=False)
 	if not target or not branch or not head:
 		return None
@@ -340,10 +392,10 @@ def branchGate(worktree, mainDir, target, started, config, person):
 	if dirty:
 		raise Refused("the worktree isn't clean: " + "; ".join(dirty[:5]))
 	base = git(worktree, "merge-base", target, "HEAD")
-	changed = [p for p in git(worktree, "diff", "--name-only", f"{base}...HEAD").splitlines() if p]
+	changed = changedPaths(worktree, f"{base}...HEAD")
 	held = heldPaths(changed, config)
 	if held and not person:
-		raise Refused("a person must review these paths: " + ", ".join(held[:10]))
+		raise Refused("a person must review these paths: " + ", ".join(shown(p) for p in held[:10]))
 	urls = addedUrls(worktree, base, config)
 	if urls and not person:
 		raise Refused("new URLs in source code (a new outbound address?): " + "; ".join(urls[:5]))
@@ -433,7 +485,7 @@ def checkVerifierFrom(view, worktree, run):
 
 
 def checkRun(worktree, topic, run, mainDir, person=False):
-	"""Every condition (module doc), the run's facts from runstate.gateView (migration step 5); the rest as before."""
+	"""Every condition (module doc), the run's facts from runstate.gateView; the rest as usual."""
 	if homeconfig.flowMode(worktree) != "local":
 		raise Refused("not in local mode (the topic's flow mode, homeconfig.flowMode)")
 	view = runGate(worktree, topic, run, mainDir, person)
@@ -445,8 +497,20 @@ def checkRun(worktree, topic, run, mainDir, person=False):
 	return target, review
 
 
+def suiteCommand(lang, langConfig):
+	"""(argv, key) of the full suite auto-merge runs for lang: its optional `suite` else `test`; Refused when `suite`
+	is malformed."""
+	suite = langConfig.get("suite")
+	if suite is None:
+		return langConfig["test"], "test"
+	if not isinstance(suite, list) or not suite or not all(isinstance(a, str) for a in suite):
+		raise Refused(f"the {lang} malformed suite in {qg_common.CONFIG_FILE}: a non-empty list of strings is needed")
+	return suite, "suite"
+
+
 def checkSuites(worktree, config):
-	"""Module doc, 7: every language's `test`, then every language's "checks", in the sandbox."""
+	"""Module doc, 7: every language's `suite` (else `test`), then every language's "checks", in the sandbox. The
+	suites run inside the home's full-suite limits (suite_command.suiteLimits, counted here on the host)."""
 	languages = sorted((config.get("languages") or {}).items())
 	try:
 		checks = {lang: qg_common.checkCommands(lang, langConfig) for lang, langConfig in languages}
@@ -455,25 +519,36 @@ def checkSuites(worktree, config):
 	mapping = {"repo": worktree, "root": worktree}
 	timeout = homeconfig.load("quality")["coverage_timeout_seconds"]
 
-	def run(lang, langConfig, argv, key):
+	def run(lang, langConfig, argv, key, limits=None, grant=False):
+		"""The RunResult of one command; grant: it is a suite, whose worker count the ledger grants (qg_common.workerGrant,
+		never waiting: this runs under the merge lock), else its one process is held by runCommand."""
+		cwd, env = os.path.join(worktree, langConfig.get("cwd", "")), qg_common.commandEnv(langConfig, mapping)
 		try:
-			return qg_common.runCommand(qg_common.expand(argv, mapping), os.path.join(worktree, langConfig.get("cwd", "")),
-				qg_common.commandEnv(langConfig, mapping), timeout, writable=[worktree], protect=config.get("protect") or [])
+			if not grant:
+				return qg_common.runCommand(qg_common.expand(argv, mapping), cwd, env, timeout, writable=[worktree],
+					protect=config.get("protect") or [], limits=limits)
+			with qg_common.workerGrant(argv, mapping, timeout, waitMaxSeconds=0, env=env, key=key) as granted:
+				return qg_common.runCommand(granted.argv, cwd, env, timeout, writable=[worktree], protect=config.get("protect") or [],
+					limits=limits, ledgerWorkers=granted.ledgerWorkers)
 		except qg_common.NotStarted as error:
 			raise Refused(f"the {lang} {key} command didn't start: {error}; {qg_common.commandHint(config, lang, key)}")
+		except (KeyError, IndexError) as error:
+			raise Refused(f"the {lang} {key} command has a placeholder that can't be expanded: {error!r}")
 
 	for lang, langConfig in languages:
-		code, _, tail = run(lang, langConfig, langConfig["test"], "test")
-		if code != 0:
-			raise Refused(f"the {lang} suite fails on the branch (exit {code}): " + qg_common.lastLines(tail, 3))
+		argv, key = suiteCommand(lang, langConfig)
+		result = run(lang, langConfig, argv, key, suite_command.suiteLimits(homeconfig.load("hooks")), grant=True)
+		if result.outcome.verdict([]) != qg_common.PASSED:
+			raise Refused(f"the {lang} suite fails on the branch ({result.outcome.describe()}): " + qg_common.lastLines(result.tail, 3))
 	for lang, langConfig in languages:
 		for argv, emptyOutput in checks[lang]:
-			code, _, tail = run(lang, langConfig, argv, "checks")
+			result = run(lang, langConfig, argv, "checks")
 			name = " ".join(argv)[:120]
-			if code != 0:
-				raise Refused(f"the {lang} check `{name}` fails on the branch (exit {code}): " + qg_common.lastLines(tail, 3))
-			if emptyOutput and tail.strip():
-				raise Refused(f"the {lang} check `{name}` must print nothing but printed: " + qg_common.lastLines(tail, 3))
+			if result.outcome.verdict([]) != qg_common.PASSED:
+				raise Refused(f"the {lang} check `{name}` fails on the branch ({result.outcome.describe()}): "
+					+ qg_common.lastLines(result.tail, 3))
+			if emptyOutput and result.tail.strip():
+				raise Refused(f"the {lang} check `{name}` must print nothing but printed: " + qg_common.lastLines(result.tail, 3))
 
 
 def subjectOf(branch, person):
@@ -508,14 +583,17 @@ def mergeTree(repo, base, tip):
 	return tree if result.returncode == 0 and tree else None
 
 
+def parentsOf(repo, commit):
+	return git(repo, "rev-list", "--parents", "-n", "1", commit).split()[1:]
+
+
 def proofProblems(worktree, mainDir, head, intent, started, person):
 	"""Every way head fails to be this intent's merge (module doc, merge seam); [] when it is proven."""
 	problems = []
 	base, tip = intent.get("base"), intent.get("tip")
 	if not person and base != started:
 		problems.append(f"the intent's base {str(base)[:10]} is not where the run started ({str(started)[:10]})")
-	parents = git(mainDir, "rev-list", "--parents", "-n", "1", head).split()[1:]
-	if parents != [base, tip]:
+	if parentsOf(mainDir, head) != [base, tip]:
 		problems.append(f"{head[:10]}'s parents are not exactly the intent's base and tip (after the merge, main "
 			"gained another commit, or the merge is someone else's)")
 	if git(worktree, "rev-parse", "-q", "--verify", "HEAD", check=False) != tip:
@@ -546,29 +624,63 @@ def provenMerge(worktree, topic, run, mainDir, person):
 	return head, intent
 
 
-def merge(worktree, topic, run, mainDir, target, review, person=False):
-	branch = git(worktree, "symbolic-ref", "--short", "HEAD")
+def readDescription(worktree):
+	"""The worktree's PR_DESCRIPTION.md as the merge message's body: "" when there is none. This program reads it
+	outside the sandbox, from a tree the branch's author wrote, so it is opened without following a symlink and must
+	be a regular file of at most hooks.auto_merge_description_max_bytes; anything else is refused (never merged with
+	a default message: a link out of the worktree, a pipe or a flood is a fact a person should see, and nothing of
+	the target is read to say so)."""
+	limit = homeconfig.load("hooks")["auto_merge_description_max_bytes"]
 	try:
-		with open(os.path.join(worktree, "PR_DESCRIPTION.md"), encoding="utf-8") as f:
-			body = f.read().strip()
-	except OSError:
-		body = ""
+		fd = os.open(os.path.join(worktree, "PR_DESCRIPTION.md"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+	except FileNotFoundError:
+		return ""
+	except OSError as error:
+		if error.errno == errno.ELOOP:
+			raise Refused("PR_DESCRIPTION.md is a symlink: the merge message is never read through one; make it a "
+				"regular file")
+		raise Refused(f"PR_DESCRIPTION.md can't be read: {error.strerror}")
+	try:
+		if not stat.S_ISREG(os.fstat(fd).st_mode):
+			raise Refused("PR_DESCRIPTION.md is not a regular file")
+		with os.fdopen(fd, "rb", closefd=False) as f:
+			data = f.read(limit + 1)
+	finally:
+		os.close(fd)
+	if len(data) > limit:
+		raise Refused(f"PR_DESCRIPTION.md is larger than {limit} bytes (hooks.auto_merge_description_max_bytes)")
+	return data.decode("utf-8", "replace").strip()
+
+
+def merge(worktree, topic, run, mainDir, target, review, person=False, checked=None):
+	"""git merge --no-ff of the commit the checks passed on: checked (the branch's head before them), else its head
+	now. That sha is what is merged (never the branch's name: a tag of the same name resolves first, and the branch
+	may move), and the merge commit's parents must be exactly the intent's base and that tip."""
+	branch = branchName(worktree)
+	body = readDescription(worktree)
+	tip = git(worktree, "rev-parse", "HEAD")
+	if checked and tip != checked:
+		raise Refused(f"the branch moved since it was checked ({checked[:10]} -> {tip[:10]}): the checks ran on "
+			"another commit, so a new run is needed")
+	base = git(mainDir, "rev-parse", target)
 	subject = subjectOf(branch, person)
-	writeIntent(mainDir, topic, run, {"branch": branch, "base": git(mainDir, "rev-parse", target),
-		"tip": git(worktree, "rev-parse", "HEAD"), "subject": subject, "review": review,
+	writeIntent(mainDir, topic, run, {"branch": branch, "base": base, "tip": tip, "subject": subject, "review": review,
 		"by": "person" if person else "auto-merge"})
 	with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
 		f.write(f"{subject}\n\n{body}\n")
 		message = f.name
 	try:
 		result = subprocess.run(["git", "-C", mainDir, "-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-F",
-			message, branch], capture_output=True, text=True)
+			message, tip], capture_output=True, text=True)
 		if result.returncode != 0:
 			subprocess.run(["git", "-C", mainDir, "merge", "--abort"], capture_output=True)
 			raise Refused(f"git merge failed: {(result.stderr or result.stdout).strip()[:300]}")
 	finally:
 		os.remove(message)
 	commit = git(mainDir, "rev-parse", "HEAD")
+	if parentsOf(mainDir, commit) != [base, tip]:
+		raise Unproven(f"{target} now holds {commit[:10]}, whose parents are not exactly the checked base and tip "
+			f"({base[:10]}, {tip[:10]}); check {target} (`git log -3 {target}`), then `wt merge {topic}`")
 	recordMerge(mainDir, topic, branch, commit, "person" if person else "auto-merge")
 	return commit
 
@@ -661,9 +773,10 @@ def evaluate(worktree, topic, run, mainDir, person, earlier):
 		recovered = recoveredMerge(worktree, topic, run, mainDir, person)
 		if recovered:
 			return recovered
+		checked = git(worktree, "rev-parse", "HEAD")  # the commit every check below judges, and the one merged
 		target, review = checkRun(worktree, topic, run, mainDir, person)
 		return {"decision": "merged", "into": target, "commit": merge(worktree, topic, run, mainDir, target, review,
-			person), "review": review}
+			person, checked=checked), "review": review}
 	except NeedsMergeRun as refusal:
 		return {"decision": "refused", "reason": str(refusal), "merge_run": True}
 	except NeedsFixRun as refusal:
@@ -699,8 +812,8 @@ def recordDecision(worktree, run):
 
 
 def recordedMerge(worktree, topic, run, mainDir):
-	"""The run record's merge decision (runstate.status from the record, migration step 5): its merge step when done,
-	None without one. A step run-steps.py marked running (this evaluation, migration step 6) is no decision."""
+	"""The run record's merge decision (runstate.status from the record): its merge step when done,
+	None without one. A step run-steps.py marked running (this evaluation) is no decision."""
 	view = runstate.status(mainDir, topic, root=worktree, run=run)
 	if view["source"] != "record":
 		return None

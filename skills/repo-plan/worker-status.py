@@ -2,14 +2,16 @@
 
 Usage: python3 worker-status.py <topic>   (run from the main checkout)
 
-Output (migration step 3 of the run record: a display reader; nothing decides on it): first runstate.agent with
-runstate.detail (hooks/lib/runstate.py): the run's phase (none, launching, running, finishing, ended, orphan with
+Output (a display reader; nothing decides on it): first the status the hooks
+published (published_status.py, <main>/.hook-only/status/; no hooks/ import, which a sandboxed session can't read;
+the agent text of hooks/lib/runstate.py): the run's phase (none, launching, running, finishing, ended, orphan with
 suspected or confirmed, unknown), BUSY, RESUMABLE, TODO, the line for people, the evidence, and every run's
 result line; then "progress:" with the subagents now, the finished rounds and git. A topic without a worktree
-prints the status of its archive, or fails when there is none.
+prints the status auto-finish published from its archive, or fails when there is none; a status file that is
+missing or unusable prints `PHASE: unknown` and why.
 
 Reads only what already exists; the worker writes nothing extra:
-  - the run state through hooks/lib/runstate.py (status, detail)
+  - the published run status (<main>/.hook-only/status/<topic>.current.json and the run's file)
   - <worktree>/.hook-only/budget/*.json            a file exists while that subagent runs
   - <worktree>/.hook-only/agent-guard/guard.log    one line per finished guarded round
   - <worktree>/.hook-only/cost/*.jsonl             tokens per finished round
@@ -22,18 +24,24 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime
 
-HOME_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-sys.path.insert(0, os.path.join(HOME_ROOT, "hooks", "lib"))  # homepath
-import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
+HERE = os.path.dirname(os.path.realpath(__file__))
+# Only config/ and this skill's own files, never hooks/ (closed to a sandboxed session, run-result.py has the reason).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "config"))  # homeconfig
+sys.path.insert(0, HERE)  # published_status
 import homeconfig  # noqa: E402
-import runstate  # noqa: E402
-import wt_topics  # noqa: E402
+import published_status  # noqa: E402
 
 
 def git(cwd, *args):
 	result = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
 	return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def now():
+	"""The clock the reader's liveness rule reads (tests replace it)."""
+	return datetime.now().astimezone()  # pragma: no cover -- every test replaces now()
 
 
 def minutes(seconds):
@@ -117,12 +125,13 @@ def main():
 		print("FAIL: not inside a git repo")
 		sys.exit(1)
 	mainRoot = os.path.dirname(commonDir)
-	worktree = str(wt_topics.worktreeOf(mainRoot, topic))
-	status = runstate.status(mainRoot, topic)
-	if not os.path.isdir(worktree) and status["phase"] == "none":
-		print(f"FAIL: no worktree at {worktree} and no archived runs")
+	worktree = os.path.join(os.path.dirname(mainRoot), "worktrees", topic)  # hooks/lib/wt_topics.py worktreeOf
+	pointer = homeconfig.statusCurrentPath(mainRoot, topic)
+	archive = homeconfig.archivePath(mainRoot, topic)
+	if not os.path.isdir(worktree) and not os.path.exists(pointer) and not os.path.isdir(archive):
+		print(f"FAIL: no worktree at {worktree} and no published status ({pointer})")
 		sys.exit(1)
-	print(runstate.agent(status, runstate.detail(status, text=False)))
+	print(published_status.read(mainRoot, topic, None, now()).text)
 	print()
 	print("progress:")
 	if not os.path.isdir(worktree):

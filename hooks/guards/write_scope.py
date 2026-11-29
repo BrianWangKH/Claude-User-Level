@@ -1,15 +1,19 @@
-"""PreToolUse(Write|Edit|NotebookEdit) [every session, every agent]: deny a write outside the allowed directories.
+"""PreToolUse(Write|Edit|NotebookEdit) [every session, every agent]: the write-scope step of hook-entry.py's `pre` entry.
 
-Allowed: the session's checkout (CLAUDE_PROJECT_DIR), ~/.claude/plans, ~/.claude/agent-memory, the linked
+check() returns None at once: where a session may write is decided by Claude Code's
+`blockWritesOutsideWorkingDirectories` setting, not by this step. The code after that return, which denies a write
+outside the allowed directories, does not run; it is kept as a fallback implementation.
+
+Allowed by the fallback: the session's checkout (CLAUDE_PROJECT_DIR), ~/.claude/plans, ~/.claude/agent-memory, the linked
 worktrees when the checkout is the main one, the session's scratchpad_dir, and Markdown files under
 ~/.claude/projects/<slug>/memory/ (auto memory). Inside them the hook says nothing and the normal
 permission flow decides.
 
 Reads: the hook input, CLAUDE_PROJECT_DIR, `git worktree list`.
 Writes: nothing.
-Output: check(data) returns the PreToolUse deny, or None.
-Fails: closed — a step of hook-entry.py's `pre` entry: an exception denies the call; no CLAUDE_PROJECT_DIR
-denies too.
+Output: check(data) returns None (the fallback would return the PreToolUse deny, or None).
+Fails: closed — a step of hook-entry.py's `pre` entry: an exception denies the call (the fallback: no
+CLAUDE_PROJECT_DIR denies too).
 """
 import os
 import subprocess
@@ -44,6 +48,7 @@ def linkedWorktrees(root):
 
 
 def check(data):
+	return None  # blockWritesOutsideWorkingDirectories decides; the code below is a fallback that does not run
 	if not isinstance(data, dict):
 		raise TypeError("hook input is not a JSON object")
 	toolInput = data.get("tool_input") or {}

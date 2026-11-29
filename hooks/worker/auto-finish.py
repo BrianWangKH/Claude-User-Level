@@ -3,7 +3,7 @@
 
 Usage: auto-finish.py <worktree> <topic> <run>   (run-steps.py's finish step starts it detached after a merge)
 Waits until run <run> has ended (hooks/lib/runstate.py status: phase ended, its exit written with exit-<run>; a later
-run's files alone never end a run of today's files here) and its wrapper is gone (runstate.verifyProcess: the
+run's files alone never end a run here) and its wrapper is gone (runstate.verifyProcess: the
 recorded wrapper pid, command line and start ticks, so a reused pid is not waited on; the planning session's
 `run-result.py --wait` and run-worker.sh still use the worktree until then), polling every
 status_wait_poll_seconds (budget run_state), then, under the main checkout (WT_MAIN_DIR), outside
@@ -15,11 +15,11 @@ Claude Code's sandbox:
   2. `cost-history.py import <archive> <date> <topic> <branch> <class>` (class from
      <main>/plans/worker/<topic>.json); import marks the checkout, so a later /finish-worktree can't import twice
   3. appends the plan's `## Friction` section and the `## Cost` gap reasons to <main>/plans/friction.md
-     under a heading for the topic: the judgement half (where each item goes, the incident log) waits for
+     under a heading for the topic: the judgement of where each item goes waits for
      the user's next planning session, which reads that file
   4. `git worktree remove --force` (auto-merge.py already found it clean apart from PR_DESCRIPTION and
      sandbox placeholders); the branch stays, as with /finish-worktree (deleting it writes .git/config)
-Before step 1 the run must say merged twice (migration step 5 of the run record): merge-<run>.json's decision is
+Before step 1 the run must say merged twice: merge-<run>.json's decision is
 "merged" and the run record's steps.merge (runstate.status from the record) is merged or already-merged; a run
 without a usable record, or a record that says otherwise, does nothing (the check step names why).
 Run again for the same run (the finish step retried after a failure), every sub-action is done at most once
@@ -34,12 +34,12 @@ plans/friction.md already holds the topic's heading for this merge commit, the r
 A worktree already gone with the friction or the removal recorded for the merge commit the archive's
 merge-<run>.json names is a finish done by an earlier attempt: the same outcome, nothing done again. A progress
 file that exists but can't be read is the step "error" and nothing is done (what was done is unknown).
-Time limits (worker self-repair 3c): the finish's limit (step_history.stepLimit "finish": from the durations of
-earlier finishes in this repository's archive, else step_limit_default_seconds) bounds each program it runs (git,
+Time limits: the finish's limit (step_history.defaultLimit "finish": step_limit_default_seconds,
+never history) bounds each program it runs (git,
 the cost import, the worktree removal, the queue tick), in its own session: one still running then is ended (its
 process group: TERM, KILL after step_kill_grace_seconds) and its sub-action fails ("exceeded <n> min, from
 <basis>"), so the finish fails and is retried like any failed one. finish.json records started_at (once the run has
-ended, the work's start) and ended_at, the durations later limits come from.
+ended, the work's start) and ended_at.
 Each step's outcome goes to <main>/.hook-only/archive/<topic>.finish.json (state kind finish-record, schema 1:
 {schema, topic, run, steps, started_at, ended_at}, written through statefile); a failed step stops the later ones, so the worktree is
 never removed before its records are safe, and an exception anywhere in the steps is the step "error"
@@ -82,7 +82,7 @@ def finishLimit(mainDir):
 	"""(seconds, basis): the finish's time limit (module doc)."""
 	import step_history
 
-	return step_history.stepLimit(mainDir, "finish")
+	return step_history.defaultLimit("finish")
 
 
 def runLimited(argv, limit, **options):
@@ -111,7 +111,7 @@ def runLimited(argv, limit, **options):
 
 def runEnded(mainDir, worktree, topic, run):
 	"""Run has ended and its wrapper is gone (module doc), from runstate.status; False while it can't be read. A
-	run of today's files only that a later run "superseded" has no end of its own (no exit-<run>): not ended
+	run recorded without a run record that a later run "superseded" has no end of its own (no exit-<run>): not ended
 	here, since removing the worktree needs the run's real end."""
 	import runstate
 
@@ -155,6 +155,16 @@ def section(text, heading):
 	return match.group(1).strip() if match else ""
 
 
+def gateTmpIgnored(worktree):
+	"""The copytree ignore that leaves the gate commands' /tmp directories (gate_sandbox tmp_dir) out of the archive:
+	what a killed command left there is removed with the worktree, never kept."""
+	tmpDir = os.path.normpath(os.path.join(worktree, homeconfig.load("gate_sandbox")["tmp_dir"]))
+
+	def ignore(directory, names):
+		return [n for n in names if os.path.normpath(os.path.join(directory, n)) == tmpDir]
+	return ignore
+
+
 def archive(worktree, topic, dest):
 	approved = os.path.join(os.path.dirname(os.path.dirname(dest)), "approved", f"{topic}.md")
 	kept = os.path.join(dest, "approved.md")
@@ -166,7 +176,8 @@ def archive(worktree, topic, dest):
 	imported = open(marker, "rb").read() if os.path.isfile(marker) else None
 	if os.path.exists(dest):
 		shutil.rmtree(dest)
-	shutil.copytree(os.path.join(worktree, ".hook-only"), os.path.join(dest, ".hook-only"), symlinks=True)
+	shutil.copytree(os.path.join(worktree, ".hook-only"), os.path.join(dest, ".hook-only"), symlinks=True,
+		ignore=gateTmpIgnored(worktree))
 	if imported is not None:
 		# cost-history.py imported this archive already: its marker survives the copy being replaced, or the
 		# import would run again and double the rows.
@@ -207,14 +218,14 @@ def frictionHeading(topic, commit):
 
 
 def olderFrictionHeading(topic, commit):
-	"""The same heading as an earlier version wrote it, in Chinese: a friction.md written before the English
-	heading still counts for frictionAppended, so a rerun never appends the topic twice."""
+	"""The Chinese form of the same heading; frictionAppended recognises it as well as the English one, so a rerun
+	never appends the topic twice."""
 	return f"## {topic}（自動 merge {commit[:10]}，"
 
 
 def frictionAppended(frictionFile, topic, commit):
 	"""Whether plans/friction.md holds the topic's heading for this merge commit already (a rerun's check), in
-	the current or the older form."""
+	the English or the Chinese form."""
 	headings = (frictionHeading(topic, commit), olderFrictionHeading(topic, commit))
 	try:
 		with open(frictionFile, encoding="utf-8") as f:
@@ -334,14 +345,21 @@ def finishSteps(worktree, topic, run, mainDir, steps, times):
 		import clock
 
 		times["started_at"] = clock.isoNow()
-		subActions(worktree, topic, mainDir, dest, str(merged.get("commit", "")), steps, progress, finishLimit(mainDir))
+		subActions(worktree, topic, mainDir, dest, str(merged.get("commit", "")), steps, progress, finishLimit(mainDir), run)
 	except TimedOut as error:
 		steps["timeout"] = str(error)
 	except (OSError, ValueError) as error:
 		steps["error"] = f"{type(error).__name__}: {error}"
 
 
-def subActions(worktree, topic, mainDir, dest, commit, steps, progress, limit):
+def publishArchived(dest, run, mainDir, topic):
+	"""The run's status again, from the archive (archived: true): the archive move changes what status() returns."""
+	import runstate
+
+	runstate.publishStatus(dest, run, mainDir=mainDir, topic=topic)
+
+
+def subActions(worktree, topic, mainDir, dest, commit, steps, progress, limit, run):
 	"""archive, import, friction, remove (module doc), each at most once across reruns (progress); returns at the
 	first one that fails; each program it runs is bounded by limit (runLimited: TimedOut)."""
 	progress.forCommit(commit)
@@ -349,6 +367,7 @@ def subActions(worktree, topic, mainDir, dest, commit, steps, progress, limit):
 		archive(worktree, topic, dest)
 		progress.mark("archive")
 	steps["archive"] = dest
+	publishArchived(dest, run, mainDir, topic)
 	if not progress.done("import") and not os.path.isfile(hookonly.stateDir(dest, "imported")):
 		branch = runLimited(["git", "-C", worktree, "symbolic-ref", "--short", "HEAD"], limit).stdout.strip()
 		try:
@@ -421,12 +440,7 @@ def report(worktree, topic, run, mainDir, steps, times):
 		failBack(worktree, run, f"{failed} (finish.json)")
 	else:
 		wt_events.emit(mainDir, "finished", topic, "archived, cost imported, friction queued, worktree removed")
-	try:
-		limit = finishLimit(mainDir)
-	except Exception as error:  # the history can't be read: the tick still runs, under the default of the setting
-		import runstate
-
-		limit = (runstate.settings()["step_limit_default_seconds"]["finish"], f"the default ({error})")
+	limit = finishLimit(mainDir)
 	steps["queue_tick"] = queueTick(mainDir, limit)
 	writeRecord(mainDir, topic, run, steps, times)
 	if steps["queue_tick"]["outcome"] != "ticked":

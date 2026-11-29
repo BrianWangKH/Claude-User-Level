@@ -1,0 +1,5 @@
+{
+  "_comment": "Directories (relative to the home root) that session tools append log files to; declared once, read only through config/homeconfig.py sessionLogs() (CLI: homeconfig.py session-logs). A registry (config/registry/): config/local.json can't override it, since every entry lets a change tool commit changes nobody verified. Ignored files under an entry stay unstaged.",
+  "_note_paths": "Each entry is a relative directory path, listed once.",
+  "paths": ["docs/lessons", "docs/judgment", "docs/evidence"]
+}

@@ -5,7 +5,7 @@
 // `wt launch|resume|stop|wrapup <topic>`, so worker-control.py (UserPromptSubmit) stays the one place that
 // starts and stops workers, and typing `wt ...` by hand keeps working unchanged.
 
-import type { Action, ConfigMode, Control, FlowMode, LimitSource, Notice, Notices, Pending, Phase, PlannedRow, QueueLimits, QueueRow, RunTodo, View } from '../types'
+import type { Action, ConfigMode, Control, DecisionItem, FlowMode, LimitSource, Notice, Notices, Pending, Phase, PlannedRow, QueueLimits, QueueRow, RunTodo, View } from '../types'
 
 // worker-control.py's topic rule.
 export const TOPIC = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -100,9 +100,9 @@ function todoOf(value: unknown): RunTodo | undefined {
   }
 }
 
-// The run's display fields (migration step 3 of the run record): "phase" and "human" (runstate.human: the
-// person's line and to-do, in the status_language setting), or "status_error". Rows from hooks without them
-// parse as before.
+// The run's display fields: "phase" and "human" (runstate.human: the
+// person's line and to-do, in the status_language setting), or "status_error". A row without them parses with
+// the fields absent.
 function displayOf(value: Record<string, unknown>): Pick<Control, 'phase' | 'human' | 'statusError'> {
   const human = isObject(value.human) && typeof value.human.line === 'string'
     ? { line: value.human.line, todo: todoOf(value.human.todo) }
@@ -126,9 +126,54 @@ export function runLine(row: Control): { text: string; color?: 'yellow' | 'red' 
   return { text, color: row.phase === 'orphan' ? 'yellow' : row.phase === 'unknown' ? 'red' : undefined }
 }
 
+// wt_controls.py "decision": the items with a name and a text; anything else is dropped.
+function decisionOf(value: unknown): DecisionItem[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap(item =>
+    isObject(item) && typeof item.name === 'string' && typeof item.text === 'string'
+      ? [{ name: item.name, text: item.text, ...(typeof item.file === 'string' ? { file: item.file } : {}) }]
+      : [],
+  )
+}
+
+// The row's button that opens what the person has to read (the Notices button's pattern: one button, its
+// label flips to `hide …` while open); undefined when the row has nothing to read, so no button is drawn.
+export function decisionLabel(row: Control, isOpen: boolean): string | undefined {
+  const names = (row.decision ?? []).map(item => item.name)
+  if (names.length === 0) return undefined
+  return isOpen ? 'hide text' : `read ${names.join(' + ')}`
+}
+
+// What an open row shows under it: one block per item, its name and file, then its whole text.
+export function decisionBlocks(row: Control): string[] {
+  return (row.decision ?? []).map(item => `${item.name}${item.file ? ` (${item.file})` : ''}:\n${item.text || '(empty)'}`)
+}
+
+// The topic whose text is open after a press on topic's button: one row at a time, a second press closes it.
+export function toggleReading(open: string, topic: string): string {
+  return open === topic ? '' : topic
+}
+
+// Whether the row's text is drawn: its topic is the open one and it still has something to read.
+export function isReading(row: Control, open: string): boolean {
+  return open === row.topic && (row.decision ?? []).length > 0
+}
+
+// Whether a control row waits for the person: an ALERT/HOLD, something to read or decide, a run that may have
+// died or can't be read. A refused merge is not counted: it has its own block ("Waiting for you").
+export function needsPerson(row: Control): boolean {
+  return row.isHeld || (row.decision ?? []).length > 0 || row.phase === 'orphan' || row.phase === 'unknown' || row.statusError !== undefined
+}
+
+// The rows that need the person and the rest, each in the hooks' order; the pane draws `urgent` first.
+export function splitControls(rows: Control[]): { urgent: Control[]; others: Control[] } {
+  return { urgent: rows.filter(needsPerson), others: rows.filter(row => !needsPerson(row)) }
+}
+
 function rowOf(value: unknown): Control | undefined {
   if (!isObject(value) || typeof value.topic !== 'string' || !TOPIC.test(value.topic)) return undefined
   const auto = isObject(value.auto) ? value.auto : {}
+  const decision = decisionOf(value.decision)
   const merge = isObject(value.merge) && typeof value.merge.reason === 'string'
     ? { reason: value.merge.reason, files: Array.isArray(value.merge.files) ? value.merge.files.filter((f): f is string => typeof f === 'string') : [] }
     : undefined
@@ -139,6 +184,7 @@ function rowOf(value: unknown): Control | undefined {
   return {
     ...(merge ? { merge } : {}),
     ...(approving ? { approving } : {}),
+    ...(decision.length > 0 ? { decision } : {}),
     ...displayOf(value),
     topic: value.topic,
     action: typeof value.action === 'string' && ACTIONS.has(value.action) ? (value.action as Action) : undefined,
@@ -223,9 +269,10 @@ export function autoStep(topic: string, row: Control | undefined): { submit?: st
 // must act on (a refusal, a failed start, step, wrap-up or finish, a run that stopped short of done) say so first.
 export type WtEvent = { t?: string; kind?: string; topic?: string; text?: string }
 
-// wt_events.py ATTENTION (hooks/tests/test_wt_events.py checks the two lists agree).
+// wt_events.py ATTENTION (a test, not included in the public version, checks the two lists agree).
 const ATTENTION = new Set(['refused', 'queue-failed', 'finish-failed', 'step-failed', 'wrapup-failed', 'heartbeat-stalled',
-  'step-at-limit', 'merge-slow', 'limit-unreadable'])
+  'step-at-limit', 'merge-slow', 'limit-unreadable', 'run-orphaned',
+  'run-overtime'])
 
 export function needsYou(event: WtEvent): boolean {
   if (ATTENTION.has(event.kind ?? '')) return true
@@ -304,9 +351,9 @@ export function markOf(topic: string, controls: Control[], queue: QueueRow[], pl
 
 // The marks of the pane's current view, or undefined for every topic while wt_controls.py's output was
 // unreadable (failed, timed out, another schema, plans/ or the queue hidden): its rows are then empty or
-// partial, and a mark read from them is no outcome. Seen: a fetch that failed while the approval's
-// tests loaded the machine emptied the rows, the mark changed, the pending `merge` was released, and the
-// next good fetch drew the merge button again for a second press.
+// partial, and a mark read from them is no outcome. A mark changed by
+// such a fetch would release the pending `merge`, and the next good fetch would draw the merge button again for a
+// second press.
 export function marksOf(view: Pick<View, 'controls' | 'queue' | 'planned' | 'controlsError'>): (topic: string) => string | undefined {
   if (view.controlsError !== undefined) return () => undefined
   return topic => markOf(topic, view.controls, view.queue ?? [], view.planned ?? [])

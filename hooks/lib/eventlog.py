@@ -8,7 +8,6 @@ Every line: {"schema", "t", "event", "source", [topic, run, agent_id, agent_type
   reader, each filtering by source or event.
 emit() raises on a programming error (unregistered event, missing data key, bad source) and on a failed
 write; a record-keeping hook lets that reach hookio.run(policy="record"), which tells the person once.
-The streams that exist today (.hook-only/events.jsonl, budget/events.jsonl, ...) move here later.
 """
 
 import os

@@ -1,5 +1,5 @@
 {
- "_comment": "Registry of runtime state kinds (hooks/RULES.md S8): where each lives under <checkout>/.hook-only/ (or, with \"location\": \"home\", under <home>/state/<component>/: home-level state no checkout owns, written and read with root None, S1), its format, schema version, writer, whether more than one program writes it (multi_writer; then lock = the file pattern plus .lock, statefile.locked, S9) and retention (S10: until-archive, days:<settings key>, or replaced: one file every write replaces). hooks/lib/statefile.py writes only kinds listed here and refuses an object whose schema differs; hooks/tools/new-artifact.py adds entries. A registry (config/registry/): config/local.json can't override it. Keys are kind names (kebab-case), a value-as-key table. Existing state files are not listed yet: they move here category by category (debt in hooks/tests/conformance.snapshot.json).",
+ "_comment": "Registry of runtime state kinds (hooks/RULES.md S8): where each lives under <checkout>/.hook-only/ (or, with \"location\": \"home\", under <home>/state/<component>/: home-level state no checkout owns, written and read with root None, S1), its format, schema version, writer, whether more than one program writes it (multi_writer; then lock = the file pattern plus .lock, statefile.locked, S9) and retention (S10: until-archive, days:<settings key>, or replaced: one file every write replaces). hooks/lib/statefile.py writes only kinds listed here and refuses an object whose schema differs; hooks/tools/new-artifact.py adds entries. A registry (config/registry/): config/local.json can't override it. Keys are kind names (kebab-case), a value-as-key table.",
  "kinds": {
   "event-log": {
    "component": "events",
@@ -21,7 +21,27 @@
    "retention": "until-archive",
    "strict": false
   },
-  "hook-error": {
+  "static-gate-run": {
+  "component": "static-gate",
+  "file_pattern": "{id}.json",
+  "format": "json",
+  "schema": 1,
+  "writer": "hooks/gates/static-gate.py",
+  "multi_writer": false,
+  "retention": "until-archive",
+  "strict": false
+ },
+ "static-gate-blocks": {
+  "component": "static-gate",
+  "file_pattern": "blocks-{id}.json",
+  "format": "json",
+  "schema": 1,
+  "writer": "hooks/gates/static-gate.py",
+  "multi_writer": false,
+  "retention": "until-archive",
+  "strict": false
+ },
+ "hook-error": {
    "component": "hook-errors",
    "file_pattern": "{id}.json",
    "format": "json",
@@ -39,6 +59,17 @@
    "writer": "hooks/lib/runstate.py",
    "multi_writer": true,
    "retention": "until-archive",
+   "strict": false,
+   "lock": "{id}.json.lock"
+  },
+  "run-status": {
+   "component": "status",
+   "file_pattern": "{id}.json",
+   "format": "json",
+   "schema": 1,
+   "writer": "hooks/lib/runstate.py",
+   "multi_writer": true,
+   "retention": "replaced",
    "strict": false,
    "lock": "{id}.json.lock"
   },
@@ -124,6 +155,16 @@
    "retention": "until-archive",
    "strict": false
   },
+  "run-ending-watch": {
+   "component": "runs",
+   "file_pattern": "{id}-ending-watch.json",
+   "format": "json",
+   "schema": 1,
+   "writer": "hooks/worker/run_ending.py",
+   "multi_writer": false,
+   "retention": "until-archive",
+   "strict": false
+  },
   "run-divergence": {
    "component": "runs",
    "file_pattern": "{id}-divergence.json",
@@ -181,9 +222,21 @@
    "format": "json",
    "schema": 1,
    "writer": "hooks/worker/wt_controls.py",
-   "multi_writer": false,
+   "multi_writer": true,
    "retention": "until-archive",
-   "strict": false
+   "strict": false,
+   "lock": "invalid.json.lock"
+  },
+  "cgroup-off": {
+   "component": "config",
+   "file_pattern": "cgroup-off.json",
+   "format": "json",
+   "schema": 1,
+   "writer": "hooks/worker/wt_controls.py",
+   "multi_writer": true,
+   "retention": "until-archive",
+   "strict": false,
+   "lock": "cgroup-off.json.lock"
   },
   "quota-usage": {
    "component": "quota",
@@ -201,7 +254,7 @@
    "file_pattern": "repo.json",
    "format": "json",
    "schema": 1,
-   "writer": "hooks/tools/rehearse.py",
+   "writer": "hooks/tools/rehearse.py (not included in the public version)",
    "multi_writer": false,
    "retention": "replaced",
    "strict": false

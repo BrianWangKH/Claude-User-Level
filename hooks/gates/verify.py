@@ -11,7 +11,8 @@ in the main checkout the worker can't read. So: copy the spec's data_paths of <m
 scratch DATA_ROOT, then run every check's command from the worktree in the sandbox
 (qg_common.runCommand: bwrap, no network, the worktree read-only, only the scratch writable), and judge
 it by what the hook sees:
-  - "exit": the expected exit code (default 0)
+  - "exit": the expected exit code (default 0); the check is ok only when the run exited with it (a timeout, or a run
+    with no usable result, is never ok and says why)
   - "output_contains": strings the output tail must contain (an error message, a summary line)
   - "repeat_same": globs under the scratch DATA_ROOT; the command runs twice and every matching file
     must have the same sha256 both times (deterministic output)
@@ -19,44 +20,39 @@ it by what the hook sees:
     (an error path that must not write); globs matching no file fail the check, as for "repeat_same"
     (a mistyped glob would otherwise check nothing and pass)
 "files" in the spec are written into {tmp} first (a broken config copy, a small script). Placeholders
-in "run", "env" and "files": {repo} the worktree, {data} the scratch DATA_ROOT, {tmp} a scratch dir.
+in "run", "output_contains", "env" and "files": {repo} the worktree, {data} the scratch DATA_ROOT, {tmp} a
+scratch dir; {{ and }} are one literal brace, and any other brace fails the whole spec before anything is copied or
+run, naming every such string (verify_spec.fillSpec: a mistyped placeholder never runs a wrong command).
 DATA_ROOT is always set to {data}. A value judgement the hook can't make stays out of the spec.
 
 Result: <worktree>/.hook-only/runs/verify-<run>.json {"passed", "checks": [{"name", "ok", "why",
-"exit", "tail"}]}; run-result.py prints it, and in local mode auto-merge.py merges only on "passed".
+"exit" (what the run's outcome says: "exit 0", "timed out", ...), "tail"}]}; run-result.py prints it, and in local mode auto-merge.py merges only on "passed".
 The scratch copy is removed afterwards; nothing touches <main>/<data>. Fails closed: an unreadable
-spec, a missing data path or no sandbox is a failed result, never a pass; a check whose command never
-starts (qg_common.NotStarted) fails, whatever exit it expects. The repo's "protect" entries come from the
+spec, one that can't be filled, a missing data path or no sandbox is a failed result with its "error", never a pass
+and never a traceback without a result; a check whose command never
+starts (qg_common.NotStarted, on either of its two runs) fails, whatever exit it expects. The repo's "protect" entries come from the
 committed quality-gates.json alone (no languages, so no tool has to resolve).
-The run record (hooks/lib/runstate.py, migration step 2: dual write): the result is also the record's steps.verify
-(read back from the file as the legacy adapter reads it: PASS, FAIL, or ERROR for a result with an error),
+The run record (hooks/lib/runstate.py): the result is also the record's steps.verify
+(read back from the result file: PASS, FAIL, or ERROR for a result with an error),
 through runstate.dualWrite: a record write that fails is reported once and changes nothing here.
 """
 import glob
 import hashlib
 import json
 import os
-import shutil
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
-import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
+import homepath  # noqa: E402,F401  (config/, scripts/ and the hooks/ role directories on sys.path)
 import qg_common  # noqa: E402
 import homeconfig  # noqa: E402
 import runstate  # noqa: E402
+from verify_spec import copyData, fill, fillSpec  # noqa: E402  (scripts/: shared with the planning session's dry run)
 
 
 def specPath(mainDir, topic):
 	return os.path.join(mainDir, "plans", "verify", f"{topic}.json")
-
-
-def fill(value, mapping):
-	if isinstance(value, list):
-		return [fill(v, mapping) for v in value]
-	if isinstance(value, dict):
-		return {k: fill(v, mapping) for k, v in value.items()}
-	return str(value).format(**mapping)
 
 
 def hashes(root, patterns):
@@ -70,41 +66,31 @@ def hashes(root, patterns):
 	return out
 
 
-def copyData(source, dest, paths):
-	os.makedirs(dest, exist_ok=True)
-	for rel in paths:
-		src = os.path.join(source, rel)
-		if not os.path.exists(src):
-			raise FileNotFoundError(f"data path {rel!r} not in {source}")
-		target = os.path.join(dest, rel)
-		if os.path.isdir(src):
-			shutil.copytree(src, target, symlinks=True)
-		else:
-			os.makedirs(os.path.dirname(target), exist_ok=True)
-			shutil.copy2(src, target)
-
-
 def runCheck(check, worktree, env, mapping, protect, defaultTimeout):
-	argv = fill(check["run"], mapping)
+	argv = fill(check["run"], mapping, "run")
 	timeout = int(check.get("timeout_seconds", defaultTimeout))
 
 	def once():
 		return qg_common.runCommand(argv, worktree, env, timeout, writable=[mapping["data"], mapping["tmp"]],
 			readable=[worktree], protect=protect)
 
-	before = hashes(mapping["data"], check.get("unchanged") or [])
-	try:
-		code, _, tail = once()
-	except qg_common.NotStarted as error:
+	def failedToStart(error):  # either run
 		return {"name": check.get("name", " ".join(argv)[:60]), "ok": False, "why": f"the command didn't start: {error}",
 			"exit": None, "tail": ""}
+
+	before = hashes(mapping["data"], check.get("unchanged") or [])
+	try:
+		run = once()
+	except qg_common.NotStarted as error:
+		return failedToStart(error)
+	outcome, tail = run.outcome, run.tail
 	first = hashes(mapping["data"], check.get("repeat_same") or [])
 	why = []
-	if code is None:
+	if outcome.verdict([]) == qg_common.TIMED_OUT:
 		why.append(f"timed out after {timeout} s")
-	elif code != int(check.get("exit", 0)):
-		why.append(f"exit {code}, expected {check.get('exit', 0)}")
-	why += [f"output lacks {s!r}" for s in fill(check.get("output_contains") or [], mapping) if s not in tail]
+	elif not outcome.exitedWith([int(check.get("exit", 0))]):
+		why.append(f"{outcome.describe()}, expected {check.get('exit', 0)}")
+	why += [f"output lacks {s!r}" for s in fill(check.get("output_contains") or [], mapping, "output_contains") if s not in tail]
 	if check.get("unchanged"):
 		if not before:
 			why.append("no file matches " + ", ".join(check["unchanged"]))
@@ -114,15 +100,18 @@ def runCheck(check, worktree, env, mapping, protect, defaultTimeout):
 		if not first:
 			why.append("no file matches " + ", ".join(check["repeat_same"]))
 		else:
-			code2, _, tail2 = once()
+			try:
+				again = once()
+			except qg_common.NotStarted as error:
+				return failedToStart(error)
 			second = hashes(mapping["data"], check["repeat_same"])
 			changed = sorted(p for p in set(first) | set(second) if first.get(p) != second.get(p))
-			if code2 != code:
-				why.append(f"second run exit {code2}, first {code}")
+			if again.outcome.describe() != outcome.describe():
+				why.append(f"second run {again.outcome.describe()}, first {outcome.describe()}")
 			if changed:
 				why.append("differs between two runs: " + ", ".join(changed[:5]))
 	return {"name": check.get("name", " ".join(argv)[:60]), "ok": not why, "why": "; ".join(why),
-		"exit": code, "tail": "\n".join(tail.strip().splitlines()[-5:])}
+		"exit": outcome.describe(), "tail": "\n".join(tail.strip().splitlines()[-5:])}
 
 
 def verify(worktree, topic, mainDir):
@@ -130,9 +119,6 @@ def verify(worktree, topic, mainDir):
 	if not os.path.isfile(path):
 		return None
 	spec = qg_common.loadJson(path)
-	checks = spec.get("checks") or []
-	if not checks:
-		raise ValueError("the spec has no checks")
 	defaultTimeout = homeconfig.get("budget", "verify_check_timeout_seconds")
 	# Only the repo's protect entries, from the committed file: no languages, so no tool needs to resolve.
 	protect = (qg_common.committedJson(worktree, qg_common.CONFIG_FILE) or {}).get("protect") or []
@@ -140,17 +126,18 @@ def verify(worktree, topic, mainDir):
 	with tempfile.TemporaryDirectory(prefix="verify-") as scratch:
 		mapping = {"repo": worktree, "data": os.path.join(scratch, "data"), "tmp": os.path.join(scratch, "tmp")}
 		os.makedirs(mapping["tmp"])
+		filled = fillSpec(spec, mapping)  # every string of the spec, before anything is copied or run
 		copyData(os.path.join(mainDir, spec.get("data", "data")), mapping["data"], spec.get("data_paths") or ["."])
-		for name, content in (spec.get("files") or {}).items():
+		for name, content in filled["files"].items():
 			if os.path.isabs(name) or ".." in name.split("/"):
 				raise ValueError(f"file name {name!r} must stay inside {{tmp}}")
 			target = os.path.join(mapping["tmp"], name)
 			os.makedirs(os.path.dirname(target), exist_ok=True)
 			with open(target, "w", encoding="utf-8") as f:
-				f.write(fill(content, mapping))
-		env = {**fill(spec.get("env") or {}, mapping), "DATA_ROOT": mapping["data"]}
+				f.write(content)
+		env = {**filled["env"], "DATA_ROOT": mapping["data"]}
 		env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-		for check in checks:
+		for check in spec["checks"]:
 			results.append(runCheck(check, worktree, env, mapping, protect, defaultTimeout))
 	return {"passed": all(r["ok"] for r in results), "checks": results}
 
@@ -167,7 +154,7 @@ def main():
 			return
 	except qg_common.SandboxError as error:
 		result = {"passed": False, "checks": [], "error": f"environment problem, not the code: {error}"}
-	except (OSError, ValueError, KeyError, TypeError, homeconfig.ConfigError) as error:
+	except (OSError, ValueError, KeyError, TypeError, AttributeError, homeconfig.ConfigError) as error:
 		result = {"passed": False, "checks": [], "error": f"{type(error).__name__}: {error}"}
 	with open(out, "w", encoding="utf-8") as f:
 		json.dump({"run": run, "spec": specPath(mainDir, topic), **result}, f, ensure_ascii=False)

@@ -4,11 +4,11 @@ Look at the records yourself; a plan's or an earlier write-up's explanation is o
 
 | Question | Where to look |
 |---|---|
-| what a worker run did, how it ended | `python3 ~/.claude/skills/repo-plan/run-result.py <topic> [<run>]` first: its KEY lines (`PHASE:`, `BUSY:`, `TODO:`) and the `evidence:` and `detail:` lines name each file and field it read; then those files in `<worktree>/.hook-only/runs/` (`<n>.json` the run record, `est-<n>.json`, `start-<n>`, `exit-<n>`, `result-<n>.json`) |
+| what a worker run did, how it ended | `bash ~/.claude/scripts/run-result.sh <topic> [<run>]` first: its KEY lines (`PHASE:`, `BUSY:`, `TODO:`) and the `evidence:` and `detail:` lines name each file and field it read; then those files in `<worktree>/.hook-only/runs/` (`<n>.json` the run record, `est-<n>.json`, `start-<n>`, `exit-<n>`, `result-<n>.json`) |
 | what a subagent cost, why it stopped | `<worktree>/.hook-only/cost/<id>.jsonl` (not `.start.json`), `.hook-only/budget/events.jsonl` |
-| why a hook blocked | the hook's own log under `.hook-only/` (`agent-guard/guard.log`, `quality/`), then the hook source in `~/.claude/hooks/` when it is readable |
-| what changed in the repo | `git log --oneline <a>..<b>`, `git diff`, `git status --short` (character-device entries are sandbox placeholders, not changes) |
-| which Claude Code version ran | the session transcript's `"version"` field (the user runs transcript scripts outside the sandbox: `~/.claude/worker-cost-scripts`) |
+| why a hook blocked | the hook's own log under `.hook-only/` (`agent-guard/guard.log`, `quality/`), then the hook source, which is closed to the sandbox |
+| what changed in the repo | `git log --oneline <a>..<b>`, `git diff`, `git status --short` (untracked 0-byte read-only files and special files are sandbox placeholders, not changes; hooks and `merge-origin.sh` recognise them with `~/.claude/scripts/sandbox_placeholder.py`) |
+| which Claude Code version ran | the session transcript's `"version"` field (the user runs transcript scripts outside the sandbox) |
 
 Rules:
 - An unparsed or missing field is "unknown", not zero.

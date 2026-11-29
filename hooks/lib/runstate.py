@@ -1,9 +1,9 @@
 """Worker run state (hooks/RULES.md S1-S9, X1-X3): the run record, its heartbeat, and the one function that
-says what a topic's run is doing (design S1+S2). Today's writers also write the record (migration step 2, dual
-write); since migration step 4 every decision about a run reads status() (or activeSince, current,
-leftOfEstimate below), never today's runs/ files directly; since step 5 every gate (what lets something
+says what a topic's run is doing. The programs that write one of the runs/ files also write the record (dual
+write); every decision about a run reads status() (or activeSince, current,
+leftOfEstimate below), never the runs/ files directly; every gate (what lets something
 irreversible or outward happen: auto-merge.py's merge, auto-finish.py's removal, verifier.py's start,
-worker-control.py's automatic runs) reads gateView() or status() as well; since step 6 the wrap-up (verify,
+worker-control.py's automatic runs) reads gateView() or status() as well; the wrap-up (verify,
 verifier, merge, next run, finish, queue tick) is run-steps.py's: each step marks itself running here (startStep:
 attempt, runner_pid, started_at), its program writes the outcome (recordStep keeps that bookkeeping), and a step
 whose program left no outcome is closed by run-steps.py (failed, or skipped when the program found nothing to do).
@@ -13,10 +13,10 @@ Files in the worktree's runs component (config/registry/state-registry.json, wri
   every write is a read-modify-write under the record's lock (statefile.locked). The phase is never
   stored: phaseOf() derives it from the facts each time.
 - run-heartbeat `<run>-heartbeat.json` (schema 1): {beat_at, interval_seconds, count}, one writer (the
-  wrapper's heartbeat loop through beat()), a file of its own so a beat needs no lock (Q1).
-- Today's files (est-, start-, exit-, stopped-, main-, auto-resume-, auto-, approve-<run>, result-<run>.json,
+  wrapper's heartbeat loop through beat()), a file of its own so a beat needs no lock.
+- The run files (est-, start-, exit-, stopped-, main-, auto-resume-, auto-, approve-<run>, result-<run>.json,
   verify-, verifier-, merge-<run>.json): legacyRecord() reads them into the same record shape, read-only, so
-  status() works before any writer changes and for archived topics, which keep the old files forever.
+  status() works for runs recorded without a run record and for archived topics, which keep their files.
 
 status(mainDir, topic, *, root, clock, bootId, pidAlive) is read-only (it writes nothing, anywhere) and depends
 only on the files and its injections (root: the topic's checkout when the caller found it already, else
@@ -34,24 +34,26 @@ Phases: none, launching, running, finishing, ended, orphan (confidence suspected
   heartbeat goes stale and then fresh again (the machine slept) reads as running again.
 merge_allowed is True only when every fact a merge gate needs is present, readable and known; anything
 missing, unknown or contradicting refuses (merge_blocks: one {fact, reason} per refusal; merge_refusals: the
-reasons). Since migration step 5 these facts are never looser than auto-merge.py's checks of today's files:
+reasons). These facts are never looser than auto-merge.py's checks of the run files:
 the worker's STATUS must be done and lead its header written exactly `STATUS: <value>` (claude.lead_status),
 and a real-data step passes only by a PASS or by the topic's verify spec as it reads now (no spec: verify and
 verifier skip; a spec without a "verifier" key: the verifier skips; a spec that can't be read or seen: nothing
 skips). A stop that came only after claude's part completed (stopAfterClaude) is the block wrapup-stop instead
 of stop and exit: the automatic merge refuses it like any block, the person's approval (auto-merge --person, `wt
 merge`) is not refused by it; every other block still holds for both.
-gateView(mainDir, topic, run, root) is what a gate reads (migration step 5): while today's files are still
+gateView(mainDir, topic, run, root) is what a gate reads: while the run files are still
 written they are still the truth, so it gives both stories of the run (status from the record, status from
-today's files) and every merge block of either, plus a block for a run without a usable record (T-1) and for a
+the run files) and every merge block of either, plus a block for a run without a usable record and for a
 main head the two hold differently; a gate goes on only as far as both stories allow. status() also carries the
 facts a gate acts on: main_head_at_start, steps (the record's wrap-up steps as they are) and dispatch_stop.
-Decision facts (migration step 4): busy (launching, running, finishing, unknown and a suspected orphan; an
+Decision facts: busy (launching, running, finishing, unknown and a suspected orphan; an
 ended run whose next step decided a resume, merge or fix run that has no run yet, busy_usd that decision's
-USD), resumable ({ok, why, prompt_kind, code}: what `wt resume` does, Q3: a confirmed orphan is resumable
+USD), resumable ({ok, why, prompt_kind, code}: what `wt resume` does: a confirmed orphan is resumable
 and wt resume closes it first, closeVerifiedOrphan; a suspected one only after a pid check outside the
-sandbox), held (agent-guard ALERT or HOLD, Q6), merge and approving (a refused automatic merge the person
-may approve, an approval in progress), stop, approve (the approving process: pid, start_ticks), process (the
+sandbox), held (agent-guard ALERT or HOLD; its items carry each pending file's whole text, a NOTICE included,
+for display only: pendingOf adds the result of a run that ended needs-decision or blocked, agent() prints the
+items under the person's line), merge and approving (a refused automatic merge the person
+may approve, an approval in progress), stop, approve (the approving process: pid, start_ticks), wrapup (the wrap-up `wt wrapup` started: pid, start_ticks), process (the
 wrapper facts verifyProcess checks) and outcome (with the merge step's flags).
 activeSince(root, since) says whether any run of a checkout was active since a moment (an orphan only until
 its last sign of life), current(root) which run's wrapper started last and when, leftOfEstimate what is left
@@ -60,37 +62,41 @@ human(status, lang) renders the line and to-do for people (config text per langu
 run_state); agent(status, detail) renders KEY lines plus the evidence for an agent to quote, and with
 detail(status) what the run's evidence files say (the worker's result, the verify, verifier and merge
 decisions, the next run, every run's result line), so a display reader never opens runs/ files itself
-(migration step 3: the display readers run-result.py, worker-status.py, `wt status` and the pane's line).
-Dual write (migration step 2): every program that writes one of today's runs/ files also writes the matching
+(the display readers run-result.py, worker-status.py, `wt status` and the pane's line).
+Dual write: every program that writes one of the runs/ files also writes the matching
 record fields through the record* functions below, called through dualWrite(): a record write that fails
-never stops what the caller does (today's file is written first); the person learns of it once per distinct
+never stops what the caller does (the file is written first); the person learns of it once per distinct
 error (a hook-failed event, hookio.recordFailureAt) and the record is never half written (update() validates,
-statefile replaces the file atomically). Since step 4 status() reads a run's record wherever its file exists,
-so a write that failed leaves the record behind today's files until a later write succeeds (a missing exit
+statefile replaces the file atomically). status() reads a run's record wherever its file exists,
+so a write that failed leaves the record behind the run files until a later write succeeds (a missing exit
 reads as a run going on, then as a suspected orphan; an unusable record as unknown), and compareStories lists
-the difference. A run without a record file (started before step 2, or by hand) is
-skipped quietly: the legacy adapter reads it. compareStories() derives the status from the record and from
-today's files for one run and lists the differences; reportDivergence() writes each difference once per run
+the difference. A run without a record file (recorded without one, or started by hand) is
+skipped quietly: legacyRecord reads it. compareStories() derives the status from the record and from
+the run files for one run and lists the differences; reportDivergence() writes each difference once per run
 as a status-diverged event (state kind run-divergence remembers what was reported).
 A verifier step whose verifier could not judge (verdict error) is failed with outcome ERROR (legacyVerifierStep),
 so a wrap-up run again retries it like any failed step; PASS and FAIL are done. Each step started records its time
-limit (limit_seconds, step_history.py: from the history of earlier runs, else the step's default); longStep(status)
+limit (limit_seconds: the step's step_limit_default_seconds; step history drives only the merge-slow alert); longStep(status)
 names a step running at least step_running_report_factor of that limit (report only). recordNotice(root, run, name)
 remembers a notice told once per run (notices.<name>_at, under the record's lock; the reconciler's
-heartbeat-stalled and at-limit). The wrapper's process facts include its pid namespace (pid_ns), so a process check
+heartbeat-stalled, at-limit and orphaned, the wrap-up's no_limit, the watcher's overtime). The wrapper's process facts include its pid namespace (pid_ns), so a process check
 from another namespace (a sandboxed caller, where the wrapper is invisible) is known to be impossible
 (the reconciler's sameNamespace). claimNextStart and closeNextUnstarted count and end the reconciler's starts of a
 next run that was decided but never started (steps.next.start_attempts).
 Fails: closed — a state it can't read is phase unknown and merge_allowed False, never a guess.
 """
 
+import contextlib
+import errno
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import sys
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
@@ -100,6 +106,7 @@ import homeconfig  # noqa: E402
 import hookio  # noqa: E402
 import hookonly  # noqa: E402
 import report_header  # noqa: E402
+from run_phases import ACTIVE, PHASES, WAIT_ENDS  # noqa: E402,F401  (scripts/: shared with the sessions' readers)
 import statefile  # noqa: E402
 
 SCHEMA = 1
@@ -111,8 +118,6 @@ SECTION = "run_state"
 BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
 WRAPPER_NAME = "run-worker.sh"
 
-PHASES = ("none", "launching", "running", "finishing", "ended", "orphan", "unknown")
-ACTIVE = ("launching", "running", "finishing")
 STARTED_BY = ("person", "queue", "auto-resume", "auto-merge", "auto-fix", "manual")
 PURPOSES = ("build", "merge", "fix")
 SESSION_MODES = ("new", "resume")
@@ -158,15 +163,15 @@ SKIP_REASONS = (
 )
 # What a wrap-up step keeps across its attempts (startStep writes it; recordStep keeps it under the outcome).
 STEP_BOOKKEEPING = ("attempt", "runner_pid", "runner_start_ticks", "started_at", "limit_seconds", "start_attempts",
-	"program_pid", "program_start_ticks")
+	"program_pid", "program_start_ticks", "slow_limit_seconds")
 # Step states startStep never runs again (unless forced: the person's merge approval).
 STEP_FINAL = ("done", "skipped", "abandoned")
 UNFINISHED_STEP = ("pending", "running")
 # Who starts a run on purpose (its estimate is the plan's); the rest are automatic follow-ups of a run.
 HUMAN_STARTS = ("person", "queue", "manual")
 NEXT_RUNS = ("resume", "merge", "fix")
-# The worker's STATUS values, in any case (hooks/RULES.md R2 has workers write the upper-case enum; earlier
-# workers wrote lower case): every comparison of a worker's STATUS goes through workerStatus. The record keeps
+# The worker's STATUS values, in any case (hooks/RULES.md R2 has workers write the upper-case enum; a worker
+# may write lower case): every comparison of a worker's STATUS goes through workerStatus. The record keeps
 # the value as the worker wrote it. Only a done value lets a merge gate go on.
 WORKER_VALUES = ("done", "needs-decision", "blocked")
 MERGED = ("merged", "already-merged")
@@ -175,7 +180,6 @@ NOT_LOGGED_IN_CODE = 90
 CONFIG_ERROR_CODE = 1
 FLOW_SCHEMA = 1
 FLOW_PHASES = ("running", "wrapup", "stopped", "off")
-WAIT_ENDS = ("ended", "orphan", "unknown", "none")
 
 RECORD_FILE = re.compile(r"^(\d+)\.json$")
 LEGACY_FILE = re.compile(
@@ -247,7 +251,7 @@ def locate(mainDir, topic):
 
 
 def parseStamp(value):
-	"""An aware datetime from a stored stamp (or an old %z one), None for anything else."""
+	"""An aware datetime from a stored stamp , None for anything else."""
 	if not isinstance(value, str):
 		return None
 	try:
@@ -368,8 +372,8 @@ def validate(record):
 	launch = record.get("launch")
 	if not isinstance(launch, dict) or not homeClock.isStamp(launch.get("launched_at")):
 		problems.append("launch.launched_at is missing")
-	for name in ("process", "claude", "stop", "dispatch_stop", "approve", "orphan", "exit", "estimate", "notices",
-			"reconcile"):
+	for name in ("process", "claude", "stop", "dispatch_stop", "approve", "wrapup", "orphan", "exit", "estimate",
+			"notices", "reconcile"):
 		if record.get(name) is not None and not isinstance(record.get(name), dict):
 			problems.append(f"{name} is not an object")
 	claude = record.get("claude") if isinstance(record.get("claude"), dict) else {}
@@ -388,16 +392,16 @@ def validate(record):
 	return problems + stampProblems(record, "")
 
 
-# -- writing (step 2 callers) ------------------------------------------------------------------------
+# -- writing ------------------------------------------------------------------------
 
 
 def runNumbers(root):
-	"""Run numbers present in the runs directory: records and today's files (est- included, P4)."""
+	"""Run numbers present in the runs directory: records and the run files (est- included)."""
 	return runNumbersIn(runsDir(root))
 
 
 def runNumbersIn(runs):
-	"""(record run numbers, today's-file run numbers) of one runs directory."""
+	"""(record run numbers, run-file run numbers) of one runs directory."""
 	try:
 		names = os.listdir(runs)
 	except OSError:
@@ -419,15 +423,103 @@ def nextRun(root):
 	return max(records | legacy, default=0) + 1
 
 
+PUBLISH = "run-status"
+PUBLISH_HOOK = "status-publish"
+_publishFailed = set()  # (root, run) whose first publish failure was logged: one event per run, never a flood
+
+
+class PublishError(Exception):
+	"""A run's status can't be published (no main checkout, a topic the file name can't carry)."""
+
+
+def mainCheckoutOf(root):
+	"""The main checkout of the repository root belongs to (a worktree's, or the archive's inside it)."""
+	common = hookio.git(str(root), "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if not common:
+		raise PublishError(f"{root} is not in a git repository: no main checkout to publish to")
+	return os.path.dirname(os.path.realpath(common))
+
+
+def publishTopic(root, run, topic):
+	"""The topic a run's status is published under: given, else its record's, else the checkout's directory name
+	(a run without a record: a worktree or an archived topic is named after its topic). PublishError when the
+	topic can't be a file name part: it must not hold "." (statefile ids are <topic>.<run>)."""
+	topic = topic or (readRecord(root, run)[0] or {}).get("topic") or os.path.basename(os.path.realpath(str(root)))
+	if "." in topic or not statefile.KEY.match(topic):
+		raise PublishError(f"topic {topic!r} can't be published: a topic must not hold '.' (branch topics are kebab-case)")
+	return topic
+
+
+def lastSignOfLife(liveness):
+	"""The time of a run's last sign of life in its liveness facts (None without them)."""
+	return (liveness or {}).get("at")
+
+
+def publishedStatus(mainDir, topic, root, run):
+	"""The published form of run's status (schema 1, module doc of the status readers): the full status() with its
+	detail, the rendered result text and where its files are; archived when root is the topic's archive. held
+	(optional: a reader must not require it of a file without it) is the status's held with the
+	pending agent-guard texts, which a sandboxed reader can't open itself; the agent text prints them too."""
+	found = status(mainDir, topic, root=root, run=run)
+	archived = os.path.realpath(str(root)) == os.path.realpath(archiveOf(mainDir, topic))
+	publishedAt = homeClock.isoNow()
+	# A run recorded without a run record has no heartbeat and its own, longer staleness limit (legacyLiveness): status() judged the
+	# run alive just now, so that moment is the last sign of life a reader with the heartbeat limit can use.
+	legacyAlive = found["source"] == "legacy" and found["phase"] in ("launching", "running", "finishing")
+	return {
+		"schema": SCHEMA,
+		"topic": topic,
+		"run": run,
+		"phase": found["phase"],
+		"agent": agent(found, detail(found, text=False)),
+		"detail": json.loads(json.dumps(detail(found, text=False))),
+		"detail_text": (detail(found)["result"] or {}).get("text") or "",
+		"claude": found["claude"],
+		"outcome": found["outcome"],
+		"runs_dir": os.path.realpath(runsDir(root)),
+		"archived": archived,
+		"last_beat_at": publishedAt if legacyAlive else found.get("last_beat_at"),
+		"published_at": publishedAt,
+		"held": found["held"],
+	}
+
+
+def publish(root, run, mainDir=None, topic=None):
+	"""Write run's status to <main>/.hook-only/status/<topic>.<run>.json, then the pointer <topic>.current.json
+	(the highest run of root); the run file first, so a failed one leaves the pointer alone. Raises."""
+	mainDir = str(mainDir) if mainDir else mainCheckoutOf(root)
+	topic = publishTopic(root, run, topic)
+	with statefile.locked(mainDir, PUBLISH, f"{topic}.{run}"):
+		statefile.write(mainDir, PUBLISH, publishedStatus(mainDir, topic, root, run), f"{topic}.{run}")
+	records, legacy = runNumbers(root)
+	with statefile.locked(mainDir, PUBLISH, f"{topic}.current"):
+		statefile.write(mainDir, PUBLISH, {"schema": SCHEMA, "run": max(records | legacy)}, f"{topic}.current")
+
+
+def publishStatus(root, run, mainDir=None, topic=None):
+	"""publish() that never fails its caller: the record (or heartbeat, or archive) written is the truth and the
+	status display must not break a run. The first failure of each run is a hook-failed event of hook
+	status-publish in root's event stream."""
+	try:
+		publish(root, run, mainDir, topic)
+	except Exception as error:  # fail-open on purpose: publishing only displays
+		if (str(root), run) not in _publishFailed:
+			_publishFailed.add((str(root), run))
+			with contextlib.suppress(Exception):  # the log itself can't be written either; nothing more to do
+				hookio.recordFailureAt(str(root), PUBLISH_HOOK, error)
+
+
 def writeRecord(root, record):
 	problems = validate(record)
 	if problems:
 		raise RecordError("runstate: refusing to write an invalid record: " + "; ".join(problems))
-	return statefile.write(root, RECORD, record, record["run"])
+	written = statefile.write(root, RECORD, record, record["run"])
+	publishStatus(root, record["run"], topic=record.get("topic"))
+	return written
 
 
 def create(root, fields):
-	"""Allocate the next run number (records and today's files counted) and write its record; returns the run.
+	"""Allocate the next run number (records and the run files counted) and write its record; returns the run.
 	The number is taken under that number's lock and only when no file of that run exists, so two callers
 	never get the same run."""
 	while True:
@@ -474,11 +566,13 @@ def beat(root, run, intervalSeconds):
 	previous = statefile.read(root, HEARTBEAT, run)
 	count = (previous["count"] if previous else 0) + 1
 	body = {"schema": SCHEMA, "beat_at": homeClock.isoNow(), "interval_seconds": intervalSeconds, "count": count}
-	return statefile.write(root, HEARTBEAT, body, run)
+	written = statefile.write(root, HEARTBEAT, body, run)
+	publishStatus(root, run)
+	return written
 
 
 def confirmOrphan(root, run, by, evidence):
-	"""Record that a caller outside the sandbox verified the run's process is gone (Q3); the run-orphaned event
+	"""Record that a caller outside the sandbox verified the run's process is gone; the run-orphaned event
 	is written once. Returns False when it was already confirmed. Refuses a run that has ended."""
 	first = {}
 
@@ -569,7 +663,7 @@ def wrapupCommand(mainDir, root, topic, run, continueStopped=False):
 
 
 def closeOrphan(root, run, by):
-	"""Close a confirmed orphan (Q3, `wt resume` after confirmOrphan): exit reason orphan-closed, unfinished
+	"""Close a confirmed orphan (`wt resume` after confirmOrphan): exit reason orphan-closed, unfinished
 	steps abandoned. It never marks a step done, never adds one, so a closed orphan can't read as merged.
 	Refuses a run whose worker ended `STATUS: done` with wrap-up steps left (wrapupLeft): its wrap-up is kept for
 	`run-steps.py wrapup`, never abandoned."""
@@ -596,18 +690,18 @@ def closeOrphan(root, run, by):
 
 
 def closeVerifiedOrphan(root, run, by, evidence):
-	"""`wt resume` on a run whose wrapper a pid check outside the sandbox found gone (Q3): record the confirmation
+	"""`wt resume` on a run whose wrapper a pid check outside the sandbox found gone: record the confirmation
 	(run-orphaned, once) and close the run (closeOrphan). RecordError when the run has no usable record or has
 	ended; the caller starts nothing then."""
 	confirmOrphan(root, run, by, evidence)
 	return closeOrphan(root, run, by)
 
 
-# -- today's files -> the record shape ---------------------------------------------------------------
+# -- the run files -> the record shape ---------------------------------------------------------------
 
 
 def legacyFiles(root, run):
-	"""The run's files of today's layout, by name (phase-/compact- files listed together)."""
+	"""The run's files, by name (phase-/compact- files listed together)."""
 	found = {}
 	try:
 		names = sorted(os.listdir(runsDir(root)))
@@ -663,7 +757,7 @@ def legacyClaude(root, run, files, exitCode, stopped):
 
 
 def legacyExit(root, run, files, later):
-	"""(exit object or None, exit code or None) from exit-<run>; a later run that started ends this one (Q9)."""
+	"""(exit object or None, exit code or None) from exit-<run>; a later run that started ends this one."""
 	text = (readText(legacyPath(root, "exit", run)) or "").strip()
 	if text:
 		code, _sep, when = text.partition(" ")
@@ -755,7 +849,7 @@ def isNumber(value):
 
 
 def verifySpec(mainDir, topic):
-	"""The topic's verify spec as today's runs see it: the object, "absent", or None when plans can't be seen."""
+	"""The topic's verify spec as the run files see it: the object, "absent", or None when plans can't be seen."""
 	if mainDir is None or not plansVisible(mainDir):
 		return None
 	data, error = readObject(os.path.join(str(mainDir), "plans", "verify", f"{topic}.json"))
@@ -772,7 +866,7 @@ def workerState(mainDir, topic):
 
 
 def legacyIntegration(root):
-	"""legacyRecord's integration mode, read as before S4 (also for an archived topic, which is no checkout):
+	"""legacyRecord's integration mode (also for an archived topic, which is no checkout):
 	the topic's flow-mode text, "local" or else "origin", None without one. Every live decision asks
 	homeconfig.flowMode instead."""
 	text = (readText(hookonly.stateDir(root, "flow-mode")) or "").strip()
@@ -785,7 +879,7 @@ def recordFileOf(recordFile):
 
 
 def legacySources(root, run, mainDir, topic):
-	"""fileOf for a record legacyRecord made: the file of today's layout each field came from."""
+	"""fileOf for a record legacyRecord made: the run file each field came from."""
 	files = {
 		"exit": legacyPath(root, "exit", run),
 		"launch.launched_at": legacyPath(root, "est", run, ".json"),
@@ -799,7 +893,7 @@ def legacySources(root, run, mainDir, topic):
 
 
 def legacyRecord(root, topic, run, *, later=False, mainDir=None):
-	"""The record today's files of run imply (module doc), or None when the run has no file at all. Read-only."""
+	"""The record the run files of run imply (module doc), or None when the run has no file at all. Read-only."""
 	files = legacyFiles(root, run)
 	if not files:
 		return None
@@ -900,7 +994,7 @@ def recordLiveness(record, heartbeat, files, limits):
 
 
 def legacyLiveness(record, root, run, limits):
-	"""Today's files have no heartbeat: launching counts from est-<run>.json like a record; a running worker
+	"""The run files have no heartbeat: launching counts from est-<run>.json like a record; a running worker
 	from its start plus its minute limit plus the wrap-up allowance; a finishing one from its newest file."""
 	base = basePhase(record)
 	wrapup = limits["legacy_wrapup_stale_minutes"] * 60
@@ -1027,17 +1121,68 @@ def plansVisible(mainDir):
 		return False
 
 
+# The agent-guard files a person decides or reads, in the order `wt resume` lifts them. A NOTICE is a reminder:
+# it is shown with the others and never counts as held.
+GUARD_ITEMS = ("ALERT", "HOLD", "NOTICE")
+REMINDERS = ("NOTICE",)
+
+
+def pendingItem(name, file, text):
+	"""One thing the person has to read where they are: {"name", "file", "text", "cut"}. text is the whole text,
+	stripped, up to pending_text_max_chars; a longer one is cut there (cut True) and ends with a line saying how
+	much is shown and naming the file that holds the rest."""
+	text, limit = text.strip(), settings()["pending_text_max_chars"]
+	if len(text) <= limit:
+		return {"name": name, "file": file, "text": text, "cut": False}
+	note = f"[cut: the first {limit} of {len(text)} characters shown (pending_text_max_chars); the whole text is in {file}]"
+	return {"name": name, "file": file, "text": f"{text[:limit]}\n{note}", "cut": True}
+
+
+def guardItem(name, file):
+	"""The pendingItem of one agent-guard file; a file that can't be read says so as its text."""
+	try:
+		with open(file, encoding="utf-8", errors="replace") as f:
+			text = f.read()
+	except OSError as error:
+		text = f"(unreadable: {error})"
+	return pendingItem(name, file, text)
+
+
 def heldOf(root):
-	"""agent-guard ALERT or HOLD pending (Q6: ALERT counts now)."""
+	"""agent-guard ALERT or HOLD pending (an ALERT counts): state and files, as every decision reads them, and
+	items: each pending file's text for display (GUARD_ITEMS, a NOTICE included; nothing decides on items)."""
 	guard = hookonly.stateDir(root, "agent-guard")
 	files = [os.path.join(guard, n) for n in ("ALERT", "HOLD") if os.path.exists(os.path.join(guard, n))]
 	state = "hold" if any(f.endswith("HOLD") for f in files) else "alert" if files else "clear"
-	return {"state": state, "files": files}
+	items = [guardItem(n, os.path.join(guard, n)) for n in GUARD_ITEMS if os.path.isfile(os.path.join(guard, n))]
+	return {"state": state, "files": files, "items": items}
+
+
+def pendingOf(status):
+	"""Everything of a status the person reads before deciding, whole (display only): the pending agent-guard items
+	(heldOf) and, for a run that ended with the worker's STATUS needs-decision or blocked, its result text as an
+	item named by that status (its file: the run's result-<run>.json)."""
+	items = list((status.get("held") or {}).get("items") or [])
+	word = workerStatus((status.get("claude") or {}).get("status"))
+	if status.get("phase") == "ended" and word in ("needs-decision", "blocked") and status.get("runs_dir"):
+		result = resultDetail(status["runs_dir"], status["run"], True) or {}
+		if result.get("text"):
+			items.append(pendingItem(word, result["file"], result["text"]))
+	return items
+
+
+def pendingLines(held):
+	"""agent()'s lines for the pending agent-guard items: a head naming the item and its file, then its text."""
+	lines = []
+	for item in (held or {}).get("items") or []:
+		reminder = "a reminder, nothing is held; " if item["name"] in REMINDERS else ""
+		lines += [f"pending agent-guard {item['name']} ({reminder}{item['file']}):", item["text"] or "(empty)"]
+	return lines
 
 
 def flowOf(root, record):
 	"""The flow of this run: written, or scripted with the flow hook's state (state.json with or without its
-	schema, Q8), the next step's kind and the last stop (log.jsonl)."""
+	schema), the next step's kind and the last stop (log.jsonl)."""
 	if record is not None and record.get("flow") == "written":
 		return {"kind": "written"}, []
 	folder = hookonly.stateDir(root, "flow")
@@ -1107,7 +1252,7 @@ WRAPUP_STOP = "wrapup-stop"
 def stopAfterClaude(record):
 	"""Whether the run's stop came only after claude's part completed, so the person's merge approval may pass it
 	(mergeBlocks): the worker ended with a STATUS done and claude.stopped is False (the record); a story without
-	that flag (today's files) needs the person's stop recorded strictly after claude's end, both in whole seconds,
+	that flag (the run files) needs the person's stop recorded strictly after claude's end, both in whole seconds,
 	so a stop in the same second as the end counts as one during claude's part."""
 	claude = record.get("claude") or {}
 	if claude.get("outcome") != "status" or not isWorkerDone(claude.get("status")):
@@ -1201,7 +1346,7 @@ def describeStep(step):
 
 
 def recordOrLegacy(root, topic, run, records, mainDir):
-	"""Run's record, else (no record file) what today's files imply; None when neither can be read."""
+	"""Run's record, else (no record file) what the run files imply; None when neither can be read."""
 	if run in records:
 		record, _problem = readRecord(root, run)
 		return record
@@ -1223,7 +1368,7 @@ def resumable(ok, why, kind, code):
 
 
 def resumableOf(result, record, root, mainDir, topic, records):
-	"""What `wt resume` does (worker-control.py, migration step 4): {ok, why, prompt_kind, code}, checked in this
+	"""What `wt resume` does (worker-control.py): {ok, why, prompt_kind, code}, checked in this
 	order: active, unknown, a kept wrap-up (wrapup-left, below: it needs neither plans/ nor an estimate),
 	plans-hidden, no-estimate, then the rest.
 	Refused (ok False): a run launching, running or finishing (code active), an unknown state (unknown), no
@@ -1319,7 +1464,7 @@ def busyOf(result, record, laterExists):
 
 def status(mainDir, topic, *, root=None, clock=None, bootId=None, pidAlive=None, run=None, fromLegacy=False):
 	"""What topic's run is doing (module doc); read-only. root: the topic's checkout when the caller found it
-	already (its worktree); else locate() finds it. fromLegacy: read today's files even where a record exists
+	already (its worktree); else locate() finds it. fromLegacy: read the run files even where a record exists
 	(compareStories)."""
 	now = (clock or homeClock.now)()
 	limits = settings()
@@ -1339,9 +1484,10 @@ def status(mainDir, topic, *, root=None, clock=None, bootId=None, pidAlive=None,
 		"step": None,
 		"claude": None,
 		"outcome": None,
+		"last_beat_at": None,
 		"next": None,
 		"resumable": None,
-		"held": heldOf(root) if root else {"state": "clear", "files": []},
+		"held": heldOf(root) if root else {"state": "clear", "files": [], "items": []},
 		"merge": None,
 		"approving": None,
 		"stop": None,
@@ -1377,6 +1523,7 @@ def status(mainDir, topic, *, root=None, clock=None, bootId=None, pidAlive=None,
 	result["source"] = facts["source"]
 	result["warnings"] += facts["warnings"]
 	recordFile, record, liveness, fileOf = facts["file"], facts["record"], facts["liveness"], facts["fileOf"]
+	result["last_beat_at"] = lastSignOfLife(liveness)
 	if record is None:
 		return unknown(result, recordFile, facts["problem"])
 	alive = None
@@ -1452,7 +1599,7 @@ def status(mainDir, topic, *, root=None, clock=None, bootId=None, pidAlive=None,
 def runFacts(root, topic, run, recorded, later, mainDir, limits):
 	"""One run's facts for phaseOf: {"source": record|legacy, "file", "record", "problem", "liveness", "fileOf",
 	"warnings"}; record None with the problem when the run can't be read (phase unknown). recorded: read the
-	run's record (else today's files through legacyRecord); later: a later run exists (Q9)."""
+	run's record (else the run files through legacyRecord); later: a later run exists."""
 	if recorded:
 		recordFile = statefile.pathOf(root, RECORD, run)
 		facts = {"source": "record", "file": recordFile, "warnings": [], "liveness": None, "fileOf": None}
@@ -1509,21 +1656,170 @@ def unknown(result, file, problem):
 # -- process check (outside the sandbox only) ---------------------------------------------------------
 
 
-def verifyProcess(process, topic, run):
+GONE_ERRNOS = (errno.ENOENT, errno.ESRCH)  # /proc's answers for a process that exited (also mid-read)
+PF_KTHREAD = 0x00200000  # stat field 9 (flags): a kernel thread, whose command line always reads empty
+
+
+def isGone(error):
+	"""Whether an OSError reading /proc/<pid> means the process is gone, not that /proc can't tell."""
+	return isinstance(error, (FileNotFoundError, ProcessLookupError)) or error.errno in GONE_ERRNOS
+
+
+def emptyReadIsGone(pid, procDir="/proc"):
+	"""Whether a command line that read empty belongs to something that is provably not a live program of ours: a
+	zombie or dead process (state Z, X, x), a kernel thread (PF_KTHREAD), or a pid that is gone. False when
+	anything else (a process right after its exec, one that is exiting) or when its stat can't be read."""
+	try:
+		with open(os.path.join(procDir, str(pid), "stat"), encoding="utf-8") as f:
+			fields = f.read().rsplit(")", 1)[1].split()
+		return fields[0] in ("Z", "X", "x") or bool(int(fields[6]) & PF_KTHREAD)
+	except OSError as error:
+		return isGone(error)
+	except (IndexError, ValueError):
+		return False
+
+
+_wait = {"sleep": time.sleep, "clock": time.monotonic}
+
+
+def useWait(sleep=None, clock=None):
+	"""Replace the sleep and the monotonic clock of readArgvs' bounded wait (None: the real ones). For tests, as
+	clock.useSource: a test's sleep advances its clock, so no test waits for real."""
+	_wait["sleep"] = sleep or time.sleep
+	_wait["clock"] = clock or time.monotonic
+
+
+def readOnce(pid, procDir="/proc"):
+	"""One read of a process's command line, as (argv, failed): argv a list of bytes; [] when the process is gone
+	(also one exiting while it is read) or reads empty for good (emptyReadIsGone); None when this read can't tell:
+	an empty read of a process that may just have been exec'd (a few ms after Popen /proc/<pid>/cmdline reads b""
+	without an error), failed False, or an error other than gone, failed True."""
+	try:
+		with open(os.path.join(procDir, str(pid), "cmdline"), "rb") as f:
+			raw = f.read()
+	except OSError as error:
+		return ([], False) if isGone(error) else (None, True)
+	if raw:
+		return raw.split(b"\0"), False
+	return ([], False) if emptyReadIsGone(pid, procDir) else (None, False)
+
+
+def readArgvs(pids, procDir="/proc", failed=None):
+	"""The one way to read the identity of processes (every check of a recorded process is built on it): {pid: argv},
+	argv a list of bytes, [] for a process that is gone, or reads empty for good (a zombie, a kernel thread), and
+	None for one still not readable after the bound. A pid that can't be told at first (readOnce) is read again
+	every empty_cmdline_poll_seconds until empty_cmdline_settle_seconds have passed since the call (config, a
+	multiple of the time a just-exec'd process takes to show its argv): all pids share that one window, so a scan
+	never waits longer than it. A caller decides "not ours" only from a list; None is its to map (per caller
+	per caller: a scan skips it, a recorded pid goes by its start ticks). failed, when given, collects the pids
+	whose last read was an error other than gone (not an empty read), for a scan that holds on those."""
+	limits = settings()
+	end = _wait["clock"]() + limits["empty_cmdline_settle_seconds"]
+	found, pending, errors = {}, list(pids), set()
+	rounds = math.ceil(limits["empty_cmdline_settle_seconds"] / limits["empty_cmdline_poll_seconds"]) + 1  # a bound
+	for _ in range(rounds):  # that holds whatever the clock does
+		unread = []
+		for pid in pending:
+			argv, error = readOnce(pid, procDir)
+			if argv is None:
+				unread.append(pid)
+				errors.discard(pid)
+				if error:
+					errors.add(pid)
+			else:
+				found[pid] = argv
+		pending = unread
+		if not pending or _wait["clock"]() >= end:
+			break
+		_wait["sleep"](limits["empty_cmdline_poll_seconds"])
+	found.update(dict.fromkeys(pending))
+	if failed is not None:
+		failed.extend(sorted(errors & set(pending)))
+	return found
+
+
+def readArgv(pid, procDir="/proc"):
+	"""readArgvs of one pid: its argv, [] gone, None not readable after the bound."""
+	return readArgvs([pid], procDir)[pid]
+
+
+def sameStart(pid, ticks, procDir="/proc"):
+	"""Whether pid started at the recorded start ticks (stat field 22), which names the very process whatever its
+	command line reads: True / False (also False for a pid that is gone); None when no ticks were recorded or the
+	stat can't be read."""
+	if not isinstance(ticks, int) or isinstance(ticks, bool):
+		return None
+	try:
+		with open(os.path.join(procDir, str(pid), "stat"), encoding="utf-8") as f:
+			return int(f.read().rsplit(")", 1)[1].split()[19]) == ticks
+	except OSError as error:
+		return False if isGone(error) else None
+	except (IndexError, ValueError):
+		return None
+
+
+def stepLimitAt(startedAt, limitSeconds):
+	"""When a step started at startedAt with the time limit limitSeconds has had its limit and its kill grace
+	(step_kill_grace_seconds) pass; None when either isn't recorded as usable."""
+	started = parseStamp(startedAt)
+	if started is None or not isNumber(limitSeconds):
+		return None
+	return started + timedelta(seconds=limitSeconds + settings()["step_kill_grace_seconds"])
+
+
+def pastStepLimit(startedAt, limitSeconds, now=None):
+	"""Whether stepLimitAt has passed, so no process of the step can still run; None when it isn't known."""
+	limit = stepLimitAt(startedAt, limitSeconds)
+	return None if limit is None else (now or homeClock.now()) > limit
+
+
+def runLimitAt(process, estimate):
+	"""When a run's wrapper can no longer be running, for a wrapper whose identity can't be told by its start ticks: its
+	start (process.started_at) plus the run's recorded cap (estimate.cap_minutes) plus every wrap-up step's time limit
+	and kill grace (step_limit_default_seconds, step_kill_grace_seconds), the longest the wrapper's own work can take;
+	None when the start or the cap isn't recorded."""
+	started = parseStamp((process or {}).get("started_at"))
+	cap = (estimate or {}).get("cap_minutes")
+	if started is None or not isNumber(cap):
+		return None
+	limits = settings()
+	steps = limits["step_limit_default_seconds"]
+	return started + timedelta(seconds=cap * 60 + sum(steps.values()) + len(steps) * limits["step_kill_grace_seconds"])
+
+
+def pastRunLimit(process, estimate, now=None):
+	"""Whether runLimitAt has passed; None when it isn't known."""
+	limit = runLimitAt(process, estimate)
+	return None if limit is None else (now or homeClock.now()) > limit
+
+
+def unreadKind(process, procDir="/proc"):
+	"""Why a recorded wrapper pid can't be told by its command line, after readArgvs' window: "empty" (a live process
+	that reads empty for good) or "error" (an error other than gone); None when no pid is recorded or it reads now
+	(or is gone)."""
+	pid = (process or {}).get("wrapper_pid")
+	if not isinstance(pid, int) or isinstance(pid, bool):
+		return None
+	failed = []
+	if readArgvs([pid], procDir, failed)[pid] is not None:
+		return None
+	return "error" if pid in failed else "empty"
+
+
+def verifyProcess(process, topic, run, procDir="/proc"):
 	"""Whether the recorded wrapper still runs: /proc/<pid> exists, its command line is run-worker.sh with the
 	topic and run, and its start time (stat field 22) is the recorded start_ticks when one is recorded.
-	True / False; None when the pid isn't recorded or /proc can't be read. Inside the sandbox other
+	True / False; None when the pid isn't recorded or /proc can't tell. A command line that stays unreadable after
+	readArgvs' window (empty from a live process, or an error other than gone) is decided by the recorded
+	start_ticks (sameStart: the same process or not), and is None without them: never "gone" from an unreadable
+	read. A pid that vanishes while it is read is gone (False). Inside the sandbox other
 	processes are invisible, so a caller there must not pass this to status()."""
 	pid = process.get("wrapper_pid")
 	if not isinstance(pid, int) or isinstance(pid, bool):
 		return None
-	try:
-		with open(f"/proc/{pid}/cmdline", "rb") as f:
-			argv = f.read().split(b"\0")
-	except FileNotFoundError:
-		return False
-	except OSError:
-		return None
+	argv = readArgv(pid, procDir)
+	if argv is None:
+		return sameStart(pid, process.get("start_ticks"), procDir)
 	if not any(os.path.basename(a.decode(errors="replace")) == WRAPPER_NAME for a in argv):
 		return False
 	if topic.encode() not in argv or str(run).encode() not in argv:
@@ -1532,14 +1828,14 @@ def verifyProcess(process, topic, run):
 	if ticks is None:
 		return True
 	try:
-		with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+		with open(os.path.join(procDir, str(pid), "stat"), encoding="utf-8") as f:
 			fields = f.read().rsplit(")", 1)[1].split()
 	except (OSError, IndexError):
 		return None
 	return int(fields[19]) == ticks
 
 
-# -- facts across a checkout's runs (migration step 4 readers) ---------------------------------------
+# -- facts across a checkout's runs ---------------------------------------
 
 
 def lastLife(record, liveness):
@@ -1553,7 +1849,7 @@ def lastLife(record, liveness):
 
 def activeSince(root, since, *, clock=None, bootId=None):
 	"""Whether any worker run of the checkout root was active at a moment at or after since (an aware datetime):
-	agent-guard's explained ref moves (design T-6). Active: launching, running, finishing, or unknown (a run that
+	agent-guard's explained ref moves. Active: launching, running, finishing, or unknown (a run that
 	can't be read can't be ruled out); an ended run whose exit is at or after since. An orphan counts only until
 	its last sign of life (lastLife), so a branch move after the run died is never explained by it. Read-only,
 	files only (no pid check)."""
@@ -1581,9 +1877,9 @@ def activeSince(root, since, *, clock=None, bootId=None):
 
 def current(root):
 	"""The checkout's newest run whose wrapper started: {"run", "started_at"} from its record's
-	process.started_at, else (no usable record, or no start in it) today's start-<run> file; started_at None
+	process.started_at, else (no usable record, or no start in it) the start-<run> file; started_at None
 	when that file can't be read as a time. None when no run has started. The run's clock for worker-budget
-	and dispatch-guard, its number for worker-progress and dispatch-guard's records (design D2)."""
+	and dispatch-guard, its number for worker-progress and dispatch-guard's records."""
 	records, legacy = runNumbers(root)
 	for run in sorted(records | legacy, reverse=True):
 		if run in records:
@@ -1624,7 +1920,7 @@ def lastResultFile(root, run):
 
 
 def spentUsd(root, run, record):
-	"""What run spent: its record's last invocation total (cost_usd is the run's spend so far), else today's
+	"""What run spent: its record's last invocation total (cost_usd is the run's spend so far), else the run's
 	files: the newest output's total less the same session's total at the end of the run before."""
 	calls = (record.get("claude") or {}).get("invocations") or []
 	costs = [call.get("cost_usd") for call in calls if isNumber(call.get("cost_usd"))]
@@ -1647,7 +1943,7 @@ def spentUsd(root, run, record):
 def leftOfEstimate(root, topic, run, *, mainDir=None, clock=None):
 	"""(minutes, usd) left of the estimate of the last run a person or the queue started (run or before), after
 	the runs from that one to run (each from its wrapper's start to its exit, or now; its spend), from the
-	records and the legacy adapter; never below 0. None when a run's start or the estimate can't be read."""
+	records and legacyRecord; never below 0. None when a run's start or the estimate can't be read."""
 	now = (clock or homeClock.now)()
 	records, _legacy = runNumbers(root)
 	first = run
@@ -1805,7 +2101,7 @@ def wrapupFailedLine(status, words, fill, resume):
 
 
 def reportMinutes(step, limits):
-	"""B1's threshold for a running step: step_running_report_factor of the time limit it started with
+	"""The threshold for a running step: step_running_report_factor of the time limit it started with
 	(limit_seconds), or of its default (step_limit_default_seconds) when it recorded none; whole minutes, at least 1."""
 	limitSeconds = step.get("limit_seconds")
 	if not isNumber(limitSeconds) or limitSeconds <= 0:
@@ -1814,7 +2110,7 @@ def reportMinutes(step, limits):
 
 
 def longStep(status, settingsNow=None):
-	"""B1: the wrap-up step a finishing run has been running for at least its report threshold (reportMinutes):
+	"""The wrap-up step a finishing run has been running for at least its report threshold (reportMinutes):
 	{"name", "minutes", "limit_minutes"}, None otherwise. Report only: nothing reads it to act."""
 	step = status.get("step") if status.get("phase") == "finishing" else None
 	if not step:
@@ -1877,7 +2173,7 @@ def evidenceFile(runs, name, run):
 
 
 def resultDetail(runs, run, withText):
-	"""The worker's claude -p output of run (kept verbatim, design S6), or None when there is none."""
+	"""The worker's claude -p output of run (kept verbatim), or None when there is none."""
 	path, data, error = evidenceFile(runs, "result", run)
 	if data is None:
 		return {"file": path, "error": error} if error else None
@@ -2095,7 +2391,7 @@ def agent(status, found=None):
 		)
 	else:
 		lines.append("TODO: none")
-	lines += ["", view["line"]]
+	lines += ["", view["line"]] + pendingLines(status.get("held"))
 	if resumable.get("why"):
 		lines.append(f"wt resume: {resumable['why']}")
 	if resumable.get("command"):
@@ -2110,7 +2406,7 @@ def agent(status, found=None):
 	return "\n".join(lines)
 
 
-# -- dual write (migration step 2): today's writers also write the record ------------------------------
+# -- dual write: the writers also write the record ------------------------------
 
 DIVERGENCE = "run-divergence"
 DIVERGED_EVENT = "status-diverged"
@@ -2135,8 +2431,8 @@ COMPARED = (
 
 
 def dualWrite(root, source, action, *args):
-	"""Call action(root, *args) for one record write of migration step 2 (module doc); its result, or None when
-	it failed (told once per distinct error, then the caller goes on as before)."""
+	"""Call action(root, *args) for one record write (module doc); its result, or None when
+	it failed (told once per distinct error, then the caller goes on)."""
 	try:
 		return action(root, *args)
 	except Exception as error:
@@ -2155,14 +2451,14 @@ def recordExists(root, run):
 
 
 def updateIfRecorded(root, run, change):
-	"""update(), or None without writing when the run has no record file (module doc: before step 2, by hand)."""
+	"""update(), or None without writing when the run has no record file (module doc: recorded without a run record, or by hand)."""
 	if not recordExists(root, run):
 		return None
 	return update(root, run, change)
 
 
 def launchRecord(root, run, fields):
-	"""The record of a run whose number today's allocator chose (worker-control next_run): written under the
+	"""The record of a run whose number the allocator chose (worker-control next_run): written under the
 	run's lock. A record of that number is replaced only when its wrapper never started, as est-<run>.json is
 	when a launch is retried; a started one raises."""
 	with statefile.locked(root, RECORD, run):
@@ -2254,7 +2550,7 @@ def recordInvocation(root, run, kind, file, startedAt, exitCode, baseUsd):
 
 def recordClaudeEnded(root, run, exitCode, stopped):
 	"""claude's last invocation of the run ended: claude.ended_at, and the outcome and STATUS read from
-	result-<run>.json exactly as the legacy adapter reads them (none without a result file); exit_code and
+	result-<run>.json exactly as legacyRecord reads them (none without a result file); exit_code and
 	stopped as the wrapper holds them, so a wrap-up run again later (run-steps.py wrapup without the wrapper)
 	decides from the same facts."""
 	ended = legacyClaude(root, run, {}, exitCode, stopped) or {}
@@ -2290,6 +2586,14 @@ def recordDispatchStop(root, run, minutes, usd):
 def clearDispatchStop(root, run):
 	"""dispatch-guard removed auto-resume-<run>.json (a later dispatch fitted)."""
 	return updateIfRecorded(root, run, lambda record: record.update(dispatch_stop=None))
+
+
+def recordWrapup(root, run, pid):
+	"""`wt wrapup` started the wrap-up (run-steps.py wrapup): its pid with its start ticks (set at fork, readable
+	before its command line), so a scan that can't read it still names it (worker-control wrapupRunning)."""
+	facts = processFacts(pid)
+	wrapup = {"pid": pid, "start_ticks": facts["start_ticks"], "started_at": homeClock.isoNow()}
+	return updateIfRecorded(root, run, lambda record: record.update(wrapup=wrapup))
 
 
 def recordApprove(root, run, pid):
@@ -2337,7 +2641,7 @@ def recordStep(root, run, name, step):
 
 def startStep(root, run, name, runnerPid, attemptsMax, runnerAlive, force=False, again=(), runnerTicks=None,
 		limitSeconds=None):
-	"""Claim wrap-up step name of run for the runner runnerPid (run-steps.py, migration step 6), under the record's
+	"""Claim wrap-up step name of run for the runner runnerPid (run-steps.py), under the record's
 	lock: {"attempt": n} when it may run now (state running, attempt n, runner_pid, runner_start_ticks: the
 	runner's start time, runnerTicks; started_at; limit_seconds: the step's time limit, limitSeconds; the fields of an earlier attempt stay until its program writes
 	the outcome, so a refused merge being approved still reads refused), else {"skip": why}. Never runs: a step
@@ -2388,8 +2692,8 @@ def startStep(root, run, name, runnerPid, attemptsMax, runnerAlive, force=False,
 
 
 def recordStepFromFile(root, run, name):
-	"""A wrap-up step whose program just wrote its file of today (verify-, verifier-, merge-, auto-<run>.json):
-	the step read back from that file exactly as the legacy adapter reads it, so both stories use one mapping."""
+	"""A wrap-up step whose program just wrote its run file (verify-, verifier-, merge-, auto-<run>.json):
+	the step read back from that file exactly as legacyRecord reads it, so both stories use one mapping."""
 	readers = {
 		"verify": lambda: legacyVerifyStep(root, run, None),
 		"verifier": lambda: legacyVerifierStep(root, run, None),
@@ -2397,7 +2701,7 @@ def recordStepFromFile(root, run, name):
 		"next": lambda: legacyNextStep(root, run),
 	}
 	if name not in readers:
-		raise RecordError(f"runstate: step {name!r} has no file of today's layout")
+		raise RecordError(f"runstate: step {name!r} has no run file")
 	step = readers[name]()
 	if step is None:
 		raise RecordError(f"runstate: run {run} has no {name} file to record")
@@ -2405,7 +2709,7 @@ def recordStepFromFile(root, run, name):
 
 
 def skippedSteps(steps, spec):
-	"""The verify and verifier steps a run skips for its spec, as the legacy adapter reads them: no spec, or a
+	"""The verify and verifier steps a run skips for its spec, as legacyRecord reads them: no spec, or a
 	spec without a verifier section. A step that ran is kept."""
 	found = {}
 	if "verify" not in steps and spec == "absent":
@@ -2417,7 +2721,7 @@ def skippedSteps(steps, spec):
 	return found
 
 
-NOTICES = ("heartbeat_stale", "at_limit", "no_limit")
+NOTICES = ("heartbeat_stale", "at_limit", "no_limit", "orphaned", "overtime")
 
 
 def recordNotice(root, run, name):
@@ -2448,7 +2752,7 @@ def unstartedNext(record):
 def claimNextStart(root, run, attemptsMax):
 	"""Count one more start of the next run this run's next step decided (the reconciler's next-unstarted), under
 	the record's lock: {"attempt": n} when one may start (steps.next.start_attempts is now n), {"limit": n} when
-	attemptsMax starts were made already, {"gone": why} when the next step no longer holds an unstarted decision."""
+	attemptsMax starts were made already, {"gone": why} when the next step holds no unstarted decision."""
 	decided = {}
 
 	def change(record):
@@ -2479,6 +2783,31 @@ def recordStepProgram(root, run, name, pid, ticks):
 	return updateIfRecorded(root, run, change)
 
 
+def recordStepSlowLimit(root, run, name, seconds):
+	"""The limit a running step's slow alert was armed with (run-steps.py, the merge): steps.<name>.slow_limit_seconds,
+	None when no limit could be read (no alert). Nothing for a step not running."""
+	def change(record):
+		step = (record.get("steps") or {}).get(name)
+		if isinstance(step, dict) and step.get("state") == "running":
+			step["slow_limit_seconds"] = seconds
+
+	return updateIfRecorded(root, run, change)
+
+
+def recordWrapupWait(root, run, name, held):
+	"""Step name's runner waits for the earlier step held, which runs elsewhere (run-steps.py waitForEarlierSteps):
+	wrapup_wait = {step, for, since}, set when the wait starts (one write per wait, not per poll)."""
+	def change(record):
+		record["wrapup_wait"] = {"step": name, "for": held, "since": homeClock.isoNow()}
+
+	return updateIfRecorded(root, run, change)
+
+
+def clearWrapupWait(root, run):
+	"""The wait of recordWrapupWait ended (the step it waited for is done, its limit passed, or a stop)."""
+	return updateIfRecorded(root, run, lambda record: record.pop("wrapup_wait", None))
+
+
 def reconcileStarts(record):
 	"""How often the reconciler started this run's wrap-up (reconcile.wrapup_starts)."""
 	starts = ((record or {}).get("reconcile") or {}).get("wrapup_starts")
@@ -2506,8 +2835,8 @@ def claimReconcileStart(root, run, attemptsMax):
 
 def closeNextUnstarted(root, run, reason):
 	"""End the next step of a run whose decided next run never started after every allowed start: failed with the
-	reason (its outcome dropped, so the decision no longer holds the topic busy), under the record's lock. True when
-	it closed it, False when the step no longer held an unstarted decision."""
+	reason (its outcome dropped, so the decision doesn't hold the topic busy), under the record's lock. True when
+	it closed it, False when the step held no unstarted decision."""
 	closed = {}
 
 	def change(record):
@@ -2560,7 +2889,7 @@ def endRecord(record, reason, code, mainDir):
 
 def recordRunEnded(root, run, reason, code, mainDir=None):
 	"""run-steps.py wrapup wrote exit-<run> at the end of the wrap-up: the run's exit, in the same moment, so every
-	reader of status() sees the run ended exactly when today's files say so (the queue tick right after it,
+	reader of status() sees the run ended exactly when the run files say so (the queue tick right after it,
 	auto-finish); the EXIT trap later adds only the wrapper's own exit (recordWrapperExit)."""
 	written = {}
 
@@ -2576,7 +2905,7 @@ def recordRunEnded(root, run, reason, code, mainDir=None):
 
 def recordLaunchFailed(root, run, error):
 	"""worker-control could not start the run's wrapper (Popen failed): the run ends launch-failed, with the
-	error, so it never reads as launching; today's files have no exit for it (the launch error goes on)."""
+	error, so it never reads as launching; the run files have no exit for it (the launch error goes on)."""
 	written = {}
 
 	def change(record):
@@ -2619,7 +2948,7 @@ def valueAt(result, path):
 
 
 def compareStories(mainDir, topic, run, *, clock=None, bootId=None):
-	"""The differences between the status the run's record gives and the one today's files give, for one run
+	"""The differences between the status the run's record gives and the one the run files give, for one run
 	([] = the same story); read-only. Both are computed at the same moment. A run without a record is one
 	difference (field "record")."""
 	moment = (clock or homeClock.now)()
@@ -2661,15 +2990,15 @@ def reportDivergence(root, topic, run, differences):
 	return written
 
 
-# -- gates (migration step 5) ------------------------------------------------------------------------
+# -- gates ------------------------------------------------------------------------
 
 STORIES = ("record", "legacy")
 
 
 def gateView(mainDir, topic, run, *, root, clock=None, bootId=None):
 	"""Both stories of run for a gate (module doc): {"record": status from the record, "legacy": status from
-	today's files, "spec": the verify spec as verifySpec reads it, "blocks": [{fact, reason, story, outcome?}]},
-	every merge block of either story, a block when the run has no usable record (T-1: none, an unknown schema, a
+	the run files, "spec": the verify spec as verifySpec reads it, "blocks": [{fact, reason, story, outcome?}]},
+	every merge block of either story, a block when the run has no usable record (none, an unknown schema, a
 	missing field, a value outside its enum, a time without an offset) and one when the two stories hold different
 	main heads. Read-only, both computed at one moment, no pid check (a stale heartbeat reads as an orphan here)."""
 	moment = (clock or homeClock.now)()
@@ -2686,6 +3015,6 @@ def gateView(mainDir, topic, run, *, root, clock=None, bootId=None):
 		blocks += [{**found, "story": name} for found in stories[name]["merge_blocks"]]
 	heads = [stories[name]["main_head_at_start"] for name in STORIES]
 	if heads[0] != heads[1]:
-		reason = f"the record and today's files hold different main heads at the start ({heads[0]!r}, {heads[1]!r})"
+		reason = f"the record and the run files hold different main heads at the start ({heads[0]!r}, {heads[1]!r})"
 		blocks.append(block("main_head", reason, story="both"))
 	return {**stories, "spec": verifySpec(mainDir, topic), "blocks": blocks}

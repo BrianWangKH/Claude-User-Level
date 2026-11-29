@@ -1,6 +1,6 @@
 """The wt topics' names and places, shared by wt_controls.py, wt_queue.py, worker-control.py and the planning
-session's run-result.py and worker-status.py (each imported it from wt_controls.py, or kept its own copy,
-before; wt_queue.py importing wt_controls.py while wt_controls.py imported wt_queue.py made a cycle).
+session's run-result.py and worker-status.py (a separate module so wt_controls.py and wt_queue.py need not
+import each other).
 
 - TOPIC: a topic name (lower-case letters, digits and dashes, at most 64); UUID: a Claude Code session id.
 - worktreeOf(mainDir, topic): where wt puts a topic's worktree, <main>/../worktrees/<topic> (a Path; the

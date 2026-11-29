@@ -10,7 +10,7 @@
 // that worker-control.py (UserPromptSubmit) handles, so that hook stays the only thing that starts
 // a worker. What each topic offers is decided by ~/.claude/hooks/worker/wt_controls.py, which the pane runs
 // (the mod draws, it doesn't decide; control.ts reads the output):
-//   by hand  type `wt ...` as before; nothing here changes it.
+//   by hand  type `wt ...` as usual; nothing here changes it.
 //   buttons  the pane's Controls rows: press once to arm, again within confirm_seconds to submit.
 //   auto     `wt auto on` (typed by the person; this session only, off by default): when the
 //            planning session writes <main>/plans/worker/<topic>.json, `wt launch|resume <topic>` is
@@ -19,9 +19,8 @@
 // The pane's `local` button (press twice) or `wt local on|off` typed by the person switches the flow mode:
 // <main>/.hook-only/flow-mode ("local" or "origin"; gitignored, so no commit; only hooks and this mod
 // write there, never an agent), the record every hook and script reads through homeconfig.flowMode, so
-// it takes effect at once for this session, the hooks and the workers started from now on. Not
-// settings.local.json: Claude Code manages that file and left it read-only, so a write there
-// failed.
+// it takes effect at once for this session, the hooks and the workers started from now on. The
+// record is not kept in settings.local.json, which Claude Code manages.
 // Refused when wt_controls.py --local says so (a topic is planned but not launched, or, for on, the local main
 // lags origin/main). A running worker doesn't block it: a topic keeps the mode it was launched in
 // (worker-control.py records .hook-only/flow-mode in its worktree). Whether a worker runs is its phase from
@@ -34,7 +33,10 @@ import {
   addNotices,
   autoCommand,
   autoStep,
+  decisionBlocks,
+  decisionLabel,
   isPersonal,
+  isReading,
   label,
   localCommand,
   marksOf,
@@ -48,8 +50,10 @@ import {
   runLine,
   sentOutcome,
   settle,
+  splitControls,
   toastMs,
   toastOf,
+  toggleReading,
   workerFileTopic,
   type Controls,
   type WtEvent,
@@ -62,7 +66,8 @@ const PANE = 'wt-pane'
 const TOGGLE = /^\s*wt\s+pane\s*$/
 const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 // The mod's settings: ../config.json, read on every load (loadConfig). DEFAULTS is the same file, kept equal
-// by hand (~/.claude/hooks/tests/test_mirrors.py fails while they differ), used when the file can't be read:
+// by hand (~/.claude/hooks/tests/test_mirrors.py, not included in the public version, fails while they differ), used
+// when the file can't be read:
 // change both.
 type Config = {
   poll_seconds: number
@@ -84,6 +89,7 @@ type Config = {
   band_toggle: boolean // the `wt pane` button in the band above the prompt, so the pane is one press away
   events_poll_seconds: number // how often a planning session reads .hook-only/events.jsonl for toasts, pane open or not
   controls_seconds: number // how often the pane asks wt_controls.py again (the worker rows poll every poll_seconds)
+  controls_timeout_seconds: number // one wt_controls.py call is killed past this
   // Yellow header and flashing bubbles at this share of the estimate: 1 = past it, into the
   // budget_headroom_factor the hooks allow before they stop the run or the subagent.
   warn_ratio: number
@@ -144,6 +150,7 @@ const DEFAULTS: Config = {
   "wait_verb": "waiting",
   "confirm_seconds": 5,
   "controls_seconds": 5,
+  "controls_timeout_seconds": 10,
   "warn_ratio": 1,
   "band_toggle": true,
   "events_poll_seconds": 15,
@@ -172,6 +179,8 @@ const armed = atom({ plugin: 'wt-pane', key: 'armed' } as const, NONE, { shape: 
 const sent = atom({ plugin: 'wt-pane', key: 'pending' } as const, [] as Pending[], { shape: 'pending-1' })
 const NO_NOTICES: Notices = { items: [], unread: 0, open: false }
 const noticesAtom = atom({ plugin: 'wt-pane', key: 'notices' } as const, NO_NOTICES, { shape: 'notices-1' })
+// The topic whose text to decide on is open under its control row (control.toggleReading); '' for none.
+const reading = atom({ plugin: 'wt-pane', key: 'reading' } as const, '', { shape: 'reading-1' })
 
 // Auto prompts submitted and not yet seen by our prompt.submit hook, by topic: one per write burst.
 const queued = new Map<string, number>()
@@ -314,7 +323,7 @@ async function mainRootOf($: EngineInterface): Promise<string | undefined> {
 async function fetchControls($: EngineInterface, mainRoot: string, local?: 'on' | 'off'): Promise<Controls> {
   const script = `${$.plugin.root}/../../hooks/worker/wt_controls.py`
   const ran = await $.process
-    .run(['python3', script, mainRoot, ...(local ? ['--local', local] : [])], { timeoutMs: 10000 })
+    .run(['python3', script, mainRoot, ...(local ? ['--local', local] : [])], { timeoutMs: config.controls_timeout_seconds * 1000 })
     .catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: String(error) }))
   if (ran.exitCode !== 0) {
     return { controls: [], error: `wt_controls.py failed (exit ${ran.exitCode}): ${(ran.stderr ?? '').trim().slice(-160)}` }
@@ -428,8 +437,7 @@ async function afterWrite($: EngineInterface, path: string, ran: ToolCallResult)
     const nowMs = await $.clock.now()
     if (step.submit && nowMs - (queued.get(topic) ?? 0) > QUEUE_MS) {
       queued.set(topic, nowMs)
-      // Sent at the main loop's turn.complete, not from inside the running turn: submitted from here
-      // the prompt never arrived (one and three topics alike), and the result was ignored.
+      // Sent at the main loop's turn.complete, not from inside the running turn.
       pending.set(topic, step.submit)
       void $.ui.toast(`wt auto: ${step.submit} after this turn`)
     }
@@ -775,6 +783,29 @@ export const register: Register = on => {
         </Text>
       ) : undefined
     }
+    // What the person has to read before deciding (wt_controls.py "decision": a pending ALERT, HOLD or NOTICE,
+    // a result that ended needs-decision or blocked): one button on the row opens the whole text under it,
+    // like the Notices button; the row's own action button stays where it is.
+    const openTopic = await read($, reading)
+    const toggleRead = (topic: string) => async () => {
+      await update($, reading, old => toggleReading(old, topic))
+    }
+    const readButton = (row: Control) => {
+      const text = decisionLabel(row, isReading(row, openTopic))
+      return text ? (
+        <Button key={`ctl-${row.topic}-read`} onPress={toggleRead(row.topic)}>
+          <Text color="cyan"> {text}</Text>
+        </Button>
+      ) : undefined
+    }
+    const readText = (row: Control) =>
+      isReading(row, openTopic)
+        ? decisionBlocks(row).map((block, index) => (
+            <Text key={`ctl-${row.topic}-text-${index}`} color="yellow">
+              {block}
+            </Text>
+          ))
+        : []
     const controlRow = (row: Control) => (
       <Box key={`ctl-${row.topic}`} flexDirection="column">
         <Box flexDirection="row" flexWrap="wrap">
@@ -791,8 +822,10 @@ export const register: Register = on => {
             <Text dimColor>{row.why}</Text>
           )}
           {row.isHeld && <Text color="yellow"> ALERT/HOLD (decide the ALERT first)</Text>}
+          {readButton(row)}
         </Box>
         {runStatusText(row)}
+        {readText(row)}
       </Box>
     )
     // Queue buttons, armed like the controls (two presses within confirm_seconds), each sending a typed
@@ -853,6 +886,8 @@ export const register: Register = on => {
     // sends `wt merge <topic>`: the hook merges in the background and the finish follows by itself. While
     // that approval runs (wt_controls.py "approving") the row says so and has no button.
     const waiting = state.controls.filter(row => row.merge || row.approving)
+    // What needs the person is drawn above the worktree rows (control.ts splitControls), each part in the hooks' order.
+    const split = splitControls(state.controls)
     const mergeRow = (row: Control) => (
       <Box key={`mrow-${row.topic}`} flexDirection="column">
         <Box flexDirection="row" flexWrap="wrap">
@@ -929,21 +964,6 @@ export const register: Register = on => {
                 config: {state.configModeError ? 'error' : state.configMode ?? '?'}
               </Text>
             </Box>
-            {state.controls.map(controlRow)}
-            {waiting.length > 0 && <Text dimColor>Waiting for you (wt merge)</Text>}
-            {waiting.map(mergeRow)}
-            {(state.queue ?? []).length > 0 && <Text dimColor>Queue (wt queue)</Text>}
-            {((state.queue ?? []).length > 0 || (state.planned ?? []).length > 0) && queueLimitsText(state.queueLimits) && (
-              <Text dimColor>{queueLimitsText(state.queueLimits)}</Text>
-            )}
-            {(state.queue ?? []).map(queueRow)}
-            {(state.planned ?? []).length > 0 && (
-              <Box flexDirection="row" flexWrap="wrap">
-                <Text dimColor>Planned (plans/queue) </Text>
-                {allText && queueButton('', 'queue all', allText, 'cyan')}
-              </Box>
-            )}
-            {(state.planned ?? []).map(plannedRow)}
           </Box>
         )}
         <Box flexDirection="row">
@@ -960,6 +980,27 @@ export const register: Register = on => {
               {noticeLine(item)}
             </Text>
           ))}
+        {!state.error && (
+          <Box flexDirection="column">
+            {waiting.length > 0 && <Text dimColor>Waiting for you (wt merge)</Text>}
+            {waiting.map(mergeRow)}
+            {split.urgent.length > 0 && <Text dimColor>Needs you</Text>}
+            {split.urgent.map(controlRow)}
+            {split.others.map(controlRow)}
+            {(state.queue ?? []).length > 0 && <Text dimColor>Queue (wt queue)</Text>}
+            {((state.queue ?? []).length > 0 || (state.planned ?? []).length > 0) && queueLimitsText(state.queueLimits) && (
+              <Text dimColor>{queueLimitsText(state.queueLimits)}</Text>
+            )}
+            {(state.queue ?? []).map(queueRow)}
+            {(state.planned ?? []).length > 0 && (
+              <Box flexDirection="row" flexWrap="wrap">
+                <Text dimColor>Planned (plans/queue) </Text>
+                {allText && queueButton('', 'queue all', allText, 'cyan')}
+              </Box>
+            )}
+            {(state.planned ?? []).map(plannedRow)}
+          </Box>
+        )}
       </Box>
     )
   })

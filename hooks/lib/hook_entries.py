@@ -18,11 +18,11 @@ An entry's steps run in the order listed, in one process:
 A step runs only for its `tools` (exact tool names; None = every tool), its `agents` (agent_type values; None =
 every caller, the main session included) and, with `prompt`, only for a prompt that matches it.
 On PreToolUse the first step that denies ends the entry: later steps, and their writes, never happen for a
-denied call. A step's `policy`: "guard" (an exception denies the call, as hookrun.py did for each hook) or
+denied call. A step's `policy`: "guard" (an exception denies the call) or
 "record" (an exception warns the person once and records a hook-failed event; the other steps go on).
 
-`replaces` names the registrations of the snapshot (hooks/tests/old-registrations.json) a step or registration
-took over, REMOVED the ones dropped and why; hooks/tests/test_hook_entries.py checks that every old
+`replaces` names the registrations of a recorded baseline (a table the tests check, not included in the public version) that a step
+or registration took over, REMOVED the ones dropped and why; a test checks that every recorded
 registration is in one of them.
 """
 
@@ -33,10 +33,8 @@ HOOKS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 HOME_ROOT = os.path.dirname(HOOKS)
 ENTRY_PROGRAM = "hook-entry.py"
 COMMAND = "python3 ~/.claude/hooks/{program}"  # program: its path under hooks/ (<role>/<file>, or hook-entry.py)
-# The snapshot's commands (old-registrations.json, before M1): the same template, every program then a file name
-# in hooks/ itself.
+# The baseline's commands: the same template, every program a file name in hooks/ itself.
 OLD_COMMAND = COMMAND
-OLD_SNAPSHOT = os.path.join(HOOKS, "tests", "old-registrations.json")
 CEILINGS = ("rules", "hook_ceilings_seconds")  # homeconfig: the registry's outer timeouts per gate key
 EVENT_ORDER = ("PreToolUse", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PostToolUse", "SessionStart", "Stop")
 
@@ -45,23 +43,22 @@ DISPATCH = ("Agent", "Task", "SendMessage")
 WRITES = ("Write", "Edit", "NotebookEdit")
 PLAN_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "Agent", "Skill")
 HANDBACK = ("SubagentHandback",)
-HOME_AGENTS = ("home-drafter", "home-verifier")  # skill home-draft SAFETY 3: their Bash deletes nothing
 REPO_CHECK = "python3 ~/.claude/skills/repo-plan/repo-check.py --hook"
 SETTINGS_SOURCE = "settings"
 
 
 def old(source, event, command, matcher=None, condition=None):
-	"""The id of an old registration (oldIds)."""
+	"""The id of a registration (oldIds)."""
 	return f"{source} {event} {matcher or '*'} {condition or '-'} {command}"
 
 
 def cmd(program, *args):
-	"""A settings command of today's layout: program is its path under hooks/."""
+	"""A settings command: program is its path under hooks/."""
 	return " ".join([COMMAND.format(program=program), *args])
 
 
 def oldCmd(program, *args):
-	"""A command as the old snapshot spells it (program: a file name in hooks/ itself)."""
+	"""A command as the recorded baseline spells it (program: a file name in hooks/ itself)."""
 	return " ".join([OLD_COMMAND.format(program=program), *args])
 
 
@@ -138,15 +135,6 @@ ENTRIES = {
 				tools=("Bash",),
 			),
 			step(
-				"home-delete-guard",
-				"module",
-				"bash_guard",
-				[],
-				func="homeDeletes",
-				tools=("Bash",),
-				agents=HOME_AGENTS,
-			),
-			step(
 				"merge-commit-guard",
 				"module",
 				"merge_commit_guard",
@@ -176,6 +164,15 @@ ENTRIES = {
 				[inSettings("PreToolUse", "dispatch-guard.py", "|".join(DISPATCH))],
 				tools=DISPATCH,
 			),
+			# Last: it acts (runs new-worktree.sh outside the sandbox) and then denies, so every guard above has had
+			# its chance to deny the call first and nothing runs for a call a guard refuses.
+			step(
+				"new-worktree",
+				"module",
+				"new_worktree",
+				[],
+				tools=("Bash",),
+			),
 		],
 	},
 	"handback": {
@@ -188,6 +185,16 @@ ENTRIES = {
 				"report_check",
 				[old(fm(a), "PreToolUse", oldCmd("report-check.py"), "SubagentHandback") for a in REPORT_ROLES],
 				agents=REPORT_ROLES,
+			),
+			# Quality before tests: a denying static-gate ends this entry, so the suite never starts for a hand-back
+			# with a function over a shape limit.
+			step(
+				"static-gate",
+				"program",
+				"gates/static-gate.py",
+				[],
+				agents=("developer", "qa"),
+				timeoutKey="static_gate_seconds",
 			),
 			step(
 				"crap-gate",
@@ -237,25 +244,9 @@ ENTRIES = {
 	},
 	"stop": {
 		"event": "SubagentStop",
+		# The records first, the slow gates after them: every step runs (a SubagentStop block doesn't end the entry) and the
+		# records never block, so a gate cut at its timeout can't take them with it.
 		"steps": [
-			step(
-				"crap-gate",
-				"program",
-				"gates/crap-gate.py",
-				[old(fm("developer"), "Stop", oldCmd("crap-gate.py"))],
-				policy="record",
-				agents=("developer",),
-				timeoutKey="developer_gate_seconds",
-			),
-			step(
-				"mutation",
-				"program",
-				"gates/mutation.py",
-				[old(fm("code-reviewer"), "Stop", oldCmd("mutation.py"))],
-				policy="record",
-				agents=("code-reviewer",),
-				timeoutKey="review_handback_seconds",
-			),
 			step(
 				"agent-guard",
 				"module",
@@ -278,6 +269,44 @@ ENTRIES = {
 				[inSettings("SubagentStop", "subagent-budget.py")],
 				func="onSubagentStop",
 				policy="record",
+			),
+			# A SubagentStop block doesn't end the entry, so crap-gate still runs after a denying static-gate here.
+			step(
+				"static-gate",
+				"program",
+				"gates/static-gate.py",
+				[],
+				policy="record",
+				agents=("developer", "qa"),
+				timeoutKey="static_gate_seconds",
+			),
+			step(
+				"crap-gate",
+				"program",
+				"gates/crap-gate.py",
+				[old(fm("developer"), "Stop", oldCmd("crap-gate.py"))],
+				policy="record",
+				agents=("developer",),
+				timeoutKey="developer_gate_seconds",
+			),
+			step(
+				"mutation",
+				"program",
+				"gates/mutation.py",
+				[old(fm("code-reviewer"), "Stop", oldCmd("mutation.py"))],
+				policy="record",
+				agents=("code-reviewer",),
+				timeoutKey="review_handback_seconds",
+			),
+			# Last: the mutation gate's block (the survivors) is the reason the reviewer reads (report_check.py).
+			step(
+				"report-check",
+				"module",
+				"report_check",
+				[],
+				func="onSubagentStop",
+				policy="record",
+				agents=("code-reviewer",),
 			),
 		],
 	},
@@ -375,6 +404,13 @@ ENTRIES = {
 			),
 		],
 	},
+	# No matcher: startup, resume, clear and compact all bring the principle checklists back.
+	"session": {
+		"event": "SessionStart",
+		"steps": [
+			step("principles-context", "module", "principles_context", [], policy="record"),
+		],
+	},
 }
 
 # Settings registrations, in the order the generated hooks object lists them; an "entry" one runs hook-entry.py.
@@ -385,6 +421,15 @@ REGISTRATIONS = [
 		"command": cmd("budget/worker-progress.py"),
 		"async": True,
 		"replaces": [inSettings("PreToolUse", "worker-progress.py")],
+	},
+	{
+		"event": "PreToolUse",
+		"matcher": "Bash",
+		"if": "Bash(git *)",
+		"command": cmd("gates/static-gate.py"),
+		"timeout_key": "static_gate_seconds",
+		"onFailure": "block",
+		"replaces": [],
 	},
 	{
 		"event": "PreToolUse",
@@ -416,13 +461,14 @@ REGISTRATIONS = [
 		"replaces": [inSettings("PostToolUse", "flow-next.py", "Bash", "Bash(git commit *)")],
 	},
 	{"event": "SessionStart", "command": REPO_CHECK, "replaces": [old(SETTINGS_SOURCE, "SessionStart", REPO_CHECK)]},
+	{"event": "SessionStart", "entry": "session"},
 	{"event": "Stop", "command": cmd("worker/worker-stop.py"), "replaces": [inSettings("Stop", "worker-stop.py")]},
 ]
 
 REMOVED = {
-	inSettings("SessionStart", "session-mark.py"): "session-mark.py has no reader since run-record migration step 3 "
-	"(worker-status.py reads runstate.status); archived in M1",
-	inSettings("SessionEnd", "session-mark.py"): "the same program at SessionEnd; archived in M1",
+	inSettings("SessionStart", "session-mark.py"): "session-mark.py has no reader (worker-status.py reads "
+	"runstate.status)",
+	inSettings("SessionEnd", "session-mark.py"): "the same program at SessionEnd",
 }
 
 

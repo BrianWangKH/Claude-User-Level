@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One headless worker run, started by worker-control.py in its own process group.
 # Usage: run-worker.sh <topic> <worktree> <run> <new|resume> <session-id> <minutes> <usd> <agent|""> <prompt>
-# Every decision about the run is hooks/worker/run-steps.py's (migration step 6 of the run record, hooks/lib/runstate.py); this
+# Every decision about the run is hooks/worker/run-steps.py's (hooks/lib/runstate.py); this
 # script starts claude as told, keeps the heartbeat and traps its own exit:
 # - run-steps.py next-invocation names each claude call (the first prompt; after a turn whose first line is
 #   `PHASE: <name>` a /compact and a continue prompt, at most worker_phases_max times, home.json budget read
@@ -16,8 +16,7 @@
 # - Early ends write exit-<run> here: 90 = not logged in, 1 = a home config error (before claude starts).
 # CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = the run's minutes: claude -p otherwise stops background work
 # after 10 minutes of idle waiting (headless docs, "Background tasks at exit"), and a background
-# code-reviewer held at hand-back by the mutation scan (~10 min) was killed with its report
-# (seen in a real run). The run's own limits (worker-budget, --max-budget-usd) apply.
+# reviewer held at hand-back by a gate would be killed with its report. The run's own limits (worker-budget, --max-budget-usd) apply.
 # That ceiling bounds every idle wait, so the wait after the run's final turn (its STATUS line) has its own
 # bound: each worker call (not the wrapper's /compact) gets a watcher, `run-steps.py watch`, which ends claude
 # once worker-stop.py's record of its STATUS turn is ending_idle_max_seconds old (budget run_state; a pause or a
@@ -29,7 +28,7 @@
 # for the repository's other worktrees (run-steps.py reconcile --all --exclude <this worktree>, in its own session
 # with default signal handling, its output in the run's stderr log only: nothing it does reaches the beats or the
 # worker; reconcile_others); the EXIT trap stops that loop, writes the wrapper's own exit
-# (and the run's, on an early way out the shell sees), then compares the record's story with today's files
+# (and the run's, on an early way out the shell sees), then compares the record's story with the run files
 # (status-diverged, once per difference). A record write that fails is reported once and never changes the run.
 # A wrap-up that crashes ends the run wrapup-failed (run-steps.py); one killed before it could write that leaves the
 # run's exit unwritten: the run then reads as an orphan (its wrapper exited before the wrap-up ended). Either way
@@ -44,7 +43,7 @@
 # left of it, and a start-up step the stop's signal ended is never read as not logged in or a config error: the run
 # goes to next-invocation, which starts no claude after a stop, and ends stopped through the wrap-up.
 # The whole body is the function main, called on the last line, so overwriting this file while a wrapper runs
-# (applying a home change) can't feed the running shell new lines: bash has read all of it before main runs.
+# (updating the installed files) can't feed the running shell new lines: bash has read all of it before main runs.
 set -u
 
 on_signal() {  # $1 INT or TERM: the run was stopped; the child gets the signal too (also when only this pid got it)
@@ -89,7 +88,7 @@ stop_heartbeat() {
   fi
 }
 
-on_exit() {  # every way out the shell sees: the record's exit, then the comparison with today's files
+on_exit() {  # every way out the shell sees: the record's exit, then the comparison with the run files
   local status=$?
   stop_heartbeat
   if [ -n "${steps:-}" ] && [ -d "${runs:-}" ]; then

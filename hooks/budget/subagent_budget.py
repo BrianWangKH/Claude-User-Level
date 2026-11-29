@@ -10,14 +10,10 @@ SubagentStart: claim the budget dispatch_guard.py parsed from the dispatch promp
 PreToolUse (subagents only): deny the tool call once the round has used budget_headroom_factor (home.json budget)
   times its time or USD -> stop and report CHECKPOINT. The budget is the estimate of the work; the
   agent aims to finish within it and the headroom lets a modest overrun finish, so the history records
-  the real need instead of a round cut at 80% of a mean estimate (17-18 of 33 replayed
-  rounds stopped that way). The old "phase" (checkpoint / full) is stored but no longer read.
+  the real need. The "phase" (checkpoint / full) is stored but not read.
   SubagentHandback (the tool a background subagent returns its report with) is always allowed: it
-  is the way out, and denying it only makes the agent retry and burn requests (seen: two
-  denied handbacks, then the agent ended its turn, SubagentStop deleted the state, and the third
-  handback passed only through the no-state branch below).
-  No state for the agent (seen in practice: a resumed round's tool calls all got "no budget state";
-  likely a late SubagentStop from the previous round deleting the new round's state): start a
+  is the way out, and denying it only makes the agent retry and burn requests.
+  No state for the agent (a late SubagentStop of the previous round can delete the new round's state): start a
   time-only default round instead of denying, so the round can still work and report.
 Every event is appended to .hook-only/budget/events.jsonl to diagnose such cases.
 

@@ -1,19 +1,18 @@
-"""Wrap-up step time limits from history (worker self-repair stage 3c): how long a step may run before it is ended
-(run-steps.py) or told as slow (the merge, which is never ended), from how long the same step took in this
-repository's earlier runs, never a fixed time.
+"""Merge-slow baseline from history: how long the merge step took in this repository's
+earlier runs, used only to tell a merge as slow (run-steps.py; the merge is never ended). A step's own time limit,
+the only one that ends it, is its step_limit_default_seconds (defaultLimit): each step's program enforces its own
+timeouts, so the runner's limit is a lenient backstop that history must not shorten.
 
 limitOf(samples, name, limits) is the rule (pure): the newest step_limit_history_count samples (seconds, newest
 first by end time); with fewer than step_limit_min_samples_count of them, the step's default
-(step_limit_default_seconds, lenient on purpose: one or two quick runs must not make a later normal one look hung);
-otherwise their median x step_limit_factor. No floor: only the sample count guards a short limit. All in budget
-run_state (home.json; config/local.json may override them).
-Samples (stepSamples): the last attempt of each run's step that ended done, ended_at minus started_at, from the run
-records of every linked worktree of the main checkout (`git worktree list`) and of every archived topic
-(<main>/.hook-only/archive/<topic>/, a real directory; a symlink there is skipped). The finish step's samples come
-from the archive's finish.json files instead (auto-finish.py's own started_at and ended_at, a finish that removed
-the worktree), since run-steps.py only starts auto-finish.py detached. A record or file that can't be read gives
-no sample (the default then covers it: a lenient limit, never a short one).
-Reads: run records and finish.json files of the main checkout's worktrees and archive. Writes: nothing.
+(step_limit_default_seconds); otherwise their median x step_limit_factor. No floor: only the sample count guards a
+short value. All in budget run_state (home.json; config/local.json may override them).
+Samples (stepSamples): the last attempt of each run's step that ended done (and, for a step listed in
+step_limit_sample_outcomes, with an outcome in its list: a refused merge is not a merge), ended_at minus started_at,
+from the run records of every linked worktree of the main checkout (`git worktree list`) and of every archived topic
+(<main>/.hook-only/archive/<topic>/, a real directory; a symlink there is skipped). A record that can't be read
+gives no sample.
+Reads: run records of the main checkout's worktrees and archive. Writes: nothing.
 Fails: open toward lenient — whatever can't be read lowers the sample count, which only ever leads to the default.
 """
 
@@ -23,12 +22,9 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
+import homeconfig  # noqa: E402
 import hookio  # noqa: E402
 import runstate  # noqa: E402
-import statefile  # noqa: E402
-
-FINISH = "finish"
-FINISH_RECORD = "finish-record"
 
 
 def secondsOf(item):
@@ -72,49 +68,54 @@ def checkoutsOf(mainDir):
 	return roots
 
 
-def recordSamples(roots, name):
-	"""[(ended_at, seconds)] of step name's done last attempts in every run record under roots."""
+def countsAsSample(name, step, limits):
+	"""True when step (a record's step dict) is a done step whose outcome step_limit_sample_outcomes lets count."""
+	if step.get("state") != "done":
+		return False
+	listed = (limits.get("step_limit_sample_outcomes") or {}).get(name)
+	return listed is None or (isinstance(listed, list) and step.get("outcome") in listed)
+
+
+def recordSamples(roots, name, limits=None):
+	"""[(ended_at, seconds)] of step name's counting last attempts in every run record under roots."""
+	limits = limits or runstate.settings()
 	samples = []
 	for root in roots:
 		records, _legacy = runstate.runNumbers(root)
 		for run in sorted(records):
 			record, _problem = runstate.readRecord(root, run)
 			step = ((record or {}).get("steps") or {}).get(name) or {}
-			found = secondsOf(step) if step.get("state") == "done" else None
+			found = secondsOf(step) if countsAsSample(name, step, limits) else None
 			if found:
 				samples.append(found)
 	return samples
 
 
-def finishSamples(mainDir):
-	"""[(ended_at, seconds)] of every archived finish.json whose finish removed the worktree."""
-	samples = []
-	archive = runstate.archiveOf(mainDir, "")
-	try:
-		names = sorted(n for n in os.listdir(archive) if n.endswith(".finish.json"))
-	except OSError:
-		return samples
-	for name in names:
-		topic = name[: -len(".finish.json")]
-		try:
-			data = statefile.read(str(mainDir), FINISH_RECORD, topic) or {}
-		except (statefile.StateError, OSError, ValueError):
-			continue
-		found = secondsOf(data) if (data.get("steps") or {}).get("remove") == "removed" else None
-		if found:
-			samples.append(found)
-	return samples
-
-
-def stepSamples(mainDir, name):
+def stepSamples(mainDir, name, limits=None):
 	"""The samples of step name in the main checkout's repository (module doc); [] without a main checkout."""
 	if not mainDir or not os.path.isdir(str(mainDir)):
 		return []
-	if name == FINISH:
-		return finishSamples(mainDir)
-	return recordSamples(checkoutsOf(mainDir), name)
+	return recordSamples(checkoutsOf(mainDir), name, limits)
 
 
-def stepLimit(mainDir, name, limits=None):
-	"""(seconds, basis) for step name now (limitOf over stepSamples)."""
-	return limitOf(stepSamples(mainDir, name), name, limits or runstate.settings())
+def defaultLimit(name, limits=None):
+	"""(seconds, basis) of step name's time limit: its step_limit_default_seconds. KeyError when it is absent."""
+	seconds = (limits or runstate.settings())["step_limit_default_seconds"][name]
+	return seconds, f"the default {seconds / 60:.0f} min (step_limit_default_seconds)"
+
+
+HISTORY_ERRORS = (OSError, KeyError, TypeError, ValueError, homeconfig.ConfigError)
+
+
+def mergeSlowLimit(mainDir, limits=None):
+	"""(seconds, basis) after which a running merge is told as slow; never raises. History unreadable -> the
+	default; the default unreadable too -> (None, why): no slow alert."""
+	try:
+		limits = limits or runstate.settings()
+		return limitOf(stepSamples(mainDir, "merge", limits), "merge", limits)
+	except HISTORY_ERRORS as error:
+		try:
+			seconds, _basis = defaultLimit("merge", limits)
+		except HISTORY_ERRORS:
+			return None, f"step_limit_default_seconds unreadable ({type(error).__name__}: {error})"
+		return seconds, f"the default {seconds / 60:.0f} min (merge history unreadable: {error})"

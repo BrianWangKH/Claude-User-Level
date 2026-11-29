@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """UserPromptSubmit hook: launch, resume and stop headless worktree workers.
 
-Config mode TEST (hooks/lib/config_mode_guard.py): no worker starts outside a rehearsal repo (launch, resume,
+Config mode TEST (hooks/lib/config_mode_guard.py): no worker starts outside a repo of the flow harness
+(not included in the public version) (launch, resume,
 a queue start or tick, auto-start; start_run refuses as the last line), and every wt answer ends with the mode's
 line while it isn't DEV.
 
 Prompts (typed in the planning session, main checkout):
   wt launch <topic>   first run: new session id, prompt "/feature-flow <topic>"
   wt resume <topic>   resume the recorded session: "re-read the plan, continue"; also lifts the
-                      worktree's agent-guard HOLD (the user decided after the ALERT). In merge mode
+                      worktree's agent-guard ALERT, HOLD and NOTICE (the user decided after them), printing each with
+                      its first line and logging it in agent-guard/guard.log. In merge mode
                       (below) the prompt sends the session to feature-flow merge.md instead. Every
                       decision reads hooks/lib/runstate.py status with the pid check this hook can make
                       (runstate.verifyProcess: the recorded wrapper pid, its command line names
@@ -23,8 +25,8 @@ Prompts (typed in the planning session, main checkout):
                       with no end whose wrapper died): when the check finds the wrapper gone, wt resume
                       closes the run first (runstate.closeVerifiedOrphan: orphan.confirmed_at and a
                       run-orphaned event, exit orphan-closed, unfinished wrap-up steps abandoned, never a
-                      merge), then starts the next run; a run with only today's files has no record to
-                      close, and the new run ends it (the legacy adapter reads a run with a later one as
+                      merge), then starts the next run; a run recorded without a run record has no record to
+                      close, and the new run ends it (legacyRecord reads a run with a later one as
                       ended). An orphan whose worker ended `STATUS: done` with wrap-up steps left
                       (runstate.wrapupLeft) is neither closed nor resumed: the refusal names the
                       `run-steps.py wrapup` command that finishes it. When the check can't confirm it gone
@@ -51,7 +53,7 @@ Prompts (typed in the planning session, main checkout):
   wt status [<topic>]  what each topic's run is doing (every topic wt_topics.topics lists, or the one named):
                       runstate.agent per topic, with the pid check this hook can make outside the sandbox
                       (runstate.verifyProcess: a suspected orphan whose wrapper is gone reads confirmed, a live
-                      one with a stale heartbeat keeps its phase). Display only (migration step 3): it decides
+                      one with a stale heartbeat keeps its phase). Display only: it decides
                       and writes nothing; the prompt reaches the model with the views as context, so it can
                       answer the person
   wt merge <topic>    the person's approval of a refused automatic merge (local mode; the pane's `merge`
@@ -73,9 +75,9 @@ Prompts (typed in the planning session, main checkout):
                       this topic and run is refused ("already being approved": status "approving", the
                       approval no merge decision is newer than, and its pid checked); a record whose process
                       is gone is stale and replaced. run-steps.py removes the record when its steps end
-                      (wt_controls.releaseApproval); the pane reads it (wt_controls.py "approving"). Before,
-                      merge-<run>.json kept saying refused for the minutes the tests took, so a second press
-                      started a second auto-merge
+                      (wt_controls.releaseApproval); the pane reads it (wt_controls.py "approving"). merge-<run>.json
+                      keeps saying refused for the minutes the tests take, so a record per run stops a second press
+                      from starting a second auto-merge
   wt reconcile [<topic>] [--dry-run]
                       the reconciler (run-steps.py reconcile <worktree>|--all [--dry-run], outside the sandbox:
                       hooks/worker/reconciler.py): per worktree its latest run's class (nothing, hands-off,
@@ -98,7 +100,7 @@ Prompts (typed in the planning session, main checkout):
                       under the run record's
                       lock `run-steps.py wrapup <worktree> <run> --topic <topic> --continue-stopped` starts
                       detached with WT_MAIN_DIR (the record's claude.exit_code decides its steps; a stop of
-                      the wrap-up no longer skips them, a stop of claude's part still does). Its merge step
+                      the wrap-up does not skip them, a stop of claude's part does). Its merge step
                       goes through auto-merge.py's own rules, which refuse an orphan and a stopped run; the
                       run then ends, and the answer says the next step is `wt merge <topic>` (for a stop
                       during the wrap-up the person's approval passes the stop: runstate.WRAPUP_STOP). When
@@ -117,8 +119,8 @@ the main checkout, written by the planning session before each launch/resume:
   minutes and est_usd are the corrected estimates for this run (minutes with the hook-wait reserve
   cost-history.py estimate branch adds). The limits sit budget_headroom_factor (home.json budget) above
   them: minutes x headroom goes to run-worker.sh (CLAUDE_WORKER_MINUTES for worker_budget.py and
-  dispatch_guard.py, and the background wait ceiling), est_usd x headroom is --max-budget-usd. An older
-  file with "usd" (the cap itself) still works for the USD. "agent" optional; "session_id" only to
+  dispatch_guard.py, and the background wait ceiling), est_usd x headroom is --max-budget-usd. "usd"
+  (the cap itself) is accepted for the USD. "agent" optional; "session_id" only to
   adopt a session started by hand.
   "flow": "scripted" (optional, logic / wiring / small fix): launch runs `flow-next.py init`, which writes the
   first .hook-only/flow/next.md, and the prompt becomes SCRIPTED_PROMPT (feature-flow scripted.md). An automatic
@@ -128,9 +130,11 @@ the main checkout, written by the planning session before each launch/resume:
   (`flow-next.py off`) and continue in the written flow.
   "mode": "merge" (cost-history.py estimate branch --merge prints it; skill pr-conflict) makes the
   resume a merge run: the same session, which built the branch and was compacted to a summary when its
-  last run ended, merges origin's default branch by feature-flow merge.md. The state file keeps the
-  mode, so every later resume of the topic stays in merge.md even when a re-estimate leaves the key
-  out (the class flow ended before the PR); launch refuses it (no session to merge with).
+  last run ended, merges origin's default branch by feature-flow merge.md. Merge mode is a fact about the
+  branch: a request (the estimate's or the state's "mode": "merge", or an auto-merge decision) sends the
+  session to merge.md only while the branch lacks the integration branch (branchLacksIntegration, auto-merge's
+  condition 4); once it contains it the state's mode is cleared and the normal prompt is used. A resume
+  with no request never asks. launch refuses a request (no session to merge with).
 The estimate is recorded per run in <worktree>/.hook-only/runs/est-<n>.json, where run-result.py
 and cost-history.py import read it.
 State goes to <main>/.hook-only/workers/<topic>.json (agents can't write there).
@@ -159,7 +163,7 @@ Automatic resume (command line, not a prompt):
     resume typed by the user resets it, as for auto_resumes) and a fixed budget,
     worker_auto_merge_minutes / _usd: a merge run's size is the conflicts', which nothing knows before
     the merge. Writes auto-<run>.json with "decision": "merge" and starts auto-start, which resumes the
-    session in merge mode (MERGE_PROMPT); the mode stays in the state, as for a merge the user started.
+    session in merge mode (MERGE_PROMPT) while the branch lacks the integration branch (else AUTO_PROMPT).
   worker-control.py auto-fix <worktree> <topic> <run>
     run-steps.py's next step calls it when the real data shows a `STATUS: done` run wrong (merge-<run>.json
     "fix_run":
@@ -167,18 +171,19 @@ Automatic resume (command line, not a prompt):
     state's auto_fixes, below worker_auto_fix_max; reset by a run the user starts). The budget is the model's:
     `cost-history.py estimate branch <type/scope> <class> worker_auto_fix_usd worker_auto_fix_minutes --fix` in
     the main checkout (the raw guess corrected by the history of earlier fix runs, plus one round's gate wait for
-    each gated agent the class dispatches; the worktree's history copy when the main checkout has none yet). Writes auto-<run>.json "decision": "fix" and
+    each gated agent the class dispatches; the worktree's history copy when the main checkout has none). Writes auto-<run>.json "decision": "fix" and
     starts auto-start, which resumes the session with FIX_PROMPT: the worker reads the findings from
     runs/verify-<run>.json and runs/verifier-<run>.json and handles them as review findings.
-  A refused auto-merge or auto-fix is an event of kind "refused" (wt_events.py): auto-merge.py recorded the
-  refusal as "retry", which the person doesn't act on, so this is where it reaches them.
-  Since migration step 5 of the run record each of the three also needs the run record to agree with today's file
+  A refused auto, auto-merge or auto-fix is an event of kind "refused" (wt_events.py): the run waits for the
+  person (a `STATUS: blocked` run for auto; for the other two auto-merge.py recorded the refusal as "retry",
+  which the person doesn't act on), so this is where it reaches them.
+  Each of the three also needs the run record to agree with the file
   it read (auto: the record's dispatch_stop has the same minutes and USD as auto-resume-<run>.json; auto-merge,
   auto-fix: the record's steps.merge carries merge_run / fix_run like merge-<run>.json); a run without a usable
   record, or a record that differs, refuses with the reason (auto-<run>.json "refused").
   worker-control.py auto-start <worktree> <topic> <run>
     waits for run <run>'s wrapper to exit (a "refused" event when it still runs after 180 s), checks that nothing else started meanwhile and that the run record's
-    steps.next holds the decision of auto-<run>.json (migration step 5; otherwise a "refused" event and nothing
+    steps.next holds the decision of auto-<run>.json (otherwise a "refused" event and nothing
     starts), and resumes the
     session with the decision's minutes and USD as the run's estimate (limits budget_headroom_factor above, as
     always) and AUTO_PROMPT (MERGE_PROMPT in merge mode, FIX_PROMPT for a fix run). The main checkout comes
@@ -191,18 +196,18 @@ worktree's plans/<topic>.md to <main>/.hook-only/approved/<topic>.md. Starting t
 of the plan as it stands; automatic runs never refresh it, so a plan the worker edits later never becomes its
 own acceptance test. verifier.py gives that copy to the verifier.
 
-The run record (hooks/lib/runstate.py, migration step 2: dual write): every file this hook writes in runs/ is
+The run record (hooks/lib/runstate.py): every file this hook writes in runs/ is
 also written into the run's record, after the file and through runstate.dualWrite, so a record write that
 fails is reported once (a hook-failed event in the worktree) and changes nothing here: est-<run>.json -> the
 record itself (who started it: person, queue, auto-resume, auto-merge, auto-fix; purpose, prompt kind, flow,
 estimate, launch); the state's pid -> process (the wrapper's facts for verifyProcess); stopped-<run> -> stop;
-auto-<run>.json -> steps.next (read back from the file, as the legacy adapter reads it); approve-<run>.json ->
+auto-<run>.json -> steps.next (read back from the file, as the file-based reader reads it); approve-<run>.json ->
 approve. A wrapper that can't be started (Popen fails) ends the
-record launch-failed; the error still goes on as before. Every program started detached for a run (the wrapper,
+record launch-failed; the error goes on. Every program started detached for a run (the wrapper,
 auto-start, `wt merge`'s and `wt wrapup`'s run-steps.py) has its output appended to that run's
-runs/stderr-<run>.log (runLog), never dropped. Since migration step 4 every decision here reads
-runstate.status (the record where one exists, else today's files through the legacy adapter), and a new run's
-number is runstate.nextRun (records and today's files, est- included).
+runs/stderr-<run>.log (runLog), never dropped. Every decision here reads
+runstate.status (the record where one exists, else the run files through legacyRecord), and a new run's
+number is runstate.nextRun (records and the run files, est- included).
 """
 import contextlib
 import fcntl
@@ -222,6 +227,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
 import clock  # noqa: E402
 import config_mode_guard  # noqa: E402
+import launch_guard  # noqa: E402
 import homeconfig  # noqa: E402
 import runstate  # noqa: E402
 import statefile  # noqa: E402
@@ -260,8 +266,8 @@ SCRIPTED_AUTO_PROMPT = (
     "budget (dispatch-guard); nothing was decided in between. Load your rules with one Bash call, "
     "`cat ~/.claude/skills/feature-flow/scripted.md`, then Read .hook-only/flow/next.md and make that call."
 )
-FLOW_NEXT = Path.home() / ".claude/hooks/worker/flow-next.py"
-RUN_RESULT = Path.home() / ".claude/skills/repo-plan/run-result.py"
+FLOW_NEXT = Path(__file__).resolve().parent / "flow-next.py"  # this tree's own, the same directory once applied
+RUN_RESULT = "bash ~/.claude/scripts/run-result.sh"  # the command a session runs: the scripts/ entry point, home as `~`
 RUN_STEPS = Path(__file__).resolve().parent / "run-steps.py"  # `wt merge`: the merge step and what follows it
 MERGE_PROMPT = (
     "Merge mode: this branch conflicts with the integration branch (origin's default branch, or the local "
@@ -306,8 +312,15 @@ def done(context=None, block=None):
 alive = wt_controls.alive
 
 
-def is_our_wrapper(pid, topic):
-    return wt_controls.isOurWrapper(pid, topic, WRAPPER)
+def is_our_wrapper(pid, topic, ticks=None):
+    return wt_controls.isOurWrapper(pid, topic, WRAPPER, ticks=ticks)
+
+
+def recordedTicks(worktree, run, pid):
+    """The start ticks the run's record holds for the wrapper pid (runstate.recordSpawned); None when the record
+    names another pid or none."""
+    process = (runstate.readRecord(str(worktree), run)[0] or {}).get("process") or {}
+    return process.get("start_ticks") if process.get("wrapper_pid") == pid else None
 
 
 def scripted(worktree):
@@ -396,10 +409,14 @@ def start_run(main_dir, worktree, topic, state_file, mode, session_id, prompt, m
     """Write est-<run>.json, start run-worker.sh in its own process group, write the state. Returns (run, pid).
     launch: {"started_by", "prompt_kind", "by_run"?} for the run record (module doc, "The run record").
     Every caller checks config_mode_guard.refusal first and answers it; here it is the last line, a ConfigError
-    before anything is written."""
+    before anything is written. The same for launch_guard.refusal (uncommitted .claude/ or .mcp.json in the worktree:
+    a worker would load them), which wt launch, wt resume and auto_start ask first."""
     refused = config_mode_guard.refusal(main_dir)
     if refused:
         raise homeconfig.ConfigError(refused)
+    unsafe = launch_guard.refusal(worktree)
+    if unsafe:
+        raise homeconfig.ConfigError(unsafe)
     integration = homeconfig.flowMode(str(worktree))  # a ConfigError before anything is written
     runs = worktree / ".hook-only" / "runs"
     runs.mkdir(parents=True, exist_ok=True)
@@ -424,7 +441,7 @@ def start_run(main_dir, worktree, topic, state_file, mode, session_id, prompt, m
                 cwd=worktree, start_new_session=True, env={**os.environ, "WT_MAIN_DIR": str(main_dir)},
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     except OSError as error:
-        # The record says the launch failed; the error goes on exactly as before (no exit file today).
+        # The record says the launch failed; the error goes on (no exit file is written for it).
         runstate.dualWrite(str(worktree), SOURCE, runstate.recordLaunchFailed, run, f"{type(error).__name__}: {error}")
         raise
     state_file.write_text(json.dumps({
@@ -452,6 +469,7 @@ def auto(worktree, topic, run):
     def refuse(reason):
         decision.write_text(json.dumps({"run": run, "decision": "refused", "reason": reason}))
         runstate.dualWrite(str(worktree), SOURCE, runstate.recordStepFromFile, run, "next")
+        refused_event(topic, "resume", reason)
         sys.exit(0)
 
     main_dir = Path(os.environ.get("WT_MAIN_DIR") or "/nonexistent")
@@ -503,8 +521,8 @@ def runFacts(mainDir, worktree, topic, run, refuse):
 
 
 def recordedFact(status, run, key, refuse):
-    """A fact of the run record that an automatic run's start needs (migration step 5: the record must agree with
-    today's file it was written with); refuse(reason) for a run without a usable record."""
+    """A fact of the run record that an automatic run's start needs (the record must agree with
+    the file it was written with); refuse(reason) for a run without a usable record."""
     if status["phase"] == "unknown" or status["source"] != "record":
         refuse(f"run {run} has no usable run record ({status.get('error') or 'none'}): no automatic run")
     return status[key]
@@ -519,7 +537,7 @@ def mergeFlag(status, run, flag, refuse):
 
 
 def recordedNextDiffers(mainDir, worktree, topic, run, decision):
-    """Why auto-start must not start the decided run (migration step 5), None when the run record's next step holds
+    """Why auto-start must not start the decided run, None when the run record's next step holds
     the same decision as auto-<run>.json: a run without a usable record, or another next step."""
     try:
         status = runstate.status(str(mainDir), topic, root=str(worktree), run=run)
@@ -534,7 +552,7 @@ def recordedNextDiffers(mainDir, worktree, topic, run, decision):
 
 
 def refused_event(topic, what, reason):
-    """auto-merge.py recorded a refusal the flow handles ("retry"); when the flow can't, the person must know."""
+    """The flow can't start the follow-up run it was asked for: the person must know."""
     main_dir = os.environ.get("WT_MAIN_DIR")
     if main_dir:
         import wt_events
@@ -658,6 +676,62 @@ def autoStartTold(worktree, topic, run):
         sys.exit(1)
 
 
+def branchLacksIntegration(worktree):
+    """True when the branch doesn't contain the integration branch (the test of auto-merge condition 4); False
+    when there is no integration branch. A ConfigError when it or git can't say."""
+    integration = homeconfig.integrationBranch(str(worktree))
+    if integration is None:
+        return False
+    result = subprocess.run(["git", "-C", str(worktree), "merge-base", "--is-ancestor", integration, "HEAD"],
+                            capture_output=True, text=True)
+    if result.returncode not in (0, 1):
+        raise homeconfig.ConfigError(f"git merge-base --is-ancestor {integration} HEAD failed: {result.stderr.strip()}")
+    return result.returncode == 1
+
+
+def liftGuardItems(worktree):
+    """The person's resume lifts every pending agent-guard item (ALERT, HOLD, NOTICE): removes the file and keeps
+    its whole text in guard.log, one line per item (worker-status.py reads that log by lines, so the text's line
+    breaks are written as \\n and a backslash as \\\\). Returns the `lifted <NAME>: <first line>` lines for the
+    answer, each after a newline: the answer is relayed through the conversation, the whole text is in the log
+    (and, before the lift, in the pane)."""
+    guard = worktree / ".hook-only" / "agent-guard"
+    answer = []
+    for name in ("ALERT", "HOLD", "NOTICE"):
+        item = guard / name
+        if not item.is_file():
+            continue
+        text = "\n".join(line.rstrip() for line in item.read_text(encoding="utf-8", errors="replace").strip().splitlines())
+        item.unlink()
+        text = text or "(empty)"
+        answer.append(f"\nlifted {name}: {text.splitlines()[0].strip() or '(empty)'}")
+        logged = text.replace("\\", "\\\\").replace("\n", "\\n")
+        with open(guard / "guard.log", "a", encoding="utf-8") as log:  # [:19]: agent-guard's own log has no offset
+            log.write(f"{clock.isoNow()[:19]} lifted by wt resume {name}: {logged}\n")
+    return "".join(answer)
+
+
+def autoMergeRun(worktree, topic, record, state):
+    """Whether the automatic start is a merge run: asked for (the record's merge decision or the state's mode) and not
+    a fix, and the branch lacks the integration branch. None when that can't be read (the refusal is recorded)."""
+    asked = (record.get("decision") == "merge" or state.get("mode") == "merge") and record.get("decision") != "fix"
+    try:
+        return branchLacksIntegration(worktree) if asked else False
+    except homeconfig.ConfigError as error:
+        refused_event(topic, "merge", f"no automatic merge run: the integration branch can't be read ({error}); "
+                                      "nothing started")
+        return None
+
+
+def resumeMerge(worktree, topic, requested):
+    """Whether a resume is a merge run: requested and the branch lacks the integration branch; a block (the answer
+    ends) when that can't be read."""
+    try:
+        return branchLacksIntegration(worktree) if requested else False
+    except homeconfig.ConfigError as error:
+        done(block=f"{topic}: the integration branch can't be read ({error}); nothing was started")
+
+
 def auto_start(worktree, topic, run):
     runs = worktree / ".hook-only" / "runs"
     main_dir = Path(os.environ["WT_MAIN_DIR"])
@@ -667,18 +741,26 @@ def auto_start(worktree, topic, run):
     if refused:
         refused_event(topic, "start", refused)
         return
+    ticks = recordedTicks(worktree, run, state.get("pid"))
     for _ in range(360):
-        if not (state.get("pid") and alive(state["pid"]) and is_our_wrapper(state["pid"], topic)):
+        if not (state.get("pid") and alive(state["pid"]) and is_our_wrapper(state["pid"], topic, ticks)):
             break
         time.sleep(0.5)
     else:
-        refused_event(topic, "start", f"run {run}'s wrapper (pid {state.get('pid')}) still ran after 180 s; "
-                                      "nothing started")
+        pid = state.get("pid")
+        refused_event(topic, "start", f"run {run}'s wrapper (pid {pid}) still ran after 180 s (or its command line "
+                                      f"can't be read to tell); nothing started. Way out: once process {pid} has "
+                                      f"ended (end it yourself with `kill {pid}` if it is not the wrapper), start the "
+                                      f"next run with `wt resume {topic}`")
         return
     state = json.loads(state_file.read_text())
     if state.get("run") != run:
         refused_event(topic, "start", f"the wt state names run {state.get('run')}, not {run}: another run started "
                                       "meanwhile; nothing started")
+        return
+    unsafe = launch_guard.refusal(worktree)  # the worktree may have changed while this waited
+    if unsafe:
+        refused_event(topic, "start", f"{unsafe}; nothing started")
         return
     record = json.loads((runs / f"auto-{run}.json").read_text())
     differs = recordedNextDiffers(main_dir, worktree, topic, run, record.get("decision"))
@@ -695,8 +777,11 @@ def auto_start(worktree, topic, run):
         config = {}
     merging = record.get("decision") == "merge"
     fixing = record.get("decision") == "fix"
+    merge = autoMergeRun(worktree, topic, record, state)
+    if merge is None:
+        return
     counts = {key: int(state.get(key, 0)) for key in ("auto_resumes", "auto_merges", "auto_fixes")}
-    resumeScripted = not fixing and not merging and state.get("mode") != "merge" and scripted(worktree)
+    resumeScripted = not fixing and not merge and scripted(worktree)
     if not resumeScripted:
         scripted_off(worktree)
     if fixing:
@@ -706,7 +791,6 @@ def auto_start(worktree, topic, run):
         counts["auto_fixes"] += 1
         launch = {"started_by": "auto-fix", "prompt_kind": "fix"}
     else:
-        merge = merging or state.get("mode") == "merge"
         kind = keep = {"mode": "merge"} if merge else {}
         prompt = (MERGE_PROMPT if merge else SCRIPTED_AUTO_PROMPT if resumeScripted else AUTO_PROMPT).format(topic=topic)
         counts["auto_merges" if merging else "auto_resumes"] += 1
@@ -762,7 +846,7 @@ def queue_command(prompt, main_dir):
 
 
 def statusCommand(topic, mainDir):
-    """`wt status [<topic>]` (module doc): display only, nothing decides on it (new code: camelCase, H2)."""
+    """`wt status [<topic>]` (module doc): display only, nothing decides on it."""
     topics = [topic] if topic else wt_topics.topics(mainDir)
     if not topics:
         done(context="status: no topic has a worktree, an estimate or a wt state")
@@ -775,8 +859,7 @@ def statusCommand(topic, mainDir):
 
 
 def reconcileCommand(topic, dryRun, mainDir):
-    """`wt reconcile [<topic>] [--dry-run]` (module doc): run-steps.py reconcile, its result as context (new code:
-    camelCase, H2)."""
+    """`wt reconcile [<topic>] [--dry-run]` (module doc): run-steps.py reconcile, its result as context."""
     target = str(wt_topics.worktreeOf(mainDir, topic)) if topic else "--all"
     # From the main checkout: run-steps.py finds it there (the repository holding the worktree or the cwd).
     out = subprocess.run([sys.executable, str(RUN_STEPS), "reconcile", target] + (["--dry-run"] if dryRun else []),
@@ -788,15 +871,23 @@ def reconcileCommand(topic, dryRun, mainDir):
                  f"sandbox; relay it; {what}):\n\n" + out.stdout.strip())
 
 
-def is_approving(pid, script, topic, run):
+def is_approving(pid, script, topic, run, procDir="/proc", approve=None):
     """Whether pid is a live `run-steps.py step <worktree> <run> merge --topic <topic> --person` (module doc,
-    wt merge)."""
+    wt merge). A command line still unreadable after runstate.readArgvs' window (the pid recorded right after Popen
+    reads an empty one for a few ms; so does a read error other than gone) is decided by the run record's approve
+    (approve: its start_ticks, the same process or not), else None, "can't tell" (a second approval is never
+    started on top of a first), until the merge step's time limit and kill grace have passed since approve's
+    started_at (an approval can't still run then): False. None also when started_at isn't recorded."""
     if not isinstance(pid, int) or not alive(pid):
         return False
-    try:
-        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-    except OSError:
-        return False
+    argv = runstate.readArgv(pid, procDir)
+    if argv is None:
+        approve = approve or {}
+        same = runstate.sameStart(pid, approve.get("start_ticks"), procDir)
+        if same is not None:
+            return same
+        limit = runstate.settings()["step_limit_default_seconds"]["merge"]
+        return False if runstate.pastStepLimit(approve.get("started_at"), limit) else None
     return script.encode() in argv and topic.encode() in argv and str(run).encode() in argv
 
 
@@ -818,27 +909,76 @@ def startSteps(argv, mainDir, worktree, run):
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log)
 
 
+def cantTellWhy(process, noPid="no pid recorded, or /proc can't be read", mayRun=False, estimate=None, kind=None):
+    """Why the run's wrapper was not confirmed gone, and the way out (every refusal that says it carries both). noPid
+    without a recorded wrapper pid. Else by kind (wrapperCheck): "runs": the wrapper runs (it clears when it ends);
+    "empty": its command line reads empty and no start time is recorded to tell by (a record without start ticks), taken as gone once
+    runstate.runLimitAt has passed, or when the process ends; "error": the command line can't be read (an error other
+    than gone), no time outlet; "notours": the pid verified as not this run's wrapper but status has not
+    confirmed the run gone; None: not known (mayRun: it may simply still run). The person's own way out is always
+    there: end the process (`kill`, a restart changes the boot id and reads gone); with no pid recorded, only the
+    restart."""
+    pid = process.get("wrapper_pid")
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return (f"{noPid}; way out: there is no process to end, so if no worker of this run runs, restart the machine "
+                "(the boot id changes, then its status reads the wrapper gone)")
+    if kind == "runs":
+        return f"process {pid} still runs; this clears when that process ends"
+    if kind == "notours":
+        return (f"process {pid} is not this run's wrapper (its command line or start time differs), but its status has "
+                f"not confirmed the run gone; way out: restart the machine (the boot id changes, then its status "
+                f"reads the wrapper gone), or end process {pid} yourself (`kill {pid}`) if it is in the way")
+    why = f"can't read process {pid}'s command line, and its start time isn't recorded to tell by"
+    if mayRun:
+        why = f"process {pid} still runs, or {why}"
+    limit = runstate.runLimitAt(process, estimate) if kind != "error" else None
+    way = f"end process {pid} yourself (`kill {pid}`) or restart the machine, then it reads gone"
+    if limit is not None:
+        way = f"it is taken as gone after {clock.isoOf(limit)} (the run's cap and its steps' limits), or " + way
+    return f"{why}; way out: {way}"
+
+
+def wrapperCheck(topic, status, procDir="/proc"):
+    """(how, kind): how is "gone" when the run's wrapper is confirmed gone (an orphan's is checked by status
+    (pidAlive); a run that ended has an exit, so it is checked here: its wrapper exits right after the wrap-up) or
+    "past-limit" when its command line stays unreadable with no start ticks recorded (kind "empty") and the run's own
+    limits have passed since it started (runstate.runLimitAt: nothing of the run can still run; an error read, kind
+    "error", is held); else None, and kind says why (cantTellWhy)."""
+    process = status["process"] or {}
+    if status["phase"] == "orphan" and status["confidence"] == "confirmed":
+        return "gone", None
+    verified = runstate.verifyProcess(process, topic, status["run"])
+    if verified is False and status["phase"] != "orphan":
+        return "gone", None
+    if verified is True:
+        return None, "runs"
+    if verified is False:
+        return None, "notours"
+    kind = runstate.unreadKind(process, procDir)
+    if kind == "empty" and runstate.pastRunLimit(process, status.get("estimate")) is True:
+        return "past-limit", kind
+    return None, kind
+
+
 def wrapperGone(topic, status):
-    """Whether the run's wrapper is confirmed gone: an orphan's is checked by status (pidAlive); a run that ended has
-    an exit, so it is checked here (its wrapper exits right after the wrap-up)."""
-    if status["phase"] == "orphan":
-        return status["confidence"] == "confirmed"
-    return runstate.verifyProcess(status["process"] or {}, topic, status["run"]) is False
+    return wrapperCheck(topic, status)[0] is not None
 
 
-def wrapupRunning(worktree, run):
-    """Whether a live process runs `run-steps.py wrapup <worktree> <run>` (wt wrapup, module doc)."""
+def wrapupRunning(worktree, run, procDir="/proc"):
+    """Whether a live process runs `run-steps.py wrapup <worktree> <run>` (wt wrapup, module doc). A wrap-up just
+    started by the first press reads an empty command line for a few ms, so a process that can't be told at first
+    is re-read inside runstate.readArgvs' window and shows its argv there; one still unreadable after it (empty for
+    good, or an error other than gone) is not a wrap-up (skipped), except the pid the run
+    record holds for the wrap-up it started (runstate.recordWrapup) while its start ticks still match: that one is
+    the very process, whatever its command line reads. Never a block otherwise."""
     wanted = [str(RUN_STEPS).encode(), b"wrapup", str(worktree).encode(), str(run).encode()]
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            argv = (entry / "cmdline").read_bytes().split(b"\0")
-        except OSError:
-            continue
-        if all(word in argv for word in wanted):
-            return True
-    return False
+    pids = [int(entry.name) for entry in Path(procDir).iterdir() if entry.name.isdigit()]
+    argvs = runstate.readArgvs(pids, procDir)
+    if any(all(word in argv for word in wanted) for argv in argvs.values() if argv):
+        return True
+    recorded = (runstate.readRecord(str(worktree), run)[0] or {}).get("wrapup") or {}
+    pid = recorded.get("pid")
+    return argvs.get(pid, 0) is None and runstate.sameStart(pid, recorded.get("start_ticks"), procDir) is True
 
 
 def wrapupCommand(topic, mainDir):
@@ -851,10 +991,12 @@ def wrapupCommand(topic, mainDir):
     if kept.get("code") != "wrapup-left":
         done(block=f"wrapup: {topic} has no run with a kept wrap-up: {runstate.human(status, 'en')['line']}")
     process = status["process"] or {}
-    if not wrapperGone(topic, status):
-        done(block=f"wrapup: {topic} run {run}'s wrapper could not be confirmed gone (no pid recorded, or /proc "
-                   f"can't be read); nothing was started (`wt status {topic}` shows the check)")
-    evidence = {"wrapper_pid": process.get("wrapper_pid"), "checked": "gone",
+    how, kind = wrapperCheck(topic, status)
+    if how is None:
+        reason = cantTellWhy(process, mayRun=kind is None, estimate=status.get("estimate"), kind=kind)
+        done(block=f"wrapup: {topic} run {run}'s wrapper could not be confirmed gone ({reason}); nothing was "
+                   f"started (`wt status {topic}` shows the check)")
+    evidence = {"wrapper_pid": process.get("wrapper_pid"), "checked": how,
                 "reasons": status.get("orphan_reasons") or []}
     argv = [sys.executable, str(RUN_STEPS), "wrapup", str(worktree), str(run), "--topic", topic, "--continue-stopped"]
     record = runstate.readRecord(str(worktree), run)[0] or {}
@@ -862,14 +1004,15 @@ def wrapupCommand(topic, mainDir):
     refuseUsedUp(mainDir, worktree, topic, run, record, kept["steps_left"])
     if status["phase"] == "orphan":
         runstate.dualWrite(str(worktree), SOURCE, runstate.confirmOrphan, run, SOURCE, evidence)
-    # The record's lock (not held by confirmOrphan any more) makes check-and-start one step for two presses.
+    # The record's lock (confirmOrphan does not hold it) makes check-and-start one step for two presses.
     with statefile.locked(str(worktree), runstate.RECORD, run):
         if wrapupRunning(worktree, run):
             done(block=f"wrapup: {topic} run {run}'s wrap-up is already running; its result comes as an event")
         try:
-            startSteps(argv, mainDir, worktree, run)
+            started = startSteps(argv, mainDir, worktree, run)
         except OSError as error:
             done(block=f"wrapup: {topic} run {run}'s wrap-up could not be started ({error})")
+    runstate.dualWrite(str(worktree), SOURCE, runstate.recordWrapup, run, started.pid)  # outside the record's lock
     if continued:
         expected = ("auto-merge refuses the merge because the run was stopped (shown as an event), and the run ends; "
                     f"then review it and approve the merge with `wt merge {topic}` (or the button): your approval "
@@ -906,16 +1049,31 @@ def checkedFlowMode(worktree, topic, prefix=""):
         done(block=f"{prefix}{topic}: the flow mode can't be read ({error}); nothing was started or stopped")
 
 
-def wrapupStillRunning(worktree, run):
+def heldRunnerWhy(step, why):
+    """The refusal text for a step held by a runner whose command line can't be told (reconciler.runnerState's why):
+    its pid, the reason (a record without start ticks has none to tell by) and the way out."""
+    pid = why["pid"]
+    reason = ("its command line reads empty" if why["kind"] == "empty" else "its command line can't be read (read error)")
+    way = f"end it yourself with `kill {pid}` or restart the machine, then it reads gone"
+    if why["until"] is not None:
+        way = f"it is taken as gone after {clock.isoOf(why['until'])} (the step's time limit and kill grace), or " + way
+    return f"runner process {pid}: {reason} and no start ticks are recorded for it (a record without start ticks); way out: {way}"
+
+
+def wrapupStillRunning(worktree, run, procDir="/proc"):
     """What of run's wrap-up still runs (module doc, wt merge): a live `run-steps.py wrapup` of it, or the steps
-    recorded running whose runner or own program lives (reconciler.heldSteps); "" when nothing does."""
+    recorded running whose runner or own program lives (reconciler.heldSteps); "" when nothing does. A step held only
+    because its runner's command line can't be told says why (heldRunnerWhy), with the pid and the way out."""
     import reconciler
 
-    record = runstate.readRecord(str(worktree), run)[0] or {}
-    held = reconciler.heldSteps(str(worktree), run, record.get("steps") or {}, runstate.STEP_ORDER)
+    steps = (runstate.readRecord(str(worktree), run)[0] or {}).get("steps") or {}
+    held = reconciler.heldSteps(str(worktree), run, steps, runstate.STEP_ORDER, procDir)
     if held:
-        return f"step {', '.join(held)}"
-    return "run-steps.py wrapup" if wrapupRunning(worktree, run) else ""
+        text = f"step {', '.join(held)}"
+        reasons = [heldRunnerWhy(steps[name], why) for name in held
+                   for why in [reconciler.runnerState(str(worktree), run, steps[name], procDir)[1]] if why]
+        return f"{text}; {'; '.join(reasons)}" if reasons else text
+    return "run-steps.py wrapup" if wrapupRunning(worktree, run, procDir) else ""
 
 
 def refuseWhileWrapupRuns(worktree, topic, run):
@@ -965,9 +1123,15 @@ def merge_command(topic, main_dir):
     with open(runs / "approve.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = checkedStatus(main_dir, worktree, topic, "merge: ", run=run)
-        if now["approving"] and is_approving((now["approve"] or {}).get("pid"), script, topic, run):
+        approve = now["approve"] or {}
+        approving = False
+        if now["approving"]:
+            approving = is_approving(approve.get("pid"), script, topic, run, approve=approve)
+        if approving:
             done(block=f"merge: {topic} run {run} is already being approved (since "
                        f"{now['approving']['since']}); the result comes as an event")
+        if approving is None:
+            done(block=approvalUnreadable(approve.get("pid"), topic, run, now["approving"]["since"]))
         refuseWhileWrapupRuns(worktree, topic, run)
         proc = startSteps([sys.executable, script, "step", str(worktree), str(run), "merge", "--topic", topic,
                            "--person"], main_dir, worktree, run)
@@ -980,6 +1144,14 @@ def merge_command(topic, main_dir):
                "first, then the merge and the finish; the result comes as an event (toast, your next prompt)")
 
 
+def approvalUnreadable(pid, topic, run, since):
+    """`wt merge` refuses while an approval's process can't be told (is_approving None): the reason and the way out."""
+    return (f"merge: can't read process {pid}'s command line, so whether {topic} run {run} is still being approved "
+            f"(since {since}) can't be told; nothing was started. Way out: it clears when that process ends (end it "
+            f"yourself with `kill {pid}` if it is not the approval), and at the latest once the merge step's time "
+            "limit has passed since then (step_limit_default_seconds)")
+
+
 def stopRun(worktree, topic, status):
     """`wt stop` (module doc): a signal only to the run's wrapper as runstate.verifyProcess confirms it, or, when the
     wrapper is gone, to the wrap-up a person or the reconciler started (stopWrapup)."""
@@ -990,7 +1162,9 @@ def stopRun(worktree, topic, status):
     verified = runstate.verifyProcess(process, topic, run)
     if verified is not True:
         why = ("its recorded wrapper pid is not run-worker.sh of this topic and run (or its start time differs)"
-               if verified is False else "no wrapper pid is recorded for it, or /proc can't be read")
+               if verified is False else cantTellWhy(process, "no wrapper pid is recorded for it, or /proc can't be read",
+                                                     estimate=status.get("estimate"),
+                                                     kind=runstate.unreadKind(process)))
         done(block=f"{topic} run {run}: nothing was signalled: {why}; `wt status {topic}` shows the evidence")
     pid = process["wrapper_pid"]  # run-worker.sh starts in its own session: its pid is its process group
     # run-result.py reads this marker: a stopped run says nothing about estimating.
@@ -1007,14 +1181,13 @@ def stopRun(worktree, topic, status):
     else:
         os.killpg(pid, signal.SIGTERM)
     done(context=f"stopped {topic} run {run}; its status: `wt status {topic}`, or "
-                 f"`python3 {RUN_RESULT} {topic} {run}`")
+                 f"`{RUN_RESULT} {topic} {run}`")
 
 
 def notStartedYet(record):
     """Whether the record written with the stop (under the record's lock) says the wrapper hasn't recorded its start:
     its traps may not be set yet, and a signal then would end it without a reason (an orphan); run-steps.py started
-    reads the stop instead. No record (one that can't be written, a run before the record): False, the signal goes as
-    before."""
+    reads the stop instead. No record (one that can't be written): False, the signal goes at once."""
     return record is not None and not (record.get("process") or {}).get("started_at")
 
 
@@ -1103,7 +1276,7 @@ def refuseResumeAfterDoneWrapup(worktree, topic, status):
 
 def closeOrphan(worktree, topic, status):
     """wt resume on a confirmed orphan (module doc): close it before the next run starts (its record:
-    runstate.closeVerifiedOrphan); a run with only today's files has no record, the new run ends it."""
+    runstate.closeVerifiedOrphan); a run recorded without a run record has none, the new run ends it."""
     if status["phase"] != "orphan" or status["source"] != "record":
         return
     process = status["process"] or {}
@@ -1186,6 +1359,9 @@ def answerPrompt(data):
     refuseUnfinished(topic, status, action)
     if action == "resume":
         refuseResumeAfterDoneWrapup(worktree, topic, status)
+    unsafe = launch_guard.refusal(worktree)  # before anything is written: no worker loads uncommitted config
+    if unsafe:
+        done(block=f"{action} {topic}: {unsafe}; nothing was started")
     topicMode = checkedFlowMode(worktree, topic)
 
     config_file = main_dir / "plans" / "worker" / f"{topic}.json"
@@ -1208,12 +1384,14 @@ def answerPrompt(data):
         done(block=f"invalid mode in {config_file}: only \"merge\" (or no key)")
     if config.get("flow") not in (None, "scripted"):
         done(block=f"invalid flow in {config_file}: only \"scripted\" (or no key)")
-    merge = config.get("mode") == "merge" or state.get("mode") == "merge"
+    requested = config.get("mode") == "merge" or state.get("mode") == "merge"
+    merge = False
+    lifted = ""
 
     if action == "launch":
         if state.get("session_id"):
             done(block=f"{topic} already has session {state['session_id']}; use wt resume")
-        if merge:
+        if requested:
             done(block=f"{topic}: merge mode resumes the session that built the branch, and there is none yet")
         session_id, mode, prompt = str(uuid.uuid4()), "new", f"/feature-flow {topic}"
         prompt_kind = "feature-flow"
@@ -1231,6 +1409,7 @@ def answerPrompt(data):
                        "(cost-history.py estimate branch --merge); after a merge, /finish-worktree.")
         if resumable.get("ok") is False:
             done(block=f"{topic}: nothing resumed: {resumable.get('why')}")
+        merge = resumeMerge(worktree, topic, requested)
         closeOrphan(worktree, topic, status)
         mode, prompt = "resume", (MERGE_PROMPT if merge else RESUME_PROMPT).format(topic=topic)
         prompt_kind = "merge" if merge else "resume"
@@ -1238,7 +1417,7 @@ def answerPrompt(data):
             prompt, prompt_kind = SCRIPTED_RESUME_PROMPT, "scripted-resume"
         else:
             scripted_off(worktree)
-        (worktree / ".hook-only" / "agent-guard" / "HOLD").unlink(missing_ok=True)
+        lifted = liftGuardItems(worktree)
 
     approve_plan(main_dir, worktree, topic)
     raw = {key: config[key] for key in ("raw_minutes", "raw_usd", "hook_wait_minutes") if key in config}
@@ -1251,7 +1430,7 @@ def answerPrompt(data):
     local = " (local mode)" if topicMode == "local" else ""
     done(context=f"{action} {topic}{' (merge mode)' if merge else ''}{local}: run {run}, pid {pid}, session {session_id}, "
                  f"estimate {minutes} min, limits {cap_minutes} min and ${usd}. Wait in the background: "
-                 f"`python3 {RUN_RESULT} {topic} {run} --wait`.")
+                 f"`{RUN_RESULT} {topic} {run} --wait`." + lifted)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,9 @@ model: opus
 effort: medium
 maxTurns: 30
 tools: Read, Grep, Glob
+skills:
+  - principles
+  - principles-manager
 ---
 
 You make one decision for the scripted feature flow. Your assignment file names the kind, the plan files and the material (reports quoted verbatim). Read the plan and what you need from the repo; change nothing.
@@ -26,3 +29,5 @@ Answer per kind, one decision per line, nothing the hook can't read in place of 
 | route | one `DECISION: must-fix qa|developer <finding id and what to do>` per must-fix finding |
 
 Each `<what to do>` stands alone: the agent receiving it sees only that text and the plan. After the DECISION lines you may add one short reason per line, prefixed `why:`. Hand your report back with these lines; no status line.
+
+Run the root checklists (skill `principles`) and `principles-manager` at your decisions and put the blocks in your report after the header (here: after the DECISION lines).
