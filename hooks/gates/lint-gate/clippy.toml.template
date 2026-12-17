@@ -1,0 +1,10 @@
+# Gate-owned clippy config, a template (named *.template so clippy never reads it from this crate's own directory).
+# Every clippy run of lint-gate renders it as clippy.toml into its own scratch directory (CLIPPY_CONF_DIR), with the
+# limits from config/home.json in place of the quoted placeholders below: cognitive complexity from
+# lint_gate.cognitive_complexity_max, function lines from quality.function_lines_max, parameters from
+# quality.params_max, block nesting from quality.nesting_max. So the checked crate's own clippy.toml (thresholds,
+# allow-lists, msrv) is never read.
+cognitive-complexity-threshold = "__COGNITIVE_COMPLEXITY_MAX__"
+too-many-lines-threshold = "__FUNCTION_LINES_MAX__"
+too-many-arguments-threshold = "__PARAMS_MAX__"
+excessive-nesting-threshold = "__NESTING_MAX__"

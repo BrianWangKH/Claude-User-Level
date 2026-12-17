@@ -1,0 +1,43 @@
+[package]
+name = "lint-gate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+lint-gate-core = { path = "../../lib/lint-gate-core" }
+gate-runner-core = { path = "../../lib/gate-runner-core" }
+static-gate-core = { path = "../../lib/static-gate-core" }
+serde_json = "=1.0.157"
+
+[[bin]]
+name = "lint-gate"
+path = "src/main.rs"
+
+[[test]]
+name = "core"
+path = "../../tests/lint_gate_core_tests.rs"
+
+[[test]]
+name = "cli"
+path = "../../tests/lint_gate_cli_tests.rs"
+
+[[test]]
+name = "real"
+path = "../../tests/lint_gate_real_tests.rs"
+
+[[test]]
+name = "own"
+path = "../../tests/lint_gate_own_tests.rs"
+
+[[test]]
+name = "ccn"
+path = "../../tests/lint_gate_ccn_tests.rs"
+
+[[test]]
+name = "markers"
+path = "../../tests/lint_gate_markers_tests.rs"
+
+[[test]]
+name = "nolint"
+path = "../../tests/lint_gate_nolint_tests.rs"

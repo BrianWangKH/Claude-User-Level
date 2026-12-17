@@ -249,6 +249,7 @@ def run(argv, config, **kwargs):
 	"""(True, stdout, None) when argv ended with 0 within the probe timeout, else (False, None, why: the tool's own last
 	lines)."""
 	try:
+		# nosemgrep: dangerous-subprocess-use-audit — argv is built from the fixed cgroup probe and executed without a shell.
 		done = subprocess.run(argv, capture_output=True, text=True, timeout=config["probeSeconds"],
 			stdin=subprocess.DEVNULL, **kwargs)
 	except (OSError, subprocess.TimeoutExpired) as error:

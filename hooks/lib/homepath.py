@@ -1,9 +1,9 @@
 """The import path of every home program: the one place that knows how hooks/ is laid out.
 
 A program puts this directory (hooks/lib) on sys.path, one line relative to its own realpath, and imports
-homepath; the import adds config/ (homeconfig), scripts/ (modules shared with sandboxed sessions, which use
-the standard library and config/ alone) and every role directory of hooks/, so a home module is imported by its
-bare name from any working directory:
+homepath; the import adds every role directory of hooks/, scripts/ (modules shared with sandboxed sessions, which use
+the standard library and config/ alone), config/ (homeconfig), and the home root last (the driver package), so a home
+module is imported by its bare name from any working directory:
 
 	sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 	import homepath  # noqa: E402,F401
@@ -29,13 +29,14 @@ LIB = os.path.dirname(os.path.realpath(__file__))
 HOOKS = os.path.dirname(LIB)
 HOME_ROOT = os.path.dirname(HOOKS)
 ROLE_DIRS = ("lib", "guards", "gates", "budget", "worker", "tools")
+ROOT_DIR = "."
 SHARED_DIR = "scripts"
 CONFIG_DIR = "config"
 
 
 def searchDirs():
 	"""The directories homepath puts on sys.path, relative to the home root, in sys.path order."""
-	return [f"hooks/{role}" for role in ROLE_DIRS] + [SHARED_DIR, CONFIG_DIR]
+	return [f"hooks/{role}" for role in ROLE_DIRS] + [SHARED_DIR, CONFIG_DIR, ROOT_DIR]
 
 
 def locate(name):

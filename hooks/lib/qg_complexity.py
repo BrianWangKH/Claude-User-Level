@@ -11,7 +11,7 @@ lambdas and Go function literals do. Names are qualified with their enclosing cl
 ("Class.method", "outer.inner"); Go methods as "Receiver.Name". start is the def / func line
 (decorators excluded), matching coverage.py's FN records.
 
-Engines: the gates (static-gate's rules and crap-gate's CRAP) use the generic engine for every language. Python uses the
+Engines: the gates (the lint-gate own check's rules and crap-gate's CRAP) use the generic engine for every language. Python uses the
 standard library `ast` and Go runs qg_goccn.go (go/ast) through `go run`, bounded by the gate's deadline (qg_common.remaining:
 running out raises DeadlineReached, never a result), only as the tests' oracles. The generic engine: blank out comments and strings, find
 function headers with the profile's regex, take the body by indentation or braces, count the
@@ -45,7 +45,7 @@ Profile keys the generic engine and the mutator read (the one reference; each ma
   - bodyless_end: a character that ends a declaration with no body when met before the body, outside parentheses
     (overload signatures, `declare function`).
 A function pattern's group 1 is the name and its match ends after the name: it checks the rest of the header with a
-lookahead, because qg_shape reads the parameters from where the match ends. Patterns run on source written by agents,
+lookahead, because the parameters are read from where the match ends. Patterns run on source written by agents,
 outside the sandbox: anchored at the line start, no nested quantifiers.
 """
 import ast
@@ -120,6 +120,7 @@ def goFunctions(texts, goBin):
 				f.write(text)
 			names[name] = path
 		try:
+			# nosemgrep: dangerous-subprocess-use-audit — runs the configured Go tool and fixed helper file directly, with no shell.
 			result = subprocess.run([goBin, "run", GO_HELPER], input=json.dumps(list(names)), cwd=tmp,
 				capture_output=True, text=True, timeout=qg_common.remaining())
 		except subprocess.TimeoutExpired:
@@ -491,8 +492,8 @@ def countTokens(text, profile):
 def headerMatch(profile, line):
 	"""The match of a function header on line, or None: the profile's `function` is one regular expression or a list of
 	them, the first that matches wins, and its group 1 is the name. A pattern's match ends after the name (a pattern
-	looks at the rest of the header through a lookahead), where the parameters begin (qg_shape.headerItems). The one
-	definition of a function header: scanBlocks and qg_shape both use it."""
+	looks at the rest of the header through a lookahead), where the parameters begin. The one
+	definition of a function header: scanBlocks uses it."""
 	patterns = profile["function"]
 	for pattern in [patterns] if isinstance(patterns, str) else patterns:
 		if (match := re.match(pattern, line)):
@@ -566,8 +567,7 @@ def functionBlocks(lines, profile):
 	"""The functions of masked source lines: {name, start, end, own, own_at, owner}, start and end 1-based and inclusive, owner the qualified name of the class the function stands directly in (None when it stands in a function or nowhere), own the
 	function's lines without those of the functions and classes nested in it (and without a nested function's decorators),
 	own_at their 0-based indexes (the lines of the CCN text, countingText, that CCN is counted on). Names are qualified with the enclosing
-	classes and functions. The one place that finds function spans: CCN (genericFunctions) and the shape metrics
-	(qg_shape) both read them."""
+	classes and functions. The one place that finds function spans: CCN (genericFunctions) reads them."""
 	blocks, starts = scanBlocks(lines, profile), decoratorStarts(lines, profile)
 	heads = {id(b): headOf(lines, b["start"], starts) if b["kind"] == "function" else b["start"] for b in blocks}
 	return [blockEntry(b, blocks, lines, heads) for b in blocks if b["kind"] == "function"]

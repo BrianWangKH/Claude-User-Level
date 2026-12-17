@@ -1,0 +1,13 @@
+# Rule template for `lint-gate ruff`: the gate renders it into a scratch file (the quoted placeholder takes
+# quality.params_max from config/home.json) and passes that with --config, so the repo's own ruff config cannot loosen it.
+[lint]
+select = ["E", "F", "W", "B", "SIM", "UP", "PLR0913"]
+# F401 (unused-import) is in F. PLR0913 (too-many-arguments) counts `self` too, so a method may take one parameter fewer
+# than a plain function; the retired static gate did not count self. No line-count rule exists in ruff: PLR0915 counts
+# statements, so Python function length is checked by the lint-gate own check (the `python` profile's own_rules in
+# qg_langs.json; see RULES-CHECKED.md). PLR1702 (too-many-nested-blocks) is preview-only in ruff and is not listed: the
+# own check runs Python nesting too.
+ignore = ["C90", "PLR0912", "PLR0915"]
+
+[lint.pylint]
+max-args = "__PARAMS_MAX__"

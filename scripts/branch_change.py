@@ -1,5 +1,5 @@
-"""The change a branch makes and the files of its checkout, for the session tools (skills/agent-common/related-tests.py
-and suite-log.py, skills/refactor/removed-table.py): the checkout holding a directory, its diff base, the paths
+"""The change a branch makes and the files of its checkout, for the session tools (scripts/suite-log.py,
+scripts/removed-table.py; the related-test tool is the Rust binary scripts/related-tests, which has its own copy): the checkout holding a directory, its diff base, the paths
 changed since then, its untracked files and the repo's test paths. In scripts/ because the tools of more than one
 skill import it, and a sandboxed session reads scripts/: the standard library, config/ (homeconfig) and scripts/
 only, never hooks/.
@@ -7,8 +7,8 @@ only, never hooks/.
 Three rules the quality gates keep in hooks/lib/qg_common.py are mirrored here, each naming the function it
 mirrors; a test (not included in the public version) runs both on the same repos and patterns, so a mirror can't drift
 silently:
-- diffBase: the merge-base of HEAD with the integration branch (homeconfig.integrationBase: the local main in
-  local mode, origin's default branch in PR mode), the base the gates diff against, except while a merge is in
+- diffBase: the merge-base of HEAD with the recorded topic target (homeconfig.integrationBase), the base the
+  gates diff against, except while a merge is in
   progress: the gates then use the base the merge commit will have (qg_common.defaultBase), this one doesn't;
 - untracked: the untracked files git doesn't ignore, the hooks' state directory aside;
 - testPatterns: the "tests" entries of .claude/guard-paths.json as committed at that base, never the branch's copy.

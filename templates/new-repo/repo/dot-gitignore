@@ -1,3 +1,4 @@
 plans/
 data/
 .hook-only/
+.claude/config/local.json

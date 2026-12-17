@@ -16,13 +16,6 @@ export function shade(color: number, factor: number): number {
   return (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
-// `step` pixels toward the target per tick: a figure walks to where it is going.
-export function walk(from: number, to: number, ticks: number, step = 1): number {
-  if (ticks <= 0 || from === to) return from
-  const by = ticks * step
-  return from < to ? Math.min(to, from + by) : Math.max(to, from - by)
-}
-
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
 export function base64(bytes: Uint8Array): string {

@@ -15,11 +15,17 @@ Checked (rule ids of RULES.md; scope and vocabularies in config/registry/rules.j
 	  camelCase (once per function; pytest and ast names aside)
 - H3  a hook entry point (hooks/<kebab-name>.py or hooks/<role>/<kebab-name>.py, tools aside) whose docstring has
       no `Fails: open|closed`
+- H14 a hook file (H3's, hooks/tools aside, and every file hooks/lib/hook_entries.py registers: module steps, programs, direct
+      commands) whose docstring has no valid `Kind: rule|flow|mixed — <why>` line, a `mixed` file outside rules.json mixed_hooks,
+      a mixed_hooks entry that is not a hook file or not `mixed`. hook_entries.py is read as text (ast), never imported
+- H15 a file of rules.json pure_modules that imports a module outside pure_allowed_imports and the listed modules (a
+      relative import included, an import inside a function too), refers to a builtin of pure_banned_builtins, or is
+      missing, unreadable or unparsable; asked only of a root that has hooks/lib/hook_entries.py; never imported
 - SH2 a shell script without `set -euo pipefail`
 - C1  a settings file (config/*.json, config/registry/*.json, hooks/<role>/*.json, templates/*.json) without a top-level
       _comment, or another "_" key than _comment / _note_<sibling>
 - C3  a numeric settings value (config/*.json, config/registry/*.json) whose key has no unit suffix, nor a key
-      above it (a value-as-key table: budget.fallback_minutes maps agent names to minutes)
+      above it (a value-as-key table maps names to values with a shared unit)
 - M2  a SKILL.md without name/description frontmatter or a `# ` title as its first body line
 - M3  an agent without the required frontmatter fields
 - T2  the test conftest doesn't set HOME for every test
@@ -49,7 +55,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
-# The person's untracked overrides in config/ (homeconfig CONFIG_MODES): not home settings files.
+# The person's untracked overrides in config/: not home settings files.
 PERSONAL_SETTINGS = ("local.json", "local.test.json")
 import homeconfig  # noqa: E402
 import hookonly  # noqa: E402
@@ -61,6 +67,8 @@ CAMEL = re.compile(r"^_{0,2}[a-z][a-zA-Z0-9]*$")
 DUNDER = re.compile(r"^__\w+__$")
 STRICT_SHELL = re.compile(r"^set\s+-([a-zA-Z]*)o\s+pipefail\b")
 FAILS_LINE = re.compile(r"^Fails: (?:open|closed)\b", re.M)
+KIND_LINE = re.compile(r"^Kind:(.*)$", re.M)
+KIND_BODY = re.compile(r" (rule|flow|mixed) [\u2014-] \S")
 FRONT_KEY = re.compile(r"^([A-Za-z][\w-]*):")
 RE_FUNCS = {"re.compile", "re.match", "re.search", "re.fullmatch", "re.findall", "re.finditer", "re.sub", "re.split"}
 TEXT_MATCHERS = {"startswith", "endswith"}
@@ -76,6 +84,19 @@ def dotted(node):
 		base = dotted(node.value)
 		return f"{base}.{node.attr}" if base else None
 	return None
+
+
+def kindOf(doc):
+	"""(the kind word, None) of a docstring's one valid `Kind: <word> — <why>` line, or (None, what is wrong)."""
+	lines = KIND_LINE.findall(doc)
+	if not lines:
+		return None, "the docstring has no `Kind: rule|flow|mixed — <why>` line"
+	if len(lines) > 1:
+		return None, "the docstring has more than one `Kind:` line"
+	match = KIND_BODY.match(lines[0])
+	if not match:
+		return None, f"`Kind:{lines[0]}` is not `Kind: rule|flow|mixed — <why>`"
+	return match.group(1), None
 
 
 def isEpoch(node):
@@ -113,12 +134,192 @@ def frontmatter(text):
 	return None, 0
 
 
+class Registry:
+	"""The files hooks/lib/hook_entries.py of a root registers, read as text (ast): the target of every step(...) and the
+	command of every REGISTRATIONS entry. Nothing of the root is imported or run; a doubt is a finding through `add`."""
+
+	FILE = "hooks/lib/hook_entries.py"
+
+	def __init__(self, root, add):
+		self.root = root
+		self.add = add
+
+	def files(self):
+		"""{rel: line of its first registration}, empty when the root has no hook_entries.py."""
+		path = self.root / self.FILE
+		if not path.is_file():
+			return {}
+		tree = self.parse(path)
+		if tree is None:
+			return {}
+		names = self.constants(tree)
+		out = {}
+		for node in ast.walk(tree):
+			if isinstance(node, ast.Call) and dotted(node.func) == "step":
+				self.stepFile(node, out)
+			elif isinstance(node, ast.Dict):
+				self.registrationFile(node, names, out)
+		return out
+
+	def parse(self, path):
+		try:
+			return ast.parse(path.read_text(encoding="utf-8"))
+		except (OSError, UnicodeDecodeError, SyntaxError) as error:
+			self.add("H14", self.FILE, 1, f"cannot be read to list the registered hooks ({error})")
+			return None
+
+	def constants(self, tree):
+		return {
+			n.targets[0].id: n.value.value
+			for n in tree.body
+			if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Constant)
+		}
+
+	def stepFile(self, node, out):
+		args = [a.value if isinstance(a, ast.Constant) else None for a in node.args[1:3]]
+		if len(args) < 2 or None in args:
+			return self.add("H14", self.FILE, node.lineno, "a step whose kind or target is not a literal")
+		kind, target = args
+		if kind != "module":
+			return self.keep(out, f"hooks/{target}", node.lineno)
+		for role in homepath.ROLE_DIRS:
+			if (self.root / "hooks" / role / f"{target}.py").is_file():
+				return self.keep(out, f"hooks/{role}/{target}.py", node.lineno)
+		self.add("H14", self.FILE, node.lineno, f"module step {target} is in no hooks/ role directory")
+
+	def registrationFile(self, node, names, out):
+		keys = {k.value: v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant)}
+		if "event" not in keys:
+			return
+		if "entry" in keys:
+			return self.keep(out, f"hooks/{names.get('ENTRY_PROGRAM', 'hook-entry.py')}", node.lineno)
+		if keys.get("command") is not None:
+			self.commandFile(keys["command"], names, node.lineno, out)
+
+	def commandFile(self, command, names, line, out):
+		if self.isCmdCall(command):
+			return self.keep(out, f"hooks/{command.args[0].value}", line)
+		text = names.get(command.id) if isinstance(command, ast.Name) else None
+		match = re.match(r"python3 ~/\.claude/(\S+)", text or "")
+		if not match:
+			return self.add("H14", self.FILE, line, "a registration command that cannot be mapped to a file")
+		self.keep(out, match.group(1), line)
+
+	def isCmdCall(self, command):
+		return (
+			isinstance(command, ast.Call)
+			and dotted(command.func) == "cmd"
+			and bool(command.args)
+			and isinstance(command.args[0], ast.Constant)
+		)
+
+	def keep(self, out, rel, line):
+		target = (self.root / rel).resolve()
+		if self.root not in target.parents:
+			return self.add("H14", self.FILE, line, f"{rel} resolves outside the root")
+		out[rel] = line
+
+
+class KindCheck:
+	"""H14 over a Checker's walk: every hook file states one valid Kind, `mixed` only for the files of mixed_hooks."""
+
+	def __init__(self, checker):
+		self.checker = checker
+
+	def isHookFile(self, rel):
+		parts = rel.split("/")
+		return (
+			parts[0] == "hooks"
+			and (len(parts) == 2 or (len(parts) == 3 and parts[1] in homepath.ROLE_DIRS and parts[1] != "tools"))
+			and "-" in parts[-1]
+		)
+
+	def file(self, rel, tree):
+		checker = self.checker
+		if not (self.isHookFile(rel) or rel in checker.registered):
+			return
+		checker.kindSeen.add(rel)
+		word, problem = kindOf(ast.get_docstring(tree) or "")
+		if problem:
+			return checker.add("H14", rel, 1, problem)
+		listed = rel in checker.rules["mixed_hooks"]
+		if word == "mixed" and not listed:
+			checker.add("H14", rel, 1, "Kind: mixed but the file is not in the mixed_hooks list")
+		elif listed and word != "mixed":
+			checker.add("H14", rel, 1, "listed in mixed_hooks but its Kind is not mixed")
+
+	def finish(self):
+		"""After the walk: a registered file that was not read, and a mixed_hooks entry that is no hook file (only for a
+		root that has a hook_entries.py to say which files are hooks)."""
+		checker = self.checker
+		if not checker.registered:
+			return
+		for rel, line in checker.registered.items():
+			if rel not in checker.kindSeen:
+				checker.add("H14", rel, line, "registered in hook_entries.py but not found, not readable or not Python")
+		for rel in checker.rules["mixed_hooks"]:
+			if rel not in checker.kindSeen:
+				checker.add("H14", rel, 1, "listed in mixed_hooks but is not a hook file")
+
+
+def importedModules(node):
+	"""The module names an import statement asks for, none for another node; a relative one keeps its dots."""
+	if isinstance(node, ast.Import):
+		return [alias.name for alias in node.names]
+	if isinstance(node, ast.ImportFrom):
+		return ["." * node.level + (node.module or "")]
+	return []
+
+
+class PureCheck:
+	"""H15: a file of rules.json pure_modules imports only pure_allowed_imports and the other listed modules, and names
+	no builtin of pure_banned_builtins. The listed files are read and parsed (ast), never imported or run; one that
+	can't be is a finding. Only a home tree (as for H14: a root that has hook_entries.py) is asked for the listed
+	files."""
+
+	def __init__(self, checker):
+		self.checker = checker
+		self.listed = checker.rules["pure_modules"]
+		self.allowed = set(checker.rules["pure_allowed_imports"]) | {Path(rel).stem for rel in self.listed}
+		self.banned = set(checker.rules["pure_banned_builtins"])
+
+	def run(self):
+		if not (self.checker.root / Registry.FILE).is_file():
+			return
+		for rel in self.listed:
+			self.file(rel)
+
+	def parse(self, rel):
+		"""The listed file's tree, or None after a finding. Read as bytes, so its coding line counts as for an import."""
+		path = (self.checker.root / rel).resolve()
+		if self.checker.root not in path.parents or not path.is_file():
+			return self.checker.add("H15", rel, 1, "listed in pure_modules but not a file inside the root")
+		try:
+			return ast.parse(path.read_bytes())
+		except (OSError, SyntaxError, ValueError, RecursionError) as error:
+			return self.checker.add("H15", rel, 1, f"listed in pure_modules but cannot be read and parsed ({error})")
+
+	def file(self, rel):
+		tree = self.parse(rel)
+		if tree is None:
+			return
+		for node in ast.walk(tree):
+			for module in importedModules(node):
+				if module.startswith(".") or module not in self.allowed:
+					self.checker.add("H15", rel, node.lineno, f"a pure module imports {module}")
+			if isinstance(node, ast.Name) and node.id in self.banned:
+				self.checker.add("H15", rel, node.lineno, f"a pure module refers to {node.id}")
+
+
 class Checker:
 	def __init__(self, root):
 		self.root = Path(root).resolve()
 		self.rules = homeconfig.load(SETTINGS)
 		self.headerKey = re.compile(r"\b(?:" + "|".join(map(re.escape, self.rules["header_keys"])) + r")\b")
 		self.found = []
+		self.kinds = KindCheck(self)
+		self.kindSeen = set()
+		self.registered = {}
 
 	def add(self, rule, rel, line, what):
 		self.found.append((rule, rel, line, what))
@@ -135,6 +336,8 @@ class Checker:
 					yield rel
 
 	def run(self):
+		self.kindSeen = set()
+		self.registered = Registry(self.root, self.add).files()
 		for rel in self.files():
 			try:
 				text = (self.root / rel).read_text(encoding="utf-8")
@@ -155,6 +358,8 @@ class Checker:
 			):
 				self.settingsFile(posix, text, rel.parts[0] == "config")
 		self.conftest()
+		self.kinds.finish()
+		PureCheck(self).run()
 		return self
 
 	def entries(self):
@@ -183,6 +388,7 @@ class Checker:
 				if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
 					docstrings.add(id(body[0].value))
 		self.hookDocstring(rel, tree)
+		self.kinds.file(rel, tree)
 		codeRules = not inTests
 		for node in ast.walk(tree):
 			if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -322,7 +528,7 @@ class Checker:
 			self.settingsKeys(rel, data, True, units, lineOf)
 
 	def settingsKeys(self, rel, node, top, units, lineOf, unit=False):
-		"""unit: a key above this node ends in a unit (a value-as-key table such as budget.fallback_minutes)."""
+		"""unit: a key above this node ends in a unit (a value-as-key table)."""
 		if isinstance(node, list):
 			for item in node:
 				self.settingsKeys(rel, item, False, units, lineOf, unit)

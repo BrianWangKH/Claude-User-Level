@@ -6,20 +6,14 @@
     "allow": [
       "Edit(./plans/tests/**)",
       "Bash(bash ~/.claude/scripts/base-ref.sh *)",
-      "Bash(bash ~/.claude/scripts/cost-history.sh add *)",
-      "Bash(bash ~/.claude/scripts/cost-history.sh estimate *)",
-      "Bash(bash ~/.claude/scripts/cost-history.sh snapshot *)",
-      "Bash(bash ~/.claude/scripts/cost-history.sh bias *)",
+      "Bash(python3 ~/.claude/scripts/cost-history.py snapshot *)",
       "Bash(bash ~/.claude/scripts/flow-mode.sh *)",
       "Bash(bash ~/.claude/scripts/pr-conflict.sh *)",
-      "Bash(bash ~/.claude/scripts/related-tests.sh *)",
-      "Bash(bash ~/.claude/scripts/removed-table.sh *)",
-      "Bash(bash ~/.claude/scripts/repo-check.sh)",
-      "Bash(bash ~/.claude/scripts/run-result.sh *)",
-      "Bash(bash ~/.claude/scripts/suite-log.sh check *)",
-      "Bash(bash ~/.claude/scripts/verify-untouched.sh *)",
+      "Bash(~/.claude/scripts/bin/related-tests *)",
+      "Bash(python3 ~/.claude/scripts/removed-table.py *)",
+      "Bash(python3 ~/.claude/scripts/repo-check.py)",
+      "Bash(python3 ~/.claude/scripts/suite-log.py check *)",
       "Bash(bash ~/.claude/scripts/where.sh *)",
-      "Bash(bash ~/.claude/scripts/worker-status.sh *)",
       "Bash(bash ~/.claude/skills/new-worktree/new-worktree.sh *)",
       "Bash(bash ~/.claude/skills/finish-worktree/finish-worktree.sh *)"
     ],
@@ -38,6 +32,7 @@
       "Edit(./.mcp.json)",
       "Edit(./.hook-only/**)",
       "Edit(./.claude/agents/**)",
+      "Edit(./.claude/config/**)",
       "Read(./.hook-only/hook-read-only/**)",
       "mcp__*"
     ],
@@ -58,7 +53,7 @@
     "useAutoModeDuringPlan": false,
     "_commented_disableAutoMode": "disable"
   },
-  "model": "opus",
+  "model": "sonnet",
   "hooks": {
     "PreToolUse": [
       {
@@ -66,68 +61,8 @@
           {
             "type": "command",
             "command": "python3 ~/.claude/hooks/hook-entry.py pre",
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/budget/worker-progress.py",
-            "async": true
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "if": "Bash(git *)",
-            "command": "python3 ~/.claude/hooks/gates/static-gate.py",
-            "timeout": 90,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "if": "Bash(git *)",
-            "command": "python3 ~/.claude/hooks/gates/crap-gate.py",
             "timeout": 2700,
             "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "if": "Bash(mutate-request *)",
-            "command": "python3 ~/.claude/hooks/gates/mutation.py",
-            "timeout": 2700
-          }
-        ]
-      },
-      {
-        "matcher": "SubagentHandback",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/hook-entry.py handback",
-            "timeout": 5400
-          }
-        ]
-      }
-    ],
-    "SubagentStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/hook-entry.py start"
-          }
-        ]
-      }
-    ],
-    "SubagentStop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/hook-entry.py stop",
-            "timeout": 5400
           }
         ]
       }
@@ -142,47 +77,12 @@
         ]
       }
     ],
-    "PostToolUse": [
-      {
-        "matcher": "Bash|Agent|SendMessage|SubagentHandback",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/hook-entry.py post"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "if": "Bash(git commit *)",
-            "command": "python3 ~/.claude/hooks/worker/flow-next.py"
-          }
-        ]
-      }
-    ],
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ~/.claude/skills/repo-plan/repo-check.py --hook"
-          },
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/hook-entry.py session"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/worker/worker-stop.py"
+            "command": "python3 ~/.claude/scripts/repo-check.py --hook"
           }
         ]
       }
@@ -213,6 +113,7 @@
         "~/**/plans",
         "~/godot",
         "~/**/.hook-only",
+        "~/**/.claude/config",
         "~/.claude/scripts",
         "~/.claude/skills"
       ],
@@ -234,7 +135,14 @@
         "~/.cache/go-build",
         "~/.local/bin",
         "~/.cache/uv",
-        "~/.claude/config"
+        "~/.claude/config",
+        "~/.cargo",
+        "~/.rustup",
+        "~/.local/share/uv/tools/ruff",
+        "~/.local/share/uv/tools/semgrep",
+        "~/.local/share/uv/tools/guarddog",
+        "~/.cache/osv-scalibr",
+        "~/.cache/semgrep-rules"
       ]
     }
   },

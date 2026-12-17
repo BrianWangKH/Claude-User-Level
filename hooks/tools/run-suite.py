@@ -3,11 +3,14 @@
 runs, so suites started at the same time (other worktrees, a gate) share the memory instead of each counting all of
 it (hooks/lib/suite_ledger.py).
 
-Usage: run-suite.py [--shape tree|overlay|core] [--root <dir>] [--profile strict] [--collect-ids <file>] [<test path>...] [<pytest option>...]
+Usage: run-suite.py [--shape tree|overlay|core] [--root <dir>] [--profile plain|strict|load] [--collect-ids <file>] [<test path>...] [<pytest option>...]
   run-suite.py --compare-ids <before> <after>
   (from the tree's root, the directory holding hooks/;
-  default hooks/tests, not included in the public version; the paths come first: from the first argument starting with - on, everything goes to pytest
-  as given, values included: -k <expr>, --tb=short; --shape and --root, if given, come first and are the launcher's own)
+  default hooks/tests, not included in the public version; the launcher's own options (--shape, --root, --profile,
+  --collect-ids, --compare-ids) come first, then the paths, then the pytest options: from the first argument after the
+  launcher's options that starts with -, everything goes to pytest as given, values included: -k <expr>, --tb=short.
+  The launcher cannot tell where a pytest option's value ends, so a launcher option after the first pytest option is
+  never read as its own; handing it to pytest would hide the mistake, so it is a usage error naming the option)
   --shape tree (default): the suite from the tree. overlay: the tests not marked core_repo, run
   from a copy of the tree named .claude without settings.json and the home.json hooks suite_shape_exclude names
   (the shape the tree has when it is applied to a home), the copy removed when the run ends. core: only the core_repo
@@ -26,11 +29,22 @@ Usage: run-suite.py [--shape tree|overlay|core] [--root <dir>] [--profile strict
   gives the suite a new directory in memory as TMPDIR, whose lock the suite inherits too, has the ledger hold its
   limit besides the workers, stops the suite (as a SIGTERM would) once the directory passes the limit or can't be
   measured, and removes it when the suite ends, however it ends.
+  Without --profile the profile is home.json hooks.suite_default_profile (a value that is not a profile, or none, refuses
+  the run: exit 1, nothing run). --profile plain: the environment is suite_command.suiteEnv's; no HOME check, no `uv cache dir`.
   --profile strict: the suite's process environment is the strictest the launcher offers: the
-  gate's (home.json gate_sandbox env_pass and env_set), UV_CACHE_DIR as `uv cache dir` prints it, and HOME a new empty
-  directory removed when the run ends, however it ends; the command is the same. TMPDIR is
+  gate's allowlist (home.json gate_sandbox env_pass and env_set) plus the variables the env registry gives source
+  test (the suite's own inputs: the caller's values), UV_CACHE_DIR as `uv cache dir` prints it, and HOME a new empty
+  directory removed when the run ends, however it ends, or the caller's own when HOME_SUITE_KEEP_HOME is set and the
+  checks of suite_command.keptHome pass (HOME/.claude is this tree; neither HOME nor this tree is the account's own);
+  then nothing is made or removed, and when a check fails nothing runs: exit 1, "run-suite: HOME_SUITE_KEEP_HOME is
+  set but <the condition>: nothing run", no empty HOME in its place. The command is the same. TMPDIR is
   the caller's own (memory temporary files: the run directory), not the gate's env_set TMPDIR (the gate's own /tmp).
-  `uv cache dir` failing: nothing runs, exit 1. Without --profile the environment is suite_command.suiteEnv's.
+  `uv cache dir` failing: nothing runs, exit 1.
+  --profile load: the strict profile plus a busy host, so the suite runs at a loaded machine's speed: K CPU spinners,
+  each in its own process group, K = home.json hooks suite_load_burners_factor x the CPUs this process may use,
+  rounded up (suite_command.burners). They run while the suite does and are killed when the run ends, however it
+  ends; a burner also ends by itself when this launcher is gone. A factor that is not a positive number: nothing
+  runs, exit 1. It is a model of a busy host on this machine, not of a particular machine's load.
   --collect-ids <file>: writes the sorted, unique node IDs of the tests the shape, --root and paths select, one per
   line and nothing else, to <file> (made absolute first: a shape runs from another directory). The launcher builds the
   command itself (the suite's command with -n 0, --collect-only and the shape's selection) and takes no pytest option:
@@ -44,13 +58,14 @@ Usage: run-suite.py [--shape tree|overlay|core] [--root <dir>] [--profile strict
 Exit: the suite's exit code (128 + the signal's number when a signal ended it); 1 when the settings (any problem in
 local.json included), the memory directory or the ledger can't be used (nothing runs: the grant fails closed,
 never a guessed count, and memory never falls back to disk); 1 also when the memory directory's watch gave a reason
-to stop, even one found after the suite had ended; 2 usage.
+to stop, even one found after the suite had ended; 2 usage, a launcher option written after a path or a pytest option included.
 Fails: closed — no grant, no run.
 """
 
 import argparse
 import contextlib
 import os
+import pwd
 import re
 import shutil
 import sys
@@ -65,11 +80,23 @@ import suite_tmp  # noqa: E402
 NAME = "run-suite"
 HELD = "--suite-held"  # the test configuration's HELD_OPTION (hooks/tests/conftest.py, not included in the public version)
 DEFAULT_TESTS = "hooks/tests"  # not included in the public version
+DRIVER_TESTS = "driver/tests"  # the driver's tests: run with the hook tests by default (its pins are in suite_uv_args)
+DEFAULT_PATHS = [DEFAULT_TESTS, DRIVER_TESTS]
 SHAPES = ("tree", "overlay", "core")
 CORE = "core_repo"  # the marker the test configuration registers (hooks/tests/conftest.py, not included in the public version)
 TREE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))  # the directory holding hooks/
-PROFILES = ("strict",)
-LEADING = {"--shape": 1, "--profile": 1, "--root": 1, "--collect-ids": 1, "--compare-ids": 2}  # the launcher's own options: their values
+PROFILES = ("plain", "strict", "load")
+KEEP_HOME = "HOME_SUITE_KEEP_HOME"  # suite_command.KEEP_HOME, spelled out here so the inventory sees the loader read it
+PARSER = argparse.ArgumentParser(description="Run the hook suite with workers granted by the suite ledger.")
+PARSER.add_argument("--shape", choices=SHAPES, default="tree", help="the suite's shape (default: %(default)s)")
+PARSER.add_argument("--profile", choices=PROFILES, help="the suite's process environment (default: hooks.suite_default_profile)")
+PARSER.add_argument("--root", help="tree shape only: the directory to run from (default: the current one)")
+PARSER.add_argument("--collect-ids", metavar="FILE", help="write the sorted unique test IDs to FILE; no pytest option")
+PARSER.add_argument("--compare-ids", nargs=2, metavar=("BEFORE", "AFTER"), help="print the IDs only one of two files holds")
+PARSER.add_argument("tests", nargs="*", default=DEFAULT_PATHS, help="test paths (default: %(default)s)")
+LEADING = {  # the launcher's own options (the parser's, the one source): the number of values each takes
+	option: action.nargs or 1 for action in PARSER._actions if not isinstance(action, argparse._HelpAction) for option in action.option_strings
+}
 COLLECTED = re.compile(r"(\d+)(?:/\d+)? tests? collected\b")  # the summary: "N tests collected", "N/M ... (K deselected)"
 
 
@@ -111,28 +138,70 @@ def shaped(shape, values, root=None):
 
 
 @contextlib.contextmanager
-def profiled(profile, cache):
-	"""The environment the profile gives the suite (None: suiteEnv's). strict: the gate's, over this process's with
-	UV_CACHE_DIR = cache, TMPDIR the caller's own (memory mode: suiteArgs replaces it with the run directory), HOME a new
-	empty directory that exists while the block runs and is removed after it."""
-	if profile is None:
+def profiled(profile, cache, burners=0, kept=None):
+	"""The environment the profile gives the suite (plain: None, suiteEnv's). strict: the gate's allowlist and the registry's test
+	variables, over this process's with UV_CACHE_DIR = cache, TMPDIR the caller's own (memory mode: suiteArgs replaces it
+	with the run directory), HOME kept (the caller's own, accepted by suite_command.keptHome: nothing made, nothing
+	removed) or, when none is kept, a new empty directory that exists while the block runs and is removed after it.
+	load: the strict one, and burners CPU spinners (suite_command.burners) that run while the block does."""
+	if profile == "plain":
 		yield None
 		return
-	home = tempfile.mkdtemp(prefix="run-suite-home-")
+	home = kept or tempfile.mkdtemp(prefix="run-suite-home-")
 	try:
 		environ = {**os.environ, "UV_CACHE_DIR": cache}
-		strict = suite_command.strictEnv(environ, homeconfig.load("gate_sandbox"), home)
+		strict = suite_command.strictEnv(environ, homeconfig.load("gate_sandbox"), home, homeconfig.load("env"))
 		# the gate's env_set TMPDIR=/tmp names the fresh /tmp inside the gate's bwrap, never a session's shared /tmp
-		yield {**strict, "TMPDIR": tempfile.gettempdir()}  # the caller's TMPDIR, as tempfile resolves it
+		with suite_command.burners(burners if profile == "load" else 0):
+			yield {**strict, "TMPDIR": tempfile.gettempdir()}  # the caller's TMPDIR, as tempfile resolves it
 	finally:
-		shutil.rmtree(home, ignore_errors=True)
+		if kept is None:
+			shutil.rmtree(home, ignore_errors=True)
 
 
-def runShaped(args, values, uv, granted, options, space, cache=None):
-	"""The suite's exit code, run in the shape args.shape names (shaped) and the environment of args.profile (profiled)."""
-	with shaped(args.shape, values, args.root) as (select, where), profiled(args.profile, cache) as env:
+def burnerCount(args, values):
+	"""How many burners the run starts: the load profile's (suite_command.burnerCount of home.json hooks
+	suite_load_burners_factor and the CPUs this process may use), 0 for every other profile (the key is not read)."""
+	if args.profile != "load":
+		return 0
+	return suite_command.burnerCount(values["suite_load_burners_factor"], len(os.sched_getaffinity(0)))
+
+
+def runShaped(args, values, uv, granted, options, space, cache=None, burners=0, kept=None):
+	"""The suite's exit code, run in the shape args.shape names (shaped) and the environment of args.profile (profiled,
+	with the HOME kept: the caller's own, or none)."""
+	with shaped(args.shape, values, args.root) as (select, where), profiled(args.profile, cache, burners, kept) as env:
 		argv = suiteArgv(values, uv, args.tests, granted.workers, options, select)
 		return suite_command.runSuite(argv, **suiteArgs(space, granted, env), **where)
+
+
+def accountHome():
+	"""The account database's home directory of this process's uid (KeyError when the uid has no entry)."""
+	return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def callerVariables():
+	"""This process's environment with HOME_SUITE_KEEP_HOME as the settings loader reads it (homeconfig.env: the registry
+	says what it is; ConfigError when the registry doesn't hold it), for suite_command.keptHome."""
+	variables = dict(os.environ)
+	variables[KEEP_HOME] = homeconfig.env(KEEP_HOME) or ""
+	return variables
+
+
+def defaultProfile(values, given):
+	"""The profile of a suite run: the one given, else hooks.suite_default_profile; ValueError naming the key when the
+	setting is missing or is not a profile (never a silent fallback)."""
+	if given is not None:
+		return given
+	value = values.get("suite_default_profile")
+	if value not in PROFILES:
+		raise ValueError(f"suite_default_profile must be one of {', '.join(PROFILES)}, got {value!r}")
+	return value
+
+
+def refusedHome(error):
+	sys.stderr.write(f"{NAME}: {suite_command.KEEP_HOME} is set but {error}: nothing run\n")
+	return 1
 
 
 def refused(error):
@@ -140,21 +209,52 @@ def refused(error):
 	return 1
 
 
+def keptFor(profile):
+	"""(the HOME the run keeps or None, None) or (None, the exit code of the refusal). plain reads nothing of the caller's HOME."""
+	if profile == "plain":
+		return None, None
+	try:
+		return suite_command.keptHome(callerVariables(), TREE, accountHome), None
+	except ValueError as error:
+		return None, refusedHome(error)
+	except homeconfig.ConfigError as error:  # the registry can't say what the variable is: not a refusal of a HOME
+		return None, refused(error)
+
+
+def misplacedOptions(tail):
+	"""The launcher options written in the tail (from the first pytest option on, up to a `--`), as written without any
+	=value, each once, in order."""
+	found = []
+	for token in tail:
+		if token == "--":
+			break
+		name = token.split("=", 1)[0]
+		if name in LEADING and name not in found:
+			found.append(name)
+	return found
+
+
+def refuseMisplaced(tail):
+	"""A usage error (exit 2) naming the launcher options written in the pytest tail; nothing when there are none."""
+	misplaced = misplacedOptions(tail)
+	if misplaced:
+		PARSER.error(f"{', '.join(misplaced)} is a launcher option, not a pytest option: give it, with its value as a separate argument, "
+			"before the test paths and the pytest options (usage: run-suite.py [launcher options] [test paths] [pytest options]); "
+			"a pytest value spelled like a launcher option is attached to its short option (-k--root)")
+
+
 def parseArgs(argv):
-	"""(the launcher's own arguments, the pytest options): only the leading --shape and --root (each with its value)
-	are the launcher's; from the first other option on, all goes to pytest as given (so -k foo keeps its value)."""
-	parser = argparse.ArgumentParser(description="Run the hook suite with workers granted by the suite ledger.")
-	parser.add_argument("--shape", choices=SHAPES, default="tree", help="the suite's shape (default: %(default)s)")
-	parser.add_argument("--profile", choices=PROFILES, help="the suite's process environment (default: this one's)")
-	parser.add_argument("--root", help="tree shape only: the directory to run from (default: the current one)")
-	parser.add_argument("--collect-ids", metavar="FILE", help="write the sorted unique test IDs to FILE; no pytest option")
-	parser.add_argument("--compare-ids", nargs=2, metavar=("BEFORE", "AFTER"), help="print the IDs only one of two files holds")
-	parser.add_argument("tests", nargs="*", default=[DEFAULT_TESTS], help="test paths (default: %(default)s)")
+	"""(the launcher's own arguments, the pytest options): only the leading options of LEADING (--shape, --profile,
+	--root, --collect-ids, --compare-ids, each with its values) are the launcher's; from the first other option on, all
+	goes to pytest as given (so -k foo keeps its value). A launcher option in that tail is a usage error."""
+	parser = PARSER
 	lead = 0
 	while argv[lead:lead + 1] and argv[lead] in LEADING:
 		lead += 1 + LEADING[argv[lead]]
 	at = next((i for i, a in enumerate(argv) if i >= lead and a.startswith("-")), len(argv))
 	args = parser.parse_args(argv[:at])
+	args.tests = list(args.tests)  # never the parser's shared default list
+	refuseMisplaced(argv[at:])
 	if args.root is not None and args.shape != "tree":
 		parser.error("--root goes with the tree shape only: overlay and core run from their own tree")
 	if args.profile is not None and (args.collect_ids is not None or args.compare_ids is not None):
@@ -163,7 +263,7 @@ def parseArgs(argv):
 		parser.error("--collect-ids and --compare-ids are two modes: give one")
 	if (args.collect_ids is not None or args.compare_ids is not None) and argv[at:]:
 		parser.error("--collect-ids and --compare-ids take no pytest option: the launcher builds the listing command itself")
-	if args.compare_ids is not None and (args.shape != "tree" or args.root is not None or args.tests != [DEFAULT_TESTS]):
+	if args.compare_ids is not None and (args.shape != "tree" or args.root is not None or args.tests != DEFAULT_PATHS):
 		parser.error("--compare-ids reads two files: no shape, root or test path")
 	if args.collect_ids is not None:
 		args.collect_ids = os.path.abspath(args.collect_ids)  # before any shape changes the directory
@@ -255,10 +355,18 @@ def main(argv):
 		return compareIds(*args.compare_ids)
 	if args.collect_ids is not None:
 		return collectIds(args)
-	try:
+	try:  # the settings first: the profile comes from them; nothing is made or granted yet
 		choice = suite_tmp.choose(NAME)
 		values, uv = suite_command.configured(NAME)
-		cache = None if args.profile is None else suite_command.uvCacheDir(uv)  # before anything is made: fails closed
+		args.profile = defaultProfile(values, args.profile)
+	except (OSError, ValueError, KeyError, homeconfig.ConfigError) as error:
+		return refused(error)
+	kept, refusal = keptFor(args.profile)  # before anything is made or granted: the caller's HOME is accepted or the run is refused
+	if refusal is not None:
+		return refusal
+	try:
+		cache = None if args.profile == "plain" else suite_command.uvCacheDir(uv)  # before anything is made: fails closed
+		burners = burnerCount(args, values)  # likewise
 		space = suite_tmp.prepare(choice, NAME)  # None on disk
 	except (OSError, ValueError, KeyError, homeconfig.ConfigError) as error:
 		return refused(error)
@@ -272,7 +380,7 @@ def main(argv):
 			sys.stderr.write(f"{NAME}: {granted.workers} worker(s) granted by the suite ledger\n")
 			# the suite inherits the reservation's lock: killed, this launcher can't drop the reservation while it runs
 			# a SIGTERM, SIGINT or SIGHUP to this launcher stops the suite too (suite_command.runSuite)
-			code = runShaped(args, values, uv, granted, options, space, cache)
+			code = runShaped(args, values, uv, granted, options, space, cache, burners, kept)
 		finally:
 			try:
 				stopped = None if space is None else space.close()  # while the ledger still holds its memory

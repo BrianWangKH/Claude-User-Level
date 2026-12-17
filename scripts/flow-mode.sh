@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Entry point for `config/homeconfig.py flow-mode`. scripts/ is a working directory (settings.json
-# additionalDirectories, writes denied), so a headless worker may run this path; a script path elsewhere under
-# ~/.claude is refused there.
+# Entry point for `config/homeconfig.py flow-mode`. `scripts/` is an approved working directory in settings.json;
+# callers in the interactive session and the LangGraph driver use this shared reader.
 set -euo pipefail
 exec python3 "$(dirname "$(readlink -f "$0")")/../config/homeconfig.py" flow-mode "$@"

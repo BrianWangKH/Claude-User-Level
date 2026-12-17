@@ -17,7 +17,7 @@ import statistics
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location("cost_history", os.path.join(HERE, "cost-history.py"))
+spec = importlib.util.spec_from_file_location("cost_history", os.path.join(HERE, "../../scripts/cost-history.py"))
 ch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ch)
 

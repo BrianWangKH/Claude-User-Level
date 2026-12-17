@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Entry point for ~/.claude/skills/feature-flow/where.sh. scripts/ is a working directory (settings.json additionalDirectories, writes
-# denied), so a headless worker may run this path; a script path elsewhere under ~/.claude is refused there.
-set -euo pipefail
-export -n SHELLOPTS  # these options stay here: the script exec'd below keeps its own
-exec bash "$(dirname "$(readlink -f "$0")")/../skills/feature-flow/where.sh" "$@"
+# Print whether the current directory is the main checkout or a linked git worktree.
+# Used by skill feature-flow through an inline !`...` block, so the command itself stays
+# a plain `bash <path>` that permission checks can analyse.
+gitDir=$(git rev-parse --absolute-git-dir 2>/dev/null) || { echo "not a git repo"; exit 0; }
+commonDir=$(git rev-parse --path-format=absolute --git-common-dir);
+if [ "${gitDir}" = "${commonDir}" ]; then
+	echo "main checkout";
+else
+	echo "worktree";
+fi

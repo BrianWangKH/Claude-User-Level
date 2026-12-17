@@ -1,0 +1,23 @@
+# Whitelist: ignore everything, then allow config only
+/*
+!/.gitignore
+!/CLAUDE.md
+!/settings.json
+!/agents/
+!/skills/
+!/hooks/
+/hooks/bin/
+!/commands/
+!/templates/
+!/mods/
+!/driver/
+__pycache__/
+/skills/synced/
+/skills/.trash/
+!/scripts/
+/scripts/bin/
+!/install.sh
+!/README.md
+!/README.zh-TW.md
+!/ARCHITECTURE.md
+!/config/

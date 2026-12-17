@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Entry point for ~/.claude/skills/feature-flow/base-ref.sh. scripts/ is a working directory (settings.json additionalDirectories, writes
-# denied), so a headless worker may run this path; a script path elsewhere under ~/.claude is refused there.
+# Print the target branch of a checkout (default: the working directory). Topics read their creation-time
+# target record; the main checkout uses its current branch. The rule and flow mode are in homeconfig.py;
+# this script only runs it.
+# Usage: bash base-ref.sh [<checkout>]   Exit: 0 printed, 1 none found or an error (on stderr).
 set -euo pipefail
-export -n SHELLOPTS  # these options stay here: the script exec'd below keeps its own
-exec bash "$(dirname "$(readlink -f "$0")")/../skills/feature-flow/base-ref.sh" "$@"
+here=$(dirname "$(readlink -f "$0")");
+exec python3 "${here}/../config/homeconfig.py" integration-branch "${1:-.}";

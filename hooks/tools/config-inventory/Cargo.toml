@@ -1,0 +1,17 @@
+[package]
+name = "config-inventory"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "config-inventory"
+path = "src/main.rs"
+
+[[test]]
+name = "cli-parity"
+path = "../../tests/config_inventory_cli_parity_tests.rs"
+
+[dependencies]
+config-inventory-core = { path = "../../lib/config-inventory-core" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }

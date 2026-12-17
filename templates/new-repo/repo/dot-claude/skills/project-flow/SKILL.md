@@ -9,7 +9,7 @@ Setup and test commands are in the project `CLAUDE.md` "Environment". What only 
 
 ## Completion check
 
-The commands live in `.claude/quality-gates.json` and the home language profiles it lays over: each language's `test` and `checks`. In local mode auto-merge runs them before merging, so the orchestrator doesn't. In PR mode run them yourself, only for the side the change touches.
+The commands live in `.claude/quality-gates.json` and the home language profiles it lays over: each language's `test` and `checks`. In local mode the LangGraph driver's merge stage runs them before merging. In PR mode run them yourself, only for the side the change touches.
 
 ## Protected paths
 

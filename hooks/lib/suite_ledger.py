@@ -37,7 +37,7 @@ and auto-merge: {workers} is a grant, a fixed -n N / -n auto is reserveAll, no -
 qg_common.runCommand's heldOrWarned; auto-merge's never waits, under the merge lock), the test configuration (not included in the public version; the
 backstop for a suite started any other way: the -n it was given, heldOrWarned-like). suite_command.suiteWorkers (suite-workers.py) only reads it.
 A grant (reserve, reserveAll) fails closed (no guessed count); a hold for a backstop fails open with a warning (it must never stop a run).
-A grant given a cancel event (a threading.Event: a parallel caller stopping, mutation.py's pool) raises Cancelled instead of
+A grant given a cancel event (a threading.Event: a parallel caller stopping) raises Cancelled instead of
 waiting on once the event is set: checked before each read of the ledger, and the poll's sleep is a wait on the event, so
 a cancel during the wait returns at once, never after the wait's end; nothing is reserved then. Without one, it waits as usual.
 Reads: /proc/meminfo, the CPUs this process may use, the ledger directory. Writes: the ledger directory.

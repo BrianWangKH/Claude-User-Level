@@ -1,0 +1,10 @@
+[package]
+name = "lint-gate-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+gate-runner-core = { path = "../gate-runner-core" }
+static-gate-core = { path = "../static-gate-core" }
+serde_json = "=1.0.157"

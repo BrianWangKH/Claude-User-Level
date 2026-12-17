@@ -4,6 +4,6 @@
   "author": {
     "name": "BrianWangKH"
   },
-  "description": "Pane of the running worktree workers (current subagent, flow step, last tool call, spend) with launch/resume/stop buttons, each topic's run status line (hooks/lib/runstate.py) and an opt-in auto mode, all through the wt prompts, and `wt local on|off` for the flow mode",
+  "description": "Select running LangGraph threads, inspect role activity and pending decisions, and manage queued topics through wt controls.",
   "types": "./types/index.d.ts"
 }

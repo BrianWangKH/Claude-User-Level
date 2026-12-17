@@ -12,7 +12,7 @@ Usage: new-repo.py <name> --lang go|python [--parent <dir>]
   becomes .<x>, {{NAME}} becomes the name, {{ENVIRONMENT}} the language's environment.md) and the language's
   quality-gates template (templates/quality-gates.json for python, quality-gates.go.json for go) as
   .claude/quality-gates.json, runs git init -b main and one commit, records local flow mode in
-  .hook-only/flow-mode and runs skills/repo-plan/repo-check.py, which must report every check OK and
+  .hook-only/flow-mode and runs scripts/repo-check.py, which must report every check OK and
   STATE: ready. Every git command runs with core.hooksPath=/dev/null and core.fsmonitor=false (GIT_SAFE), and every
   program it starts gets only the variables of ENV_PASS. Last line: where to open the session (the project directory: the person's home settings
   already give a session there ../worktrees as an extra directory, and a worker in worktrees/<topic> has no
@@ -36,7 +36,7 @@ import homeconfig  # noqa: E402
 
 KIT = os.path.join(homepath.HOME_ROOT, "templates", "new-repo")
 GATES = {"python": "quality-gates.json", "go": "quality-gates.go.json"}  # templates/<file> per language
-REPO_CHECK = os.path.join(homepath.HOME_ROOT, "skills", "repo-plan", "repo-check.py")
+REPO_CHECK = os.path.join(homepath.HOME_ROOT, "scripts", "repo-check.py")
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 DOT_PREFIX = "dot-"
 ENVIRONMENT_FILE = "environment.md"  # lang/<lang>/: the CLAUDE.md "Environment" text, not copied
@@ -134,6 +134,7 @@ def copyKit(source, main, values, skip=()):
 
 
 def run(step, cwd, *argv):
+	# nosemgrep: dangerous-subprocess-use-audit — callers pass fixed Git subcommands and validated paths; execution is argv-only.
 	result = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, env=childEnv())
 	if result.returncode != 0:
 		raise Refused(f"{step} failed (exit {result.returncode}): {(result.stderr or result.stdout).strip()}")

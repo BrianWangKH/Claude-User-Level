@@ -1,4 +1,4 @@
-"""Reads a coverage.py data file for mutation.py, run by the project's own Python (the hook's Python has
+"""Reads a coverage.py data file for mutation test selection, run by the project's own Python (the hook's Python has
 no coverage package): python qg_cov_contexts.py <data file> <want.json> <out.json>
 
 want.json: {"root": <checkout the tests ran in>, "files": {<relative path>: [line, ...]}}.

@@ -1,0 +1,49 @@
+[package]
+name = "mutation-scan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+mutation-scan-core = { path = "../../lib/mutation-scan-core" }
+serde_json = "=1.0.157"
+
+[[bin]]
+name = "mutation-scan"
+path = "src/main.rs"
+
+[[test]]
+name = "compare"
+path = "../../tests/mutation_scan_compare_tests.rs"
+
+[[test]]
+name = "mutants"
+path = "../../tests/mutation_scan_mutants_tests.rs"
+
+[[test]]
+name = "select"
+path = "../../tests/mutation_scan_select_tests.rs"
+
+[[test]]
+name = "cli"
+path = "../../tests/mutation_scan_cli_tests.rs"
+
+[[test]]
+name = "run"
+path = "../../tests/mutation_scan_run_tests.rs"
+
+[[test]]
+name = "run_cli"
+path = "../../tests/mutation_scan_run_cli_tests.rs"
+
+[[test]]
+name = "contexts"
+path = "../../tests/mutation_scan_contexts_tests.rs"
+
+[[test]]
+name = "reuse"
+path = "../../tests/mutation_scan_reuse_tests.rs"
+
+[[test]]
+name = "select_run"
+path = "../../tests/mutation_scan_select_run_tests.rs"

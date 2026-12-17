@@ -16,3 +16,4 @@ Run and print these like the checklists of skill `principles`.
 - F4 Two fixes on the same premise failed → the premise is written down and verified before the next fix; report `BLOCKED` only when it can't be verified or proves wrong.
 - F5 The same class was looked for elsewhere.
 - F6 Test what can be tested; test decisions and numbers, not pixels.
+- F7 Before handing back a new guard, gate, classification, retry or skip: list the inputs that make it act in the dangerous direction (a live run or process, a repeated action, an unreadable or unfinished input read as a pass, a `..` or symlink path, a missing or corrupt file, two callers at once) and lock each with a test, or say why it cannot be.
