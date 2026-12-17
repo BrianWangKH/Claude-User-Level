@@ -1,26 +1,45 @@
 #!/usr/bin/env python3
-"""The topic queue (local mode): plans the person approved run one after another, as many at
-once as the limits allow, each started from the main of that moment.
+"""The topic queue (local mode): plans the person approved run one after another, as many at once as the limits
+allow, each started through the LangGraph driver (`wt launch <topic>`, the same path a typed launch takes) when its
+dependencies are merged.
 
 Usage:
-  wt_queue.py tick <main checkout>     start whatever may start now (run-worker.sh after every run's
-                                       exit file, and worker-control.py after `wt queue`); prints JSON
+  wt_queue.py tick <main checkout>     start whatever may start now (the LangGraph `wt queue` entry point); prints JSON
   wt_queue.py status <main checkout>   the queue with each item's state and why it waits; prints JSON
+  wt_queue.py complete <main checkout> <topic> persist a verified merge before worktree cleanup
+  wt_queue.py finish-check <main checkout> <topic>  the worktree path a finish can be recorded for (exit 1 with why)
+  wt_queue.py finish <main checkout> <topic>        persist the finish after the worktree is really gone; prints its path
 worker-control.py handles the person's `wt queue ...` prompts with add() / drop() (UserPromptSubmit: the
 same trust as `wt launch`; agents can't write .hook-only/, so only the person's prompt fills the queue).
 
 The planning session writes, per topic, in the main checkout (the person approves them by queueing):
-  plans/queue/<topic>.md     the worktree plan, as handoff.md "Hand off" step 2 writes it
+  plans/topics/<topic>.md    the plan as handoff.md "Hand off" writes it, with its one `Branch: <type>/<scope>/<topic>` line
+                             (driver_topic_plan_dir; the queue checks it exists)
+                             (the driver reads that line: driver/plan_branch.py, the same reading `wt launch` makes)
   plans/queue/<topic>.json   {"branch": "<type>/<scope>/<topic>", "after": [topics], "resources": [tags],
                               "order": <int, optional: the planned order for the pane's "queue all">,
-                              "estimate": {the plans/worker/<topic>.json content cost-history.py printed}}
+                              "estimate": {the cost-history.py estimate for queue planning: minutes, est_usd, ...}}
+                              The branch must be the plan's Branch line.
 status() also lists them as "planned" while they are neither in the queue nor have a worktree, so the
 pane offers a button per topic (and one for all, by "order") instead of the person typing names.
-State: <main>/.hook-only/queue/queue.json {"items": [{"topic", "added", "started"}]}, under an exclusive
-flock on <main>/.hook-only/queue/lock; every start and refusal to start is appended to log.jsonl.
+State: <main>/.hook-only/queue/queue.json {"items": [{"topic", "added", "started", "done", "branch"}],
+"completed": {topic: verified merge proof}, "finished": {topic: proof of the finished removal, same generation}},
+under an exclusive flock on the registered queue state path;
+every start and refusal to start is appended to log.jsonl.
+
+Starting one: worker-control.py with the prompt `wt launch <topic>` (started_by "queue"), which calls the driver's
+start --background: the driver makes the branch and the worktree from the plan's Branch line and copies the plan
+into the worktree as plans/<topic>.md (the main copy is plans/topics/<topic>.md). The queue makes no worktree and writes no estimate file of its own.
+
+A started topic's run is read from the driver's status (driverDoc: `wt_controls.py driver-status`, the driver is
+run from there and not imported here): running or waiting at an interrupt is busy; stopped is not busy and
+nothing restarts it (the person resumes it); ended is busy no longer, and without a merge into its recorded
+target it is an error that holds its dependents; unknown (unreadable, a state nobody knows, or no run yet
+after the queue's own start) is busy, so nothing starts on top of it. "Merged" comes from the merge state only
+(isMerged, a completion proof when the worktree is gone), never from the run's state alone.
 
 An item waits while, in order:
-  - it is started already (its run, then auto-merge and auto-finish take over)
+  - it is started already (its driver run decides what happens next; see above)
   - the subscription's usage is at a limit: the state kind quota-usage (<home>/state/quota/usage.json, written by
     quota-snapshot.py from the status line, read through statefile) says the 5-hour or the weekly window is at queue_max_five_hour_pct / queue_max_seven_day_pct or
     above and hasn't reset yet; a window past its resets_at counts as fresh. With no snapshot (a file without
@@ -28,35 +47,23 @@ An item waits while, in order:
     older than queue_quota_max_age_minutes with a window not reset since (usage only grows, and the
     workers report none), queue_quota_unknown decides: "wait" (the default) or "start". These are the
     person's, not the repo's: home.json budget only
-  - a topic in "after" has no branch merged into the local main yet (a stuck one blocks only its dependents);
+  - a topic in "after" has no branch merged into its recorded target yet (a stuck one blocks only its dependents);
     one still waiting in the queue is not merged, and a merge record counts only from that topic's start in
-    the queue and only for its current branch, so a topic name planned again doesn't inherit an old merge
+    the queue and only for its current branch, so a topic name planned again doesn't inherit an old merge.
+    Requeueing invalidates its prior completion proof; legacy done rows without an identity-bearing proof do not
+    become dependency evidence after their worktree is removed.
   - its estimate alone is above queue_max_concurrent_usd: stuck, the person raises the limit or starts it
   - the busy topics already number queue_workers_max, or their estimates plus its own exceed
-    queue_max_concurrent_usd. Busy is hooks/lib/runstate.py status "busy" (busy_usd its USD): a run launching,
-    running or finishing, one whose state can't be read, a suspected orphan (it may still run), or an ended
-    run whose automatic resume, merge or fix run is decided and not started yet. tick (outside the sandbox)
-    checks orphans' wrapper pids (runstate.verifyProcess): one found gone is confirmed (recorded once in its run
-    record, a run-orphaned event) and no longer busy; the queue never starts that topic again (it started
-    already), the person resumes it
+    queue_max_concurrent_usd. A busy topic's estimate is its queue spec's est_usd (the driver reports no USD),
+    0.0 for a topic without a spec
   - it shares a resource tag with a busy topic (tags are the repo's: opaque words such as an API quota's
     name; two topics with the same tag never run together)
 Items go in the person's order; a waiting item doesn't hold back a later one that may start.
-Limits: home.json budget "queue_workers_max", "queue_max_concurrent_usd" (local.json may override them); a repo
-may set its own in .claude/flow.json {"queue": {"queue_workers_max": n, "queue_max_concurrent_usd": x}}, read
-from the local main's commit (git show), not the working tree, and the smaller of the two applies (limits(),
-with the source of each: home, local or repo); a flow.json that doesn't parse, or has an unknown or old key,
-is an error, never ignored.
-Starting one: new-worktree.sh <branch> from the main checkout (the branch from the main of that moment),
-the plan copied to <worktree>/plans/<topic>.md, the estimate written to plans/worker/<topic>.json, then
-worker-control.py with the prompt `wt launch <topic>`, the same path as a typed launch.
-Config mode TEST (hooks/lib/config_mode_guard.py) outside a repo of the flow harness (not included in the public version): tick starts nothing and creates no
-worktree; every item waits with the refusal (before materialize, so nothing is made for a run that can't start).
-Local mode only (homeconfig.flowMode of the main checkout): "after" needs the local main to say what is merged;
-the local main is homeconfig.integrationBranch in local mode whatever the main checkout's mode, since the queue
-reads it only there (limits, isMerged).
-Done items leave: once a started topic's branch is merged and its worktree removed (auto-finish, or
-/finish-worktree), a tick marks it "done" and moves plans/queue/<topic>.md and .json to
+Limits: home.json budget queue_workers_max and queue_max_concurrent_usd, with local.json overrides.
+Local mode only (homeconfig.flowMode of the main checkout): "after" reads each dependency's recorded target
+from its live worktree; completion proofs preserve the result after cleanup.
+Done items leave: once a started topic's branch is merged, completion is persisted while its worktree record
+still exists; after cleanup, a normal tick marks it "done" and moves plans/queue/<topic>.json to
 <main>/.hook-only/archive/<topic>/queue/; status shows it as merged for queue_done_linger_minutes
 (home.json budget), then it is removed. status() prunes too (under the lock; skipped where .hook-only/ is
 read-only, e.g. the planning session's sandboxed Bash, which then only reads), so a merged topic leaves
@@ -71,20 +78,26 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
-import config_mode_guard  # noqa: E402
 import homeconfig  # noqa: E402
+import hookonly  # noqa: E402
+import clock  # noqa: E402
 import statefile  # noqa: E402
 import wt_events  # noqa: E402
 import wt_topics  # noqa: E402
 
 QUOTA_KIND = "quota-usage"  # state-registry, location home: quota-snapshot.py's file
-NEW_WORKTREE = HERE.parent.parent / "skills" / "new-worktree" / "new-worktree.sh"
+DRIVER_ROOT = HERE.parent.parent  # the directory that holds the driver package: src/ here, ~/.claude once applied
+WT_CONTROLS = HERE / "wt_controls.py"  # the driver's status is read through its driver-status command (no import: wt_controls imports this module)
 WORKER_CONTROL = HERE / "worker-control.py"
+DRIVER_STATUS_TIMEOUT_SECONDS = 90  # above wt_controls' own driver status timeout (60 s) plus the start of the run
+BUSY_PHASES = ("running", "unknown")
 BRANCH = re.compile(r"^(feature|fix)/[a-z0-9]+/([a-z0-9]+(?:-[a-z0-9]+){1,3})$")
 TAG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
@@ -93,8 +106,26 @@ class Refused(Exception):
 	pass
 
 
+def _stampMoment(value):
+	"""Read current offset stamps and legacy local timestamps or epoch done values."""
+	if isinstance(value, (int, float)):
+		return datetime.fromtimestamp(value).astimezone()
+	if not isinstance(value, str):
+		raise ValueError(f"invalid queue timestamp {value!r}")
+	try:
+		return clock.parse(value)
+	except ValueError:
+		legacy = datetime.fromisoformat(value)
+		return legacy.astimezone() if legacy.tzinfo is None else legacy
+
+
+def _ageSeconds(value, now=None):
+	now = clock.now() if now is None else (datetime.fromtimestamp(now).astimezone() if isinstance(now, (int, float)) else now)
+	return (now - _stampMoment(value)).total_seconds()
+
+
 def queueDir(mainDir):
-	return Path(mainDir) / ".hook-only" / "queue"
+	return Path(hookonly.stateDir(str(mainDir), "queue"))
 
 
 def loadState(mainDir):
@@ -111,13 +142,14 @@ def saveState(mainDir, state):
 def log(mainDir, **entry):
 	queueDir(mainDir).mkdir(parents=True, exist_ok=True)
 	with open(queueDir(mainDir) / "log.jsonl", "a", encoding="utf-8") as f:
-		f.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), **entry}) + "\n")
+		f.write(json.dumps({"t": clock.isoNow(), **entry}) + "\n")
 
 
 class Locked:
 	def __init__(self, mainDir):
 		queueDir(mainDir).mkdir(parents=True, exist_ok=True)
-		self.file = open(queueDir(mainDir) / "lock", "w")
+		# nosemgrep: open-never-closed — the context manager stores this lock handle and closes it in __exit__.
+		self.file = open(queueDir(mainDir) / "lock", "w", encoding="utf-8")
 
 	def __enter__(self):
 		fcntl.flock(self.file, fcntl.LOCK_EX)
@@ -131,56 +163,32 @@ def git(mainDir, *args):
 	return subprocess.run(["git", "-C", str(mainDir), *args], capture_output=True, text=True, timeout=30)
 
 
-FLOW_FILE = ".claude/flow.json"
-# The queue limits a repo may lower in .claude/flow.json "queue": limit -> (home.json budget key, type).
-LIMIT_KEYS = {"workers": ("queue_workers_max", int), "usd": ("queue_max_concurrent_usd", float)}
-
-
-def repoQueue(mainDir, branch):
-	"""The "queue" object of .claude/flow.json at the local main's commit ({} without the file); ConfigError
-	for broken JSON, a non-object, an unknown or old (renamed) key or a value that isn't a number above 0."""
-	shown = git(mainDir, "show", f"{branch}:{FLOW_FILE}") if branch else None
-	if shown is None or shown.returncode != 0:
-		return {}
-	where = f"{FLOW_FILE} at {branch}"
-	try:
-		data = json.loads(shown.stdout)
-	except ValueError as error:
-		raise homeconfig.ConfigError(f"{where}: not valid JSON ({error})") from error
-	queue = data.get("queue") if isinstance(data, dict) else None
-	if queue is None:
-		return {}
-	if not isinstance(queue, dict):
-		raise homeconfig.ConfigError(f"{where}: \"queue\" must be an object")
-	known = {key for key, _ in LIMIT_KEYS.values()}
-	for key, value in queue.items():
-		if key.startswith("_"):
-			continue
-		new = homeconfig.renamedKey(("budget", key))
-		if new:
-			raise homeconfig.ConfigError(f"{where}: queue.{key} was renamed to queue.{new.split('.', 1)[1]}; rename it")
-		if key not in known:
-			raise homeconfig.ConfigError(f"{where}: unknown key queue.{key} (known: {', '.join(sorted(known))})")
-		if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-			raise homeconfig.ConfigError(f"{where}: queue.{key} must be a number above 0, got {value!r}")
-	return queue
-
-
 def limits(mainDir):
-	"""{"workers", "usd", "source": {limit: "home" | "local" | "repo"}}: each limit is the smaller of the
-	person's (home.json budget, local.json applied) and the repo's .claude/flow.json "queue" (read from the
-	local main's commit, not the working tree); the source names where the effective value comes from (the
-	person's on a tie). ConfigError when flow.json can't be read (repoQueue)."""
-	branch = homeconfig.integrationBranch(str(mainDir), "local")
-	repo = repoQueue(mainDir, branch)
+	"""The person's home.json/local.json queue limits and their source."""
 	out, source = {}, {}
-	for limit, (key, kind) in LIMIT_KEYS.items():
-		personal = kind(homeconfig.get("budget", key))
-		out[limit], source[limit] = personal, homeconfig.source("budget", key)
-		if key in repo and kind(repo[key]) < personal:
-			out[limit], source[limit] = kind(repo[key]), "repo"
+	for limit, key in (("workers", "queue_workers_max"), ("usd", "queue_max_concurrent_usd")):
+		out[limit] = homeconfig.get("budget", key)
+		source[limit] = homeconfig.source("budget", key)
 	out["source"] = source
 	return out
+
+
+def driverPlanBranch():
+	"""The driver's plan reader (driver/plan_branch.py), with the driver package put on the path first."""
+	if str(DRIVER_ROOT) not in sys.path:
+		sys.path.insert(0, str(DRIVER_ROOT))
+	from driver import plan_branch  # noqa: E402  (the driver package is not on the path until here)
+	return plan_branch
+
+
+def planBranchOf(mainDir, topic):
+	"""The branch the topic's plan names in its Branch line, read by the driver's own reader (driver/plan_branch.py),
+	so the queue and `wt launch` agree; Refused with the reason when the plan names none."""
+	plan_branch = driverPlanBranch()
+	try:
+		return plan_branch.branchInFile(plan_branch.planFileOf(str(mainDir), topic), topic)
+	except plan_branch.PlanBranchError as error:
+		raise Refused(f"{topic}: {error}")
 
 
 def spec(mainDir, topic):
@@ -189,11 +197,16 @@ def spec(mainDir, topic):
 	data = wt_topics.loadJson(folder / f"{topic}.json")
 	if data is None:
 		raise Refused(f"no plans/queue/{topic}.json")
-	if not (folder / f"{topic}.md").is_file():
-		raise Refused(f"no plans/queue/{topic}.md")
+	plan_branch = driverPlanBranch()
+	if not os.path.isfile(plan_branch.planFileOf(str(mainDir), topic)):
+		raise Refused(f"no {plan_branch.topicPlanRelOf(topic)}")
+	planned = planBranchOf(mainDir, topic)
 	match = BRANCH.match(str(data.get("branch") or ""))
 	if not match or match.group(2) != topic:
 		raise Refused(f"plans/queue/{topic}.json: branch must be <feature|fix>/<scope>/{topic}")
+	if data["branch"] != planned:
+		raise Refused(f"plans/queue/{topic}.json: branch {data['branch']} is not the Branch line of "
+			f"{plan_branch.topicPlanRelOf(topic)} ({planned})")
 	estimate = data.get("estimate")
 	if not isinstance(estimate, dict) or not isinstance(estimate.get("minutes"), (int, float)) \
 			or not isinstance(estimate.get("est_usd"), (int, float)):
@@ -209,57 +222,15 @@ def spec(mainDir, topic):
 	return {"branch": data["branch"], "after": after, "resources": resources, "estimate": estimate, "order": order}
 
 
-def runStatus(mainDir, topic, pidAlive=None):
-	"""runstate.status of the topic's newest run: in its worktree when there is one, else where runstate finds
-	it (the archive); the error text when it can't be read."""
-	import runstate
-
-	worktree = wt_topics.worktreeOf(mainDir, topic)
-	try:
-		return runstate.status(str(mainDir), topic, root=str(worktree) if worktree.is_dir() else None,
-			pidAlive=pidAlive), None
-	except Exception as error:  # a state nobody can read: busy, so nothing starts on top of it
-		return None, f"{type(error).__name__}: {error}"
-
-
-def lastRun(mainDir, topic):
-	"""The topic's newest run number (runstate.status), None without one or when it can't be read."""
-	status, _error = runStatus(mainDir, topic)
-	return (status or {}).get("run")
-
-
-def busyUsd(mainDir, topic, pidAlive=None):
-	"""(busy, estimate USD) for a topic (module doc, busy). A launched run is busy from its launch (runstate
-	reads the launch before the wrapper starts), so one tick can't start more than the limits allow. pidAlive
-	(tick only, outside the sandbox): runstate.verifyProcess; a confirmed orphan is recorded (confirmOrphan,
-	once)."""
-	status, _error = runStatus(mainDir, topic, pidAlive)
-	if status is None:
-		return True, 0.0
-	if status["phase"] == "orphan" and status["confidence"] == "confirmed" and status["source"] == "record":
-		recordOrphan(status)
-	return status["busy"], float(status["busy_usd"] or 0) if status["busy"] else 0.0
-
-
-def recordOrphan(status):
-	"""A pid check found an orphan's wrapper gone: record it in the run record (runstate.confirmOrphan writes
-	orphan.confirmed_at and the run-orphaned event only the first time)."""
-	import runstate
-
-	root = os.path.dirname(os.path.dirname(status["runs_dir"]))
-	evidence = {"wrapper_pid": (status["process"] or {}).get("wrapper_pid"), "checked": "gone"}
-	runstate.dualWrite(root, "wt-queue", runstate.confirmOrphan, status["run"], "wt-queue", evidence)
-
-
 def recordedMerge(mainDir, topic, since=None, tips=()):
-	"""Whether auto-merge.py (or `wt merge`) recorded merging topic (<main>/.hook-only/auto-merge/merges.jsonl).
+	"""Whether the driver merge node (or `wt merge`) recorded merging topic (hookonly.stateDir(<main>, "auto-merge")/merges.jsonl).
 
 	A topic name can be planned again after its merge, and the old record must not count for the new one:
 	a record counts only when it is not older than `since` (the queue item's start, local time like the
 	record's "t") and, when the topic's branch exists (`tips`, its commit ids), only when its merge commit
 	contains one of those tips."""
 	try:
-		lines = (Path(mainDir) / ".hook-only" / "auto-merge" / "merges.jsonl").read_text(encoding="utf-8").splitlines()
+		lines = (Path(hookonly.stateDir(str(mainDir), "auto-merge")) / "merges.jsonl").read_text(encoding="utf-8").splitlines()
 	except OSError:
 		return False
 	for line in lines:
@@ -269,8 +240,12 @@ def recordedMerge(mainDir, topic, since=None, tips=()):
 			continue
 		if not isinstance(record, dict) or record.get("topic") != topic:
 			continue
-		if since and str(record.get("t") or "") < since:
-			continue
+		if since:
+			try:
+				if _stampMoment(record.get("t")) < _stampMoment(since):
+					continue
+			except (TypeError, ValueError):
+				continue
 		commit = record.get("commit")
 		if tips and not (isinstance(commit, str) and any(
 				git(mainDir, "merge-base", "--is-ancestor", tip, commit).returncode == 0 for tip in tips)):
@@ -280,16 +255,17 @@ def recordedMerge(mainDir, topic, since=None, tips=()):
 
 
 def isMerged(mainDir, topic, branchOf, since=None):
-	"""Whether topic's branch is merged into the local main (its branch from the queue spec, else any local
-	branch named */*/<topic>): a merge auto-merge.py or `wt merge` recorded (recordedMerge: from `since` on,
+	"""Whether topic's branch is merged into its recorded target (the queue spec's branch, else any local
+	branch named */*/<topic>): a merge the driver merge node or `wt merge` recorded (recordedMerge: from `since` on,
 	for the branch that exists now), or a branch tip that main contains off its first-parent line, i.e.
 	brought in by a merge commit. Being an ancestor alone is not enough: a branch just created from main,
 	with no commit yet, is an ancestor too (a queued topic would show "merged" the moment it started,
 	and a topic waiting `after` it would have started at its first run's end). A fast-forward merge nobody
 	recorded counts as not merged; local mode always merges --no-ff."""
-	target = homeconfig.integrationBranch(str(mainDir), "local")
-	if not target:
-		return False
+	worktree = wt_topics.worktreeOf(mainDir, topic)
+	if not worktree.exists():
+		raise Refused(f"{topic}: its worktree is missing; the target-branch record is required to decide whether it merged")
+	target = homeconfig.integrationBranch(str(worktree), "local")
 	branches = [branchOf(topic)] if branchOf(topic) else [
 		line.strip() for line in git(mainDir, "for-each-ref", "--format=%(refname:short)",
 			f"refs/heads/*/*/{topic}").stdout.splitlines() if line.strip()]
@@ -311,31 +287,110 @@ def isMerged(mainDir, topic, branchOf, since=None):
 	return False
 
 
-def dependencyMerged(mainDir, topic, branchOf, queued):
-	"""isMerged for a topic in "after", given the queue's items by topic: one still waiting in the queue is
-	not merged, whatever an older record of the same name says; one the queue started counts from its start."""
-	item = queued.get(topic)
-	if item is not None and not item.get("started"):
+def _completionProofValid(mainDir, proof, generation=None):
+	"""A durable completion needs an identity-bearing generation, exact branch tip and existing target ref."""
+	if not isinstance(proof, dict):
 		return False
-	return isMerged(mainDir, topic, branchOf, since=(item or {}).get("started"))
+	branch, tip, target, proofGeneration = (proof.get("branch"), proof.get("tip"), proof.get("target"),
+		proof.get("generation"))
+	if not all(isinstance(value, str) and value for value in (branch, tip, target, proofGeneration)):
+		return False
+	if generation is not None and proofGeneration != generation:
+		return False
+	current = git(mainDir, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+	ref = f"refs/remotes/{target}" if target.startswith("origin/") else f"refs/heads/{target}"
+	return (current.returncode == 0 and current.stdout.strip() == tip
+		and git(mainDir, "rev-parse", "--verify", "--quiet", ref).returncode == 0
+		and git(mainDir, "merge-base", "--is-ancestor", tip, ref).returncode == 0)
 
+def dependencyMerged(mainDir, topic, branchOf, queued):
+	"""Require either a live merge for the current queued attempt or its identity-checked proof."""
+	item = queued.get(topic)
+	proof = queued.get("_completed", {}).get(topic)
+	invalidated = queued.get("_completion_invalidated", {}).get(topic)
+	if item is not None:
+		generation = item.get("generation")
+		if invalidated and generation != invalidated:
+			return False
+		if not item.get("started") or item.get("error"):
+			return False
+		if item.get("done"):
+			if _completionProofValid(mainDir, proof, generation):
+				return True
+			worktree = wt_topics.worktreeOf(mainDir, topic)
+			return worktree.exists() and isMerged(mainDir, topic, branchOf, since=item.get("started"))
+		worktree = wt_topics.worktreeOf(mainDir, topic)
+		if not worktree.exists():
+			return _completionProofValid(mainDir, proof, generation)
+		return isMerged(mainDir, topic, branchOf, since=item.get("started"))
+	if invalidated:
+		return False
+	if _completionProofValid(mainDir, proof):
+		return True
+	worktree = wt_topics.worktreeOf(mainDir, topic)
+	if worktree.exists():
+		return isMerged(mainDir, topic, branchOf)
+	if topic in queued.get("_completed", {}):
+		# A legacy or malformed proof is known but cannot establish completion; keep the
+		# dependency waiting instead of treating it as an unknown/missing topic.
+		return False
+	raise Refused(f"{topic}: its worktree is missing; no queued completion or valid proof exists")
 
 def byTopic(state):
 	"""The queue's items by topic; a topic queued again after a done item maps to its newest item."""
-	return {item["topic"]: item for item in state["items"]}
+	items = {item["topic"]: item for item in state["items"]}
+	items["_completed"] = state.get("completed", {})
+	items["_completion_invalidated"] = state.get("completion_invalidated", {})
+	return items
 
 
-def busyTopics(mainDir, pidAlive=None):
-	"""{topic: (usd, resources)} for every busy topic with a worktree, queued or not."""
+def driverDoc(mainDir, topic):
+	"""The driver's status of the topic's run, read through `wt_controls.py driver-status` (the driver runs from there):
+	(phase, document, why). phase: running (running, or waiting at an interrupt), stopped, ended, not-started (no run),
+	or unknown (unreadable: why says what)."""
+	try:
+		# nosemgrep: dangerous-subprocess-use-audit — runs the installed worker-control status command through sys.executable with argv fields.
+		result = subprocess.run([sys.executable, str(WT_CONTROLS), "driver-status", str(mainDir), topic],
+			capture_output=True, text=True, timeout=DRIVER_STATUS_TIMEOUT_SECONDS)
+		out = json.loads(result.stdout)
+	except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+		return "unknown", None, f"driver status unreadable: {error}"
+	if not isinstance(out, dict) or out.get("phase") not in ("running", "stopped", "ended", "not-started", "unknown"):
+		return "unknown", None, f"driver status printed no phase: {(result.stderr or result.stdout).strip()[-200:]}"
+	return out["phase"], out.get("doc"), out.get("why")
+
+
+def driverPhases(mainDir, state, observed=None):
+	"""{topic: (phase, document, why)} for every topic the queue started and has not finished, and every topic with a
+	worktree that is not a finished queue item. Reuse observations from this pane poll only. Otherwise read driverDoc
+	once per topic. A started topic with no run yet is unknown so nothing may start on top of it."""
+	started = {i["topic"] for i in state["items"] if i.get("started") and not i.get("done") and not i.get("error")}
+	finished = {i["topic"] for i in state["items"] if i.get("done")}
+	phases = {}
+	for topic in sorted((set(wt_topics.topics(mainDir)) - finished) | started):
+		if observed is not None and topic in observed:
+			phase, doc, why = observed[topic]
+		else:
+			phase, doc, why = driverDoc(mainDir, topic)
+		if phase == "not-started" and topic in started:
+			phase, why = "unknown", "the driver shows no run yet after the queue's start"
+		phases[topic] = (phase, doc, why)
+	return phases
+
+
+def busyOf(mainDir, phases):
+	"""{topic: (usd, resources)} for the busy topics (BUSY_PHASES): a run running or waiting, or one whose state can't be
+	read. The usd is the topic's queue estimate (the driver reports none), 0.0 for a topic with no spec; the
+	resources are its spec's."""
 	busy = {}
-	for topic in wt_topics.topics(mainDir):
-		isBusy, usd = busyUsd(mainDir, topic, pidAlive)
-		if isBusy:
-			try:
-				resources = spec(mainDir, topic)["resources"]
-			except Refused:
-				resources = []
-			busy[topic] = (usd, set(resources))
+	for topic, (phase, _doc, _why) in phases.items():
+		if phase not in BUSY_PHASES:
+			continue
+		try:
+			entry = spec(mainDir, topic)
+			busy[topic] = (float(entry["estimate"]["est_usd"]), set(entry["resources"]))
+		except Refused:
+			busy[topic] = (0.0, set())
 	return busy
 
 
@@ -381,7 +436,7 @@ def waitReason(mainDir, item, entry, busy, cap, quota=None, queued=None):
 		return quota
 	pending = [t for t in entry["after"] if not dependencyMerged(mainDir, t, branchOf, queued or {})]
 	if pending:
-		return f"waits for {', '.join(pending)} to be merged into the local main"
+		return f"waits for {', '.join(pending)} to be merged into its recorded target"
 	usd = float(entry["estimate"]["est_usd"])
 	if usd > cap["usd"]:
 		return f"stuck: its estimate ${usd} alone is above queue_max_concurrent_usd ${cap['usd']}{sourceOf(cap, 'usd')}"
@@ -396,23 +451,11 @@ def waitReason(mainDir, item, entry, busy, cap, quota=None, queued=None):
 	return None
 
 
-def materialize(mainDir, topic, entry, newWorktree=None):
-	"""Worktree from the main of now, the plan inside, the estimate file: ready for `wt launch`."""
-	result = subprocess.run(["bash", str(newWorktree or NEW_WORKTREE), entry["branch"]], cwd=str(mainDir),
-		capture_output=True, text=True, timeout=120)
-	if result.returncode != 0:
-		raise Refused(f"new-worktree.sh: {(result.stderr or result.stdout).strip()[-300:]}")
-	worktree = wt_topics.worktreeOf(mainDir, topic)
-	(worktree / "plans").mkdir(parents=True, exist_ok=True)
-	shutil.copyfile(Path(mainDir) / "plans" / "queue" / f"{topic}.md", worktree / "plans" / f"{topic}.md")
-	estimateFile = Path(mainDir) / "plans" / "worker" / f"{topic}.json"
-	estimateFile.parent.mkdir(parents=True, exist_ok=True)
-	estimateFile.write_text(json.dumps(entry["estimate"]), encoding="utf-8")
-
-
 def launch(mainDir, topic, workerControl=None):
-	"""`wt launch <topic>` through worker-control.py, as typed; returns its context text. "started_by" tells
-	worker-control the queue started it (the run record's started_by)."""
+	"""`wt launch <topic>` through worker-control.py as typed: its driveRun starts the driver (start --background), which
+	makes the branch and the worktree from the plan's Branch line. Returns the context text. "started_by" is "queue"
+	(worker-control passes it on; the driver's run record does not keep it). Refused with the reason when no launch."""
+	# nosemgrep: dangerous-subprocess-use-audit — starts the installed worker-control script through sys.executable with a fixed prompt.
 	result = subprocess.run([sys.executable, str(workerControl or WORKER_CONTROL)], input=json.dumps(
 		{"prompt": f"wt launch {topic}", "cwd": str(mainDir), "started_by": "queue"}), capture_output=True, text=True, timeout=60)
 	try:
@@ -427,43 +470,121 @@ def launch(mainDir, topic, workerControl=None):
 	return context
 
 
+def complete(mainDir, topic):
+	"""Persist a verified merge while the topic worktree and target record still exist."""
+	mainDir = Path(mainDir)
+	with Locked(mainDir):
+		state = loadState(mainDir)
+		item = next((row for row in reversed(state["items"])
+			if row["topic"] == topic and not row.get("done")), None)
+		worktree = wt_topics.worktreeOf(mainDir, topic)
+		if item is None and state.get("completion_invalidated", {}).get(topic):
+			raise Refused(f"{topic}: a requeued completion was invalidated; verify it through the current queue attempt")
+		if not worktree.is_dir():
+			raise Refused(f"{topic}: worktree missing; cannot verify its recorded target")
+		branch = git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
+		if branch.returncode:
+			raise Refused(f"{topic}: worktree has no branch")
+		branch = branch.stdout.strip()
+		if branch.rsplit("/", 1)[-1] != topic:
+			raise Refused(f"{topic}: worktree branch {branch!r} does not match topic")
+		if not isMerged(mainDir, topic, lambda name: branch if name == topic else None,
+				since=(item or {}).get("started")):
+			raise Refused(f"{topic}: branch is not merged into its recorded target")
+		target = homeconfig.integrationBranch(str(worktree), "local")
+		tip = git(mainDir, "rev-parse", "--verify", f"refs/heads/{branch}")
+		if tip.returncode:
+			raise Refused(f"{topic}: branch disappeared while recording completion")
+		generation = (item or {}).get("generation") or state.get("completion_invalidated", {}).get(topic) or uuid.uuid4().hex
+		state.setdefault("completed", {})[topic] = {"branch": branch, "tip": tip.stdout.strip(),
+			"target": target, "done": clock.isoNow(), "started": (item or {}).get("started"),
+			"generation": generation}
+		state.setdefault("completion_invalidated", {}).pop(topic, None)
+		if item is not None:
+			item["generation"] = generation
+			item["done"] = state["completed"][topic]["done"]
+			item["branch"] = branch
+			item.pop("error", None)
+		saveState(mainDir, state)
+
+
+def _finishable(mainDir, state, topic):
+	"""The topic's worktree path when its finish can be recorded: its merged record still verifies (branch tip and
+	target) and its worktree is gone from disk. Refused with the reason otherwise."""
+	if not _completionProofValid(mainDir, state.get("completed", {}).get(topic)):
+		raise Refused(f"{topic}: no merged record to finish (complete it before the removal)")
+	worktree = wt_topics.worktreeOf(mainDir, topic)
+	if worktree.exists():
+		raise Refused(f"{topic}: worktree {worktree} is still on disk; a removal that failed part-way leaves it "
+			"unregistered: remove it by hand, then run finish again")
+	return worktree
+
+
+def finishable(mainDir, topic):
+	"""The worktree path a finish can be recorded for (_finishable), read under the lock."""
+	mainDir = Path(mainDir)
+	with Locked(mainDir):
+		return _finishable(mainDir, loadState(mainDir), topic)
+
+
+def finish(mainDir, topic):
+	"""Persist the finish once the topic's worktree is really gone: a second record next to the merged one, with the same
+	generation. Idempotent. Returns the worktree path. Merged records are not changed here."""
+	mainDir = Path(mainDir)
+	with Locked(mainDir):
+		state = loadState(mainDir)
+		worktree = _finishable(mainDir, state, topic)
+		completed = state["completed"][topic]
+		finished = state.setdefault("finished", {})
+		if finished.get(topic, {}).get("generation") != completed["generation"]:
+			finished[topic] = {"branch": completed["branch"], "tip": completed["tip"],
+				"generation": completed["generation"], "finished": clock.isoNow()}
+			saveState(mainDir, state)
+	return worktree
+
+
+def _runGone(mainDir, item, nowMoment):
+	"""Whether a started item has no run that can still show: its run ended or stopped, or it shows not-started once the
+	queue_start_grace_seconds after the start have passed. A run whose detached start has not written its run yet is
+	not-started for a moment, so inside the grace it is not gone (unknown never is either)."""
+	phase = driverDoc(mainDir, item["topic"])[0]
+	if phase in ("ended", "stopped"):
+		return True
+	grace = float(homeconfig.load("budget")["queue_start_grace_seconds"])
+	return phase == "not-started" and _ageSeconds(item["started"], nowMoment) > grace
+
+
 def prune(mainDir, state, now=None):
-	"""Module doc, done items: mark, archive the queue files, and drop those done longer than the linger."""
-	now = time.time() if now is None else now
+	"""Module doc, done items: mark, archive the queue spec, and drop those done longer than the linger."""
+	nowMoment = clock.now() if now is None else datetime.fromtimestamp(now).astimezone()
 	linger = float(homeconfig.load("budget")["queue_done_linger_minutes"]) * 60
-	before = json.dumps(state["items"], sort_keys=True)
+	before = json.dumps(state, sort_keys=True)
 	kept = []
 	for item in state["items"]:
 		topic = item["topic"]
+		proof = state.get("completed", {}).get(topic)
+		proof_matches = (item.get("done") and item.get("generation")
+			and isinstance(proof, dict) and proof.get("generation") == item.get("generation")
+			and _completionProofValid(mainDir, proof, item.get("generation")))
+		if proof_matches:
+			archived = Path(homeconfig.archivePath(mainDir, topic)) / "queue"
+			archived.mkdir(parents=True, exist_ok=True)
+			source = Path(mainDir) / "plans" / "queue" / f"{topic}.json"
+			if source.exists():
+				shutil.move(str(source), str(archived / source.name))
 		if item.get("started") and not item.get("error") and not item.get("done") \
-				and not wt_topics.worktreeOf(mainDir, topic).exists():
-			branch = None
-			try:
-				branch = spec(mainDir, topic)["branch"]
-			except Refused:
-				pass
-			if isMerged(mainDir, topic, lambda t: branch if t == topic else None, since=item["started"]):
-				item["done"] = now
-				archived = Path(mainDir) / ".hook-only" / "archive" / topic / "queue"
-				archived.mkdir(parents=True, exist_ok=True)
-				for suffix in (".md", ".json"):
-					source = Path(mainDir) / "plans" / "queue" / f"{topic}{suffix}"
-					if source.exists():
-						shutil.move(str(source), str(archived / source.name))
-				log(mainDir, topic=topic, event="done")
-		if item.get("done") and now - float(item["done"]) > linger:
+				and not wt_topics.worktreeOf(mainDir, topic).exists() \
+				and _runGone(mainDir, item, nowMoment):
+			# no run is live and the worktree is gone with no verified completion: nothing can be checked now
+			item["error"] = (f"{topic}: its worktree disappeared before verified completion was persisted; "
+				"the recorded target can no longer be checked")
+			log(mainDir, topic=topic, event="completion missing", why=item["error"])
+		if item.get("done") and _ageSeconds(item["done"], nowMoment) > linger:
 			log(mainDir, topic=topic, event="removed")
 			continue
 		kept.append(item)
 	state["items"] = kept
-	return json.dumps(kept, sort_keys=True) != before
-
-
-def checkPid():
-	"""tick's pid check (it runs outside the sandbox: run-worker.sh, worker-control.py, auto-finish.py)."""
-	import runstate
-
-	return runstate.verifyProcess
+	return json.dumps(state, sort_keys=True) != before
 
 
 def tick(mainDir, start=None, quota=quotaReason):
@@ -471,13 +592,14 @@ def tick(mainDir, start=None, quota=quotaReason):
 	mainDir = Path(mainDir)
 	if homeconfig.flowMode(str(mainDir)) != "local":
 		return []
-	start = start or (lambda topic, entry: (materialize(mainDir, topic, entry), launch(mainDir, topic))[1])
+	start = start or (lambda topic, entry: launch(mainDir, topic))
 	out = []
 	with Locked(mainDir):
 		state = loadState(mainDir)
 		if prune(mainDir, state):
 			saveState(mainDir, state)
 		cap = limits(mainDir)
+		phases = None  # the drivers' status, read once for the tick (and by the first item that needs it)
 		for item in state["items"]:
 			if item.get("started"):
 				continue
@@ -487,26 +609,24 @@ def tick(mainDir, start=None, quota=quotaReason):
 			except Refused as error:
 				out.append({"topic": topic, "error": str(error)})
 				continue
-			refused = config_mode_guard.refusal(mainDir)
-			if refused:  # before materialize: a TEST mode tick creates no worktree for a topic it can't start
-				out.append({"topic": topic, "waits": refused})
-				continue
-			busy = busyTopics(mainDir, pidAlive=checkPid())
-			why = waitReason(mainDir, item, entry, busy, cap, quota(), queued=byTopic(state))
+			if phases is None:
+				phases = driverPhases(mainDir, state)
+			why = waitReason(mainDir, item, entry, busyOf(mainDir, phases), cap, quota(), queued=byTopic(state))
 			if why:
 				out.append({"topic": topic, "waits": why})
 				continue
 			try:
 				context = start(topic, entry)
 			except Refused as error:
-				item["started"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+				item["started"] = clock.isoNow()
 				item["error"] = str(error)
 				log(mainDir, topic=topic, event="start failed", why=str(error))
 				wt_events.emit(mainDir, "queue-failed", topic, str(error))
 				out.append({"topic": topic, "error": str(error)})
 				saveState(mainDir, state)
 				continue
-			item["started"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+			item["started"] = clock.isoNow()
+			phases[topic] = ("running", None, None)  # counts at once: no more than the limits in one tick
 			log(mainDir, topic=topic, event="started", context=context)
 			wt_events.emit(mainDir, "queue-started", topic, context.removeprefix("wt: ")[:200])
 			out.append({"topic": topic, "started": context})
@@ -518,7 +638,7 @@ def add(mainDir, topics):
 	"""The person's `wt queue <topic>...`: appended in that order, each spec checked first."""
 	mainDir = Path(mainDir)
 	if homeconfig.flowMode(str(mainDir)) != "local":
-		raise Refused("the queue runs in local mode only (wt local on): it needs the local main to know what is merged")
+		raise Refused("the queue runs in local mode only (wt local on): it needs the topics' recorded targets to know what is merged")
 	with Locked(mainDir):
 		state = loadState(mainDir)
 		queued = {item["topic"] for item in state["items"] if not item.get("started")}
@@ -531,7 +651,10 @@ def add(mainDir, topics):
 			if wt_topics.worktreeOf(mainDir, topic).exists():
 				raise Refused(f"{topic} has a worktree already: start it with wt launch")
 		for topic in topics:
-			state["items"].append({"topic": topic, "added": time.strftime("%Y-%m-%dT%H:%M:%S")})
+			generation = uuid.uuid4().hex
+			state.setdefault("completed", {}).pop(topic, None)
+			state.setdefault("completion_invalidated", {})[topic] = generation
+			state["items"].append({"topic": topic, "added": clock.isoNow(), "generation": generation})
 			log(mainDir, topic=topic, event="queued")
 		saveState(mainDir, state)
 
@@ -548,8 +671,28 @@ def drop(mainDir, topic):
 		saveState(mainDir, state)
 
 
-def status(mainDir):
-	"""Every item with its state: waiting (and why), started (its run), merged, or error."""
+def startedMerged(mainDir, item, entry, state):
+	"""Whether a started topic's branch is merged now: isMerged while its worktree exists; with no worktree (the driver's
+	finish step removed it, or the start is not yet a worktree) only a completion proof counts."""
+	if entry is None:
+		return False
+	topic = item["topic"]
+	try:
+		return isMerged(mainDir, topic, lambda t: entry["branch"] if t == topic else None, since=item["started"])
+	except Refused:
+		return _completionProofValid(mainDir, state.get("completed", {}).get(topic), item.get("generation"))
+
+
+def runLine(phase, doc, why):
+	"""The queue's line for a started topic whose run has not ended: the driver's state and the node it is at."""
+	if phase == "unknown":
+		return f"driver status unreadable: {why}"
+	where = f" at {doc['node']}" if doc and doc.get("node") else ""
+	return f"driver run {phase}{where}"
+
+
+def status(mainDir, observed=None):
+	"""Every item with its state: waiting (and why), started (its driver run), merged, or error."""
 	mainDir = Path(mainDir)
 	try:
 		with Locked(mainDir):
@@ -561,15 +704,16 @@ def status(mainDir):
 		# the pane and the hooks, outside the sandbox, prune on their next call.
 		state = loadState(mainDir)
 	cap = limits(mainDir) if homeconfig.integrationBranch(str(mainDir), "local") else {"workers": 0, "usd": 0.0, "source": {}}
-	busy = busyTopics(mainDir)
+	phases = driverPhases(mainDir, state, observed)
+	busy = busyOf(mainDir, phases)
 	rows = []
 	linger = float(homeconfig.load("budget")["queue_done_linger_minutes"]) * 60
 	for item in state["items"]:
 		topic = item["topic"]
 		row = {"topic": topic}
 		if item.get("done"):
-			if time.time() - float(item["done"]) <= linger:
-				rows.append({"topic": topic, "state": "merged", "run": lastRun(mainDir, topic)})
+			if _ageSeconds(item["done"]) <= linger:
+				rows.append({"topic": topic, "state": "merged"})
 			continue
 		try:
 			entry = spec(mainDir, topic)
@@ -578,10 +722,14 @@ def status(mainDir):
 		if item.get("error"):
 			row["error"] = item["error"]
 		elif item.get("started"):
-			merged = entry is not None and isMerged(mainDir, topic, lambda t: entry["branch"] if t == topic else None,
-				since=item["started"])
-			row["state"] = "merged" if merged else "started"
-			row["run"] = lastRun(mainDir, topic)
+			phase, doc, why = phases.get(topic, ("unknown", None, "driver status not read"))
+			if startedMerged(mainDir, item, entry, state):
+				row["state"] = "merged"
+			elif phase == "ended":
+				row["error"] = f"driver run ended without a merge into its target (outcome {(doc or {}).get('outcome') or 'none'})"
+			else:
+				row["state"] = "started"
+				row["why"] = runLine(phase, doc, why)
 		elif entry is not None:
 			row["state"] = "waiting"
 			row["why"] = waitReason(mainDir, item, entry, busy, cap, quotaReason(), queued=byTopic(state)) \
@@ -614,8 +762,18 @@ def planned(mainDir, state):
 
 
 def main(argv):
+	if len(argv) == 4 and argv[1] == "complete":
+		complete(argv[2], argv[3])
+		return
+	if len(argv) == 4 and argv[1] in ("finish", "finish-check"):
+		try:
+			path = finish(argv[2], argv[3]) if argv[1] == "finish" else finishable(argv[2], argv[3])
+		except Refused as error:
+			sys.exit(str(error))
+		print(path)
+		return
 	if len(argv) != 3 or argv[1] not in ("tick", "status"):
-		sys.exit("usage: wt_queue.py tick|status <main checkout>")
+		sys.exit("usage: wt_queue.py tick|status <main checkout> | complete|finish|finish-check <main checkout> <topic>")
 	print(json.dumps(tick(argv[2]) if argv[1] == "tick" else status(argv[2])))
 
 

@@ -1,12 +1,12 @@
 """PreToolUse(Bash) [every session]: create a topic's branch and worktree outside the sandbox, then deny the call.
 
 Fires only when the Bash command is exactly
-	bash ~/.claude/skills/new-worktree/new-worktree.sh <type>/<scope>/<topic>
+	bash ~/.claude/skills/new-worktree/new-worktree.sh <type>/<scope>/<topic> [<target>]
 (the home as `~` or spelled out). The sandbox mounts .git/worktrees read-only, so the script can't finish there.
-This step runs the installed new-worktree.sh (fixed path, never taken from the command) with the branch, once,
+This step runs the installed new-worktree.sh (fixed path, never taken from the command) with the branch and optional target, once,
 in the session's checkout (CLAUDE_PROJECT_DIR, never the input's cwd, RULES.md X3), with git's hooks and
-fsmonitor off. The script makes every check (main checkout only, fresh fetch or local mode, branch and path
-free) before it creates anything. The step then denies the Bash call, so the command never runs in the sandbox;
+fsmonitor off. The script (driver/create_worktree_node.py) makes every check (main checkout only, the origin fetch in origin
+mode or local mode, branch and path free) before it creates anything. The step then denies the Bash call, so the command never runs in the sandbox;
 the deny reason carries the script's exit code and full output and tells the session not to run it again.
 
 A PreToolUse hook runs before the permission check ("PreToolUse hooks run before the permission prompt",
@@ -24,13 +24,14 @@ head` or `git show HEAD:.../new-worktree.sh` pass; `cat new-worktree.sh | bash`,
 value: a longer list could reopen the hole, so it lives here, not in config.
 
 Reads: the hook input (tool_name, command); CLAUDE_PROJECT_DIR. The 120 s timeout is a constant in code, as in
-finish_worktree.py and merge_origin.py.
+finish_worktree.py.
 Writes: nothing itself (the script creates the branch, the worktree and its cost-history copy).
 Output: check(data) returns the PreToolUse deny, or None for any call that doesn't name the script and for a
 command that only names it.
 Fails: closed — an error of the step itself (or a timeout) still denies the call, with the error. Let through,
 the command would run in the sandbox, where `git worktree add -b` creates the branch and then fails on
 .git/worktrees: an empty branch that makes the next real run refuse.
+Kind: flow — creates a topic's branch and worktree in place of the sandboxed session
 """
 import os
 import re
@@ -46,14 +47,16 @@ SCRIPT_AT_HOME = "~/.claude/skills/new-worktree/new-worktree.sh"  # the installe
 SCRIPT = os.path.expanduser(SCRIPT_AT_HOME)
 # The branch pattern is new-worktree.sh's own (<feature|fix>/<scope>/<topic>, topic 2-4 kebab-case words).
 BRANCH = r"((?:feature|fix)/[a-z0-9]+/[a-z0-9]+(?:-[a-z0-9]+){1,3})"
+TARGET = r"([A-Za-z0-9._][A-Za-z0-9._/-]*)"
 COMMAND = re.compile(
-	r"^bash (?:~|%s)/\.claude/skills/new-worktree/new-worktree\.sh %s$" % (re.escape(os.path.expanduser("~")), BRANCH)
+	r"^bash (?:~|%s)/\.claude/skills/new-worktree/new-worktree\.sh %s(?: %s)?$" %
+	(re.escape(os.path.expanduser("~")), BRANCH, TARGET)
 )
 # Outside the sandbox no repo hook or fsmonitor program runs with the script's git commands.
 SAFE_GIT = {"core.hooksPath": "/dev/null", "core.fsmonitor": "false"}
 TIMEOUT_SECONDS = 120
 SCRIPT_NAME = "new-worktree.sh"
-EXACT_FORM = f"bash {SCRIPT_AT_HOME} <feature|fix>/<scope>/<topic>"
+EXACT_FORM = f"bash {SCRIPT_AT_HOME} <feature|fix>/<scope>/<topic> [<target>]"
 # Commands that only read or name a file and never run it (module doc); git only with these subcommands, and only
 # `-C <path>` / `--no-pager` before them (`-c` could set a pager or diff program).
 NAMING_COMMANDS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls", "stat", "file", "diff"}
@@ -93,6 +96,13 @@ def branchOf(data):
 	command = commandOf(data)
 	match = COMMAND.match(command.strip()) if command is not None else None
 	return match.group(1) if match else None
+
+
+def argumentsOf(data):
+	"""The branch and optional target of an exact new-worktree command."""
+	command = commandOf(data)
+	match = COMMAND.match(command.strip()) if command is not None else None
+	return (match.group(1), match.group(2)) if match else (None, None)
 
 
 def segments(command):
@@ -142,10 +152,11 @@ def nearMiss():
 		f"`$(...)`, backticks or process substitution.\n{COMMIT_HINT}")
 
 
-def create(data, branch):
+def create(data, branch, target=None):
 	root = hookio.Hook(data).root()
 	try:
-		result = subprocess.run(["bash", SCRIPT, branch], cwd=root, env=gitEnv(), capture_output=True, text=True,
+		# nosemgrep: dangerous-subprocess-use-audit — SCRIPT is fixed; validated branch/target values are argv, never shell text.
+		result = subprocess.run(["bash", SCRIPT, branch] + ([target] if target else []), cwd=root, env=gitEnv(), capture_output=True, text=True,
 			timeout=TIMEOUT_SECONDS)
 	except subprocess.TimeoutExpired:
 		return deny(f"ran new-worktree.sh outside the sandbox and stopped it after {TIMEOUT_SECONDS}s; check "
@@ -160,9 +171,9 @@ def check(data):
 	if command is None or SCRIPT_NAME not in command:
 		return None
 	try:
-		branch = branchOf(data)
+		branch, target = argumentsOf(data)
 		if branch is not None:
-			return create(data, branch)
+			return create(data, branch, target)
 		return None if onlyNamesTheScript(command) else nearMiss()
 	except Exception as error:
 		return deny(f"failed ({hookio.errorText(error)}); the call was stopped, so the command did not run in the "

@@ -21,27 +21,7 @@
    "retention": "until-archive",
    "strict": false
   },
-  "static-gate-run": {
-  "component": "static-gate",
-  "file_pattern": "{id}.json",
-  "format": "json",
-  "schema": 1,
-  "writer": "hooks/gates/static-gate.py",
-  "multi_writer": false,
-  "retention": "until-archive",
-  "strict": false
- },
- "static-gate-blocks": {
-  "component": "static-gate",
-  "file_pattern": "blocks-{id}.json",
-  "format": "json",
-  "schema": 1,
-  "writer": "hooks/gates/static-gate.py",
-  "multi_writer": false,
-  "retention": "until-archive",
-  "strict": false
- },
- "hook-error": {
+  "hook-error": {
    "component": "hook-errors",
    "file_pattern": "{id}.json",
    "format": "json",
@@ -50,161 +30,6 @@
    "multi_writer": false,
    "retention": "until-archive",
    "strict": false
-  },
-  "run-record": {
-   "component": "runs",
-   "file_pattern": "{id}.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/lib/runstate.py",
-   "multi_writer": true,
-   "retention": "until-archive",
-   "strict": false,
-   "lock": "{id}.json.lock"
-  },
-  "run-status": {
-   "component": "status",
-   "file_pattern": "{id}.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/lib/runstate.py",
-   "multi_writer": true,
-   "retention": "replaced",
-   "strict": false,
-   "lock": "{id}.json.lock"
-  },
-  "finish-record": {
-   "component": "archive",
-   "file_pattern": "{id}.finish.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/worker/auto-finish.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": false
-  },
-  "finish-progress": {
-   "component": "finish",
-   "file_pattern": "{id}.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/worker/auto-finish.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": false
-  },
-  "reconcile-claim": {
-   "component": "reconcile",
-   "file_pattern": "claim.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/worker/reconciler.py",
-   "multi_writer": true,
-   "retention": "replaced",
-   "strict": false,
-   "lock": "claim.json.lock"
-  },
-  "reconcile-trigger": {
-   "component": "reconcile",
-   "file_pattern": "trigger.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/worker/reconciler.py",
-   "multi_writer": true,
-   "retention": "replaced",
-   "strict": false,
-   "lock": "trigger.json.lock"
-  },
-  "merge-intent": {
-   "component": "auto-merge",
-   "file_pattern": "intent-{id}.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/worker/auto-merge.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": false
-  },
-  "run-heartbeat": {
-   "component": "runs",
-   "file_pattern": "{id}-heartbeat.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/lib/runstate.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": false
-  },
-  "run-ending": {
-   "component": "runs",
-   "file_pattern": "{id}-ending.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/worker/run_ending.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": false
-  },
-  "run-ending-cut": {
-   "component": "runs",
-   "file_pattern": "{id}-ending-cut.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/worker/run_ending.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": false
-  },
-  "run-ending-watch": {
-   "component": "runs",
-   "file_pattern": "{id}-ending-watch.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/worker/run_ending.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": false
-  },
-  "run-divergence": {
-   "component": "runs",
-   "file_pattern": "{id}-divergence.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/lib/runstate.py",
-   "multi_writer": true,
-   "retention": "until-archive",
-   "strict": false,
-   "lock": "{id}-divergence.json.lock"
-  },
-  "usage-budget": {
-   "component": "usage",
-   "file_pattern": "budget-{id}.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/budget/subagent_budget.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": true
-  },
-  "usage-progress": {
-   "component": "usage",
-   "file_pattern": "progress-{id}.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/budget/worker-progress.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": true
-  },
-  "usage-dispatch": {
-   "component": "usage",
-   "file_pattern": "dispatch-{id}.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/guards/dispatch_guard.py",
-   "multi_writer": false,
-   "retention": "until-archive",
-   "strict": true
   },
   "config-loosened": {
    "component": "config",
@@ -248,16 +73,6 @@
    "retention": "replaced",
    "strict": false,
    "location": "home"
-  },
-  "rehearsal-repo": {
-   "component": "rehearsal",
-   "file_pattern": "repo.json",
-   "format": "json",
-   "schema": 1,
-   "writer": "hooks/tools/rehearse.py (not included in the public version)",
-   "multi_writer": false,
-   "retention": "replaced",
-   "strict": false
   }
  }
 }

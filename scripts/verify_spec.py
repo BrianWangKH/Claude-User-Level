@@ -1,5 +1,5 @@
-"""How a verify spec's strings are filled and its data is copied: shared by hooks/gates/verify.py (which runs the
-checks after a worker run) and the planning session's dry run before hand-off (skill repo-plan, handoff.md).
+"""How a verify spec's strings are filled and its data is copied: the planning session's dry run before hand-off
+(skill repo-plan, handoff.md). The old runner that used it, hooks/gates/verify.py, is the driver's verify gate script.
 Standard library only: hooks import it and a sandboxed session runs it.
 
 Filling (fill, fillSpec): in "files", "env" and every check's "run" and "output_contains", {repo}, {data} and
@@ -11,7 +11,7 @@ spec at once and before anything is copied or run.
 
 Command line: `python3 verify_spec.py <worktree> <data dir>` with the spec's JSON on stdin. <data dir> is the
 directory the spec's "data" names in the main checkout. It fills "files", "env" and every check's "run" and
-"output_contains" as verify.py does and copies the spec's data_paths into a temporary directory, then prints
+"output_contains" as the retired verify.py did and copies the spec's data_paths into a temporary directory, then prints
 the filled "env" and checks as JSON. It runs no check, and the temporary directory is removed before it exits.
 Exit: 0 filled and copied; 1 the spec or its data can't be used (the reason on stderr); 2 usage.
 """
@@ -60,7 +60,7 @@ def fill(value, mapping, where="spec"):
 
 def fillSpec(spec, mapping):
 	"""{"files", "env", "checks": [{"run", "output_contains"}]} of spec, filled. ValueError for a spec without the
-	parts verify.py needs; SpecError listing every string that can't be filled."""
+	parts the dry run needs; SpecError listing every string that can't be filled."""
 	if not isinstance(spec, dict):
 		raise ValueError("the spec is not a JSON object")
 	checks = spec.get("checks") or []

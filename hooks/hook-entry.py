@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Every event [every session, every agent]: run one entry of hooks/lib/hook_entries.py, its steps in order.
 
-`python3 ~/.claude/hooks/hook-entry.py <entry>` is the settings command of every entry (pre, handback, start,
-stop, prompt, post, session; the hand-kept hooks of settings.json, checked by hook-entries.py --check-settings). The steps of an entry run one after the other, and on PreToolUse the first deny ends the entry,
+`python3 ~/.claude/hooks/hook-entry.py <entry>` is the settings command of every entry (pre, prompt, session; the hand-kept hooks of settings.json, checked by hook-entries.py --check-settings). The steps of an entry run one after the other, and on PreToolUse the first deny ends the entry,
 because Claude Code runs separate hooks in parallel (hooks docs, Hook handler fields: "When an event fires, its
 matching hooks run in parallel"), so a write of one could happen while another denied the same call.
 
@@ -28,6 +27,7 @@ Fails: closed on PreToolUse — an exception of a guard step (or of the entry it
 JSON) denies the call with `<step>: <error> — blocked (fail closed)`; settings add onFailure "block" to the
 `pre` entry for what this can't catch. Open on the other events: a step's exception warns the person once
 (systemMessage) and records a hook-failed event, and the other steps still run.
+Kind: mixed — runs an entry's guard steps and its flow steps in one process
 """
 
 import importlib
@@ -96,6 +96,7 @@ def runProgram(s, data, event):
 	"""A program step: hooks/<target> with the input on stdin; its output (module doc)."""
 	argv = [sys.executable, os.path.join(HERE, s["target"]), *s["argv"]]
 	try:
+		# nosemgrep: dangerous-subprocess-use-audit — target is a registered hook script resolved under the installed hooks directory.
 		result = subprocess.run(argv, input=json.dumps(data), capture_output=True, text=True, timeout=programTimeout(s))
 	except subprocess.TimeoutExpired as error:
 		# As a hook that reaches its timeout without onFailure: the action goes ahead (hooks docs, Timeouts).
@@ -112,6 +113,7 @@ def runProgram(s, data, event):
 
 def spawnProgram(s, data):
 	"""A spawn step: started detached with the input on stdin, not waited for."""
+	# nosemgrep: dangerous-subprocess-use-audit — target is a registered hook script resolved under the installed hooks directory.
 	process = subprocess.Popen(
 		[sys.executable, os.path.join(HERE, s["target"]), *s["argv"]],
 		stdin=subprocess.PIPE,
@@ -127,6 +129,7 @@ def spawnProgram(s, data):
 
 def runStep(s, data, event):
 	if s["kind"] == "module":
+		# nosemgrep: non-literal-import — target comes from the registered hook specification; dynamic dispatch is intentional.
 		module = importlib.import_module(s["target"])
 		try:
 			return getattr(module, s["func"])(data)

@@ -1,5 +1,5 @@
 {
-  "_comment": "Per-language syntax for the generic complexity engine and the text mutator (qg_complexity.py, qg_mutate.py). Python and Go complexity come from their official parsers; the generic profile of each is kept so its accuracy can be tested against them.",
+  "_comment": "Per-language syntax for the generic complexity engine and the text mutator (qg_complexity.py, qg_mutate.py). Python and Go complexity come from their official parsers; the generic profile of each is kept so its accuracy can be tested against them. own_rules: the rules the lint gate's own check runs for this language (function_lines, params, nesting, unused_import); absent means none, because a native linter covers them (see hooks/gates/lint-gate/RULES-CHECKED.md).",
   "python": {
     "extensions": [
       ".py"
@@ -62,7 +62,8 @@
     "export_list": "^__all__\\s*\\+?=\\s*[\\[(]([^\\]\\)]*)[\\])]",
     "string_fields": "\\{([^{}]*)\\}",
     "nesting_blocks": ["if", "for", "while", "with", "try", "match"],
-    "nesting_continue": ["elif", "else", "except", "finally", "case"]
+    "nesting_continue": ["elif", "else", "except", "finally", "case"],
+    "own_rules": ["function_lines", "nesting"]
   },
   "go": {
     "extensions": [
@@ -116,7 +117,8 @@
     "params": {"style": "go"},
     "import_line": "^\\s*import\\b",
     "nesting_blocks": ["if", "for", "switch", "select"],
-    "nesting_continue": ["else"]
+    "nesting_continue": ["else"],
+    "own_rules": ["function_lines", "params", "nesting"]
   },
   "gdscript": {
     "extensions": [
@@ -213,8 +215,89 @@
     "comparison_spaced": true,
     "params": {"style": "named", "receiver_names": ["this"]},
     "nesting_blocks": ["if", "for", "while", "switch", "try", "do"],
-    "nesting_continue": ["else", "catch", "finally"]
+    "nesting_continue": ["else", "catch", "finally"],
+    "own_rules": ["function_lines", "params", "nesting", "unused_import"]
   },
+  "_note_javascript": "JavaScript (.js .jsx .mjs .cjs) on the same keys as typescript, without the TypeScript-only ones (type_brace_prev, bodyless_end, the import-equals clause). CCN, function lines, parameters and nesting come from the tree-sitter TSX grammar (static-gate-core syntax_ccn, language key javascript), which parses JavaScript and JSX; a file it cannot parse is a measure finding, never a pass. The generic keys (mask, nesting, duplicates, markers) read this profile. The own check runs the same four rules as typescript.",
+  "javascript": {
+    "extensions": [".js", ".jsx", ".mjs", ".cjs"],
+    "line_comment": "//",
+    "block_comment": ["/*", "*/"],
+    "strings": ["`", "\"", "'"],
+    "multiline_strings": ["`"],
+    "escape": "\\",
+    "regex_literal_prev": "(,=:[!&|?{};",
+    "body": "brace",
+    "block_open": "{",
+    "function": [
+      "^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\b\\s*(?:\\*\\s*)?([\\w$]+)",
+      "^\\s*(?:(?:public|private|protected|static|readonly|override|abstract|async)\\s+)*(?:(?:get|set)\\s+)?(?:\\*\\s*)?(?!(?:if|for|while|switch|catch|return|function|with|else|do|new|typeof|await|yield|throw|delete|void)\\b)([\\w$]+)(?=\\s*\\([^)]*\\)\\s*\\{\\s*$)",
+      "^\\s*(?:export\\s+)?(?:default\\s+)?(?:(?:const|let|var|public|private|protected|static|readonly)\\s+)*([\\w$]+)(?=\\s*(?::[^=]+?)?=\\s*(?:async\\s+)?(?:<[^>(]*>\\s*)?\\([^)]*\\)\\s*(?::[^=]+?)?=>\\s*\\{)",
+      "^\\s*(?:export\\s+)?(?:const|let|var)\\s+([\\w$]+)(?=\\s*(?::[^=]+?)?=\\s*(?:async\\s+)?function\\b)"
+    ],
+    "class": "^\\s*(?:export\\s+)?(?:default\\s+)?class\\s+([\\w$]+)",
+    "decisions": ["if", "for", "while", "case", "catch"],
+    "bool_ops": ["&&", "||", "??"],
+    "decision_patterns": ["(?<!\\?)\\?(?![?.:,)])"],
+    "interpolation": {"open": "${", "close": "}", "quotes": ["`"]},
+    "import_line": "^\\s*import\\s+[\\w${*\"'`]",
+    "import_names": [
+      {
+        "clause": "^\\s*import\\b(.*?)\\bfrom\\s*[\"'`]",
+        "item": "^\\{?\\s*(?:(?:[A-Za-z_]\\w*|\\*)\\s+as\\s+)?([A-Za-z_]\\w*)\\s*\\}?$"
+      }
+    ],
+    "import_exempt": "//\\s*noqa(?!\\s*:)|//\\s*noqa\\s*:[^\\n]*\\bF401\\b",
+    "string_fields": "\\$\\{([^{}]*)\\}",
+    "marker": "//\\s*coverage:ignore",
+    "marker_native": false,
+    "bool_swap": [["&&", "||"]],
+    "negation": "(?<![\\w)\\]])!(?!=)",
+    "literals": [["true", "false"]],
+    "delete_with": "",
+    "comparison_spaced": true,
+    "params": {"style": "named", "receiver_names": ["this"]},
+    "nesting_blocks": ["if", "for", "while", "switch", "try", "do"],
+    "nesting_continue": ["else", "catch", "finally"],
+    "own_rules": ["function_lines", "params", "nesting", "unused_import"]
+  },
+  "rust": {
+    "extensions": [".rs"],
+    "line_comment": "//",
+    "block_comment": ["/*", "*/"],
+    "strings": ["\""],
+    "multiline_strings": ["\""],
+    "escape": "\\",
+    "body": "brace",
+    "block_open": "{",
+    "bodyless_end": ";",
+    "function": "^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?(?:const\\s+)?(?:async\\s+)?(?:unsafe\\s+)?fn\\s+(\\w+)",
+    "class": "^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?(?:unsafe\\s+)?(?:impl|trait)\\b(?:\\s*<[^{]*?>)?\\s+(?:[^{]*?\\bfor\\s+)?(\\w+)",
+    "decorator": "^\\s*#\\[",
+    "decisions": ["if", "while", "for", "loop"],
+    "bool_ops": ["&&", "||"],
+    "decision_patterns": ["\\?", "(?m)^(?![ \\t]*_[ \\t]*=>)[ \\t]*[^\\n]*?=>"],
+    "uncounted_patterns": ["(?m)^[ \\t]*[^\\n=]*?[ \\t](if)\\b[^\\n]*?=>"],
+    "interpolation": {"open": "{", "close": "}"},
+    "string_fields": "\\{([^{}]*)\\}",
+    "marker": "//\\s*coverage:ignore",
+    "marker_native": false,
+    "bool_swap": [["&&", "||"]],
+    "negation": "(?<![\\w)\\]])!(?!=)",
+    "literals": [["true", "false"]],
+    "delete_with": "",
+    "comparison_spaced": true,
+    "params": {"style": "named", "receiver_names": ["self"]},
+    "import_line": "^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?use\\s",
+    "import_names": {
+      "clause": "^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?use\\s+(?:[\\w:]*::)?\\{?(.*?)\\}?\\s*;?\\s*$",
+      "item": "^(?:\\w+::)*(?:\\w+\\s+as\\s+|)((?:[^\\W_]|\\w{2,3}|[^\\Ws]\\w{3}|s(?:[^\\We]\\w\\w|e(?:[^\\Wl]\\w|l[^\\Wf]))|\\w{5,}))$"
+    },
+    "import_exempt": "^\\s*pub(?:\\([^)]*\\))?\\s+use\\b",
+    "nesting_blocks": ["if", "for", "while", "loop", "match"],
+    "nesting_continue": ["else"]
+  },
+  "_note_rust": "Rust (.rs) on the generic engine and the import rule of the Python gates; the retired Rust static gate measured CCN with tree-sitter (syntax_ccn), so the two can differ on a closure (not measured here), on a match guard, and on the wildcard arm. Known limits: raw strings r\"...\" and nested block comments are read as plain strings and comments; a char literal '\"' opens a string; a method's self receiver (&self, &mut self, mut self) counts as a parameter; a bodyless_end ';' in a return type's brackets ends the function; a generic Fn(...) bound in <...> is read as the parameter list. Imports: `use a::b`, `use a::b as c` (c), `use a::{b, c}`, `use a::{self, b}` (b only: the self item is not checked), `use a::*` (nothing), multi-line braces, `pub use` (exempt) are checked; nested braces `use a::{b::{c, d}}` are missed (c and d not checked); `extern crate` is not checked; a macro-only use counts through its name.",
   "_note_python": "Python: `case` is a soft keyword, a decision only as a match clause, so it is not in decisions: decision_patterns counts a line that starts with `case <pattern>` and has its colon on the line (or ends with an opening bracket or a comma, a pattern over several lines), unless what follows `case` is an operator, a dot, a closing bracket or one of in/if/else/and/or/is/not/for (a variable named case); uncounted_patterns blanks the `if` of a guard (`case n if n > 0:`: ast counts the clause once), looking only up to the first colon, so a guard after a mapping pattern with a colon in it is counted as an if (a known limit; a one-line body such as `case 1: return 2 if a else 3` is no guard). interpolation: the replacement fields of an f-string are code and count (mask still blanks the whole string); decorator: the decorator lines above a nested function are not the enclosing function's own lines (ast counts none of them).",
-  "_note_typescript": "TypeScript (.ts .tsx .mts .cts; not .js .jsx .mjs) on the generic engine, with the optional keys multiline_strings (template strings), regex_literal_prev, decision_patterns (a ternary ? counts; ??, ?., ?: and ?, ?) do not), comparison_spaced (so Array<string> and => are never mutated as comparisons), type_brace_prev and bodyless_end (type literals in a header; overload and declare signatures). function lists four header patterns, first match wins, group 1 the name. Known limits, each giving a lower or a higher count and none a crash: a header on several lines (const f = (\\n a,\\n) => {), export default function ( with no name, a single bare parameter x => {, an object property arrow foo: () => {, and a callback passed to a call (it(\"x\", function () {, named by the callee) are not found or are named oddly; an angle-bracket comma in a parameter type (Map<string, number>) counts as two parameters; a conditional type T extends U ? X : Y counts its ?; a regex literal after a keyword (return /re/) and a nested template string inside ${...} are not masked; a?.5:1 counts as no ternary; === and !== are not mutated; JSX text inside .tsx (its < and {) is outside what the profile reads, only the functions around it are measured. Patterns run on agent-written source outside the sandbox: anchored at the line start, no nested quantifiers, no two adjacent quantifiers over the same characters."
+  "_note_typescript": "TypeScript (.ts .tsx .mts .cts; the JavaScript extensions have their own profile, javascript, see _note_javascript) on the generic engine, with the optional keys multiline_strings (template strings), regex_literal_prev, decision_patterns (a ternary ? counts; ??, ?., ?: and ?, ?) do not), comparison_spaced (so Array<string> and => are never mutated as comparisons), type_brace_prev and bodyless_end (type literals in a header; overload and declare signatures). function lists four header patterns, first match wins, group 1 the name. Known limits, each giving a lower or a higher count and none a crash: a header on several lines (const f = (\\n a,\\n) => {), export default function ( with no name, a single bare parameter x => {, an object property arrow foo: () => {, and a callback passed to a call (it(\"x\", function () {, named by the callee) are not found or are named oddly; an angle-bracket comma in a parameter type (Map<string, number>) counts as two parameters; a conditional type T extends U ? X : Y counts its ?; a regex literal after a keyword (return /re/) and a nested template string inside ${...} are not masked; a?.5:1 counts as no ternary; === and !== are not mutated; JSX text inside .tsx (its < and {) is outside what the profile reads, only the functions around it are measured. Patterns run on agent-written source outside the sandbox: anchored at the line start, no nested quantifiers, no two adjacent quantifiers over the same characters."
 }

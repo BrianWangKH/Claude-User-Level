@@ -1,0 +1,25 @@
+[package]
+name = "coverage-gate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+coverage-gate-core = { path = "../../lib/coverage-gate-core" }
+serde_json = "=1.0.157"
+
+[[bin]]
+name = "coverage-gate"
+path = "src/main.rs"
+
+[[test]]
+name = "core"
+path = "../../tests/coverage_gate_core_tests.rs"
+
+[[test]]
+name = "cli"
+path = "../../tests/coverage_gate_cli_tests.rs"
+
+[[test]]
+name = "profile"
+path = "../../tests/coverage_gate_profile_tests.rs"

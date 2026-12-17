@@ -1,0 +1,16 @@
+[package]
+name = "static-gate-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+gate-runner-core = { path = "../gate-runner-core" }
+regex = "=1.13.2"
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+sha2 = "=0.10.9"
+tree-sitter = "=0.27.2"
+tree-sitter-go = "=0.25.0"
+tree-sitter-python = "=0.25.0"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-typescript = "=0.23.2"

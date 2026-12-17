@@ -1,4 +1,4 @@
-"""Text mutants for changed lines, and the order they are run in (used by mutation.py).
+"""Text mutants for changed lines, and the order they are run in.
 
 Operators, applied only where the language profile's masking leaves code (never inside strings or
 comments), one mutant per occurrence:

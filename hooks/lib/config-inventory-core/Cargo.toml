@@ -1,0 +1,12 @@
+[package]
+name = "config-inventory-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+regex = "=1.13.2"
+ruff_python_parser = "=0.0.23"
+ruff_python_ast = "=0.0.23"
+ruff_text_size = "=0.0.23"

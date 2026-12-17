@@ -5,8 +5,8 @@ Usage (settings.json "statusLine" command): python3 ~/.claude/hooks/budget/quota
 The status line JSON is the only documented place that carries the usage limits (statusline docs,
 "Available data": rate_limits.five_hour / seven_day .used_percentage and .resets_at; claude.ai
 subscribers only, and only after the session's first API response; a window is dropped once its
-resets_at passes). Headless workers report nothing of it, so an interactive session's status line is
-the source. Each call with rate_limits writes the state kind quota-usage (config/registry/state-registry.json,
+resets_at passes). This records only the current interactive session's status-line usage; it does not aggregate
+usage from LangGraph role calls. Each call with rate_limits writes the state kind quota-usage (config/registry/state-registry.json,
 location home: <home>/state/quota/usage.json, through hooks/lib/statefile.py; agents' sandbox can't write there):
   {"schema": 1, "at": <epoch seconds>, "five_hour": {"used_percentage", "resets_at"}, "seven_day": {...}}
 "at" moves only when the numbers change: they come from this session's own last API response, so a status line
@@ -19,6 +19,7 @@ Writes: statefile.write quota-usage, only for an input with rate_limits.
 Output: the `--` command's stdout, unchanged; without one, the two percentages.
 Fails: open — the status line never breaks: any error of the snapshot (the home modules' import included) goes
 to stderr and the status line still prints.
+Kind: rule — records subscription usage from the status line input and passes it on
 """
 import json
 import os
@@ -71,6 +72,7 @@ def main(argv):
 		print(f"quota-snapshot: {error}", file=sys.stderr)
 	command = argv[argv.index("--") + 1:] if "--" in argv else []
 	if command:
+		# nosemgrep: dangerous-subprocess-use-audit — this wrapper intentionally executes the caller's argv directly, without a shell.
 		result = subprocess.run(command, input=raw, capture_output=True, text=True)
 		sys.stdout.write(result.stdout)
 		return

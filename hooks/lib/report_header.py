@@ -1,5 +1,5 @@
-"""Header of any message a program reads (hooks/RULES.md R1, R2, R4): agent hand-backs, the verifier's and
-flow-judge's reports, a worker's last message, the orchestrator's dispatch messages.
+"""Header of a plain-text message a program reads (hooks/RULES.md R1, R4). Driver role reports use structured JSON
+validated by driver/report_json_schema.py.
 
 A header is the message's first lines, one `KEY: value` each, contiguous, before any other text (blank
 lines before it are skipped). KEY is upper-case kebab (STATUS, FIX-QA); values are case-sensitive.
@@ -9,12 +9,12 @@ lines before it are skipped). KEY is upper-case kebab (STATUS, FIX-QA); values a
 - leading(text): (key, value) of the header's first line when it is written exactly `KEY: value` (one space
   after the colon; trailing blanks aside), else None: the strictest reading, for a gate that may take no other
   spelling (runstate.leadStatus).
-report_schema.py keeps checking flow-agent reports against report-schema.json at hand-back; this module is
-the parser every other reader uses instead of its own regex or startswith.
+This module is the parser plain-text readers use instead of their own regex or startswith.
 """
 
 import re
 
+# nosemgrep: regex_dos — the anchored token grammar uses a disjoint hyphen delimiter; 100k adversarial tokens completed under 3s.
 LINE = re.compile(r"^([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*):[ \t]*(.*?)\s*$")
 
 

@@ -1,5 +1,5 @@
-"""The own temp directory of a headless `claude -p` session a hook starts (a worker's calls, hooks/worker/run-steps.py;
-the verifier, hooks/gates/verifier.py), passed to it with --add-dir.
+"""The private temp directory passed with --add-dir to a headless `claude -p` process, including LangGraph driver roles
+and its verifier agent. The hook-suite temporary-directory checks also validate this configured root.
 
 The session's sandboxed Bash sees Claude Code's sandbox $TMPDIR (home.json hooks headless_tmp_root, {uid} the user
 id), but with permissions.blockReadsOutsideWorkingDirectories a read outside the working directories needs an

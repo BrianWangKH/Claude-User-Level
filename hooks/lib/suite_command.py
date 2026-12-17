@@ -9,10 +9,11 @@ which no process may raise) stays as it is. The bash wrapper sets the two number
 set, before the command starts; qg_common.runCommand(limits=) sets the same numbers on a gate's bwrap process.
 The settings of a draft's run (configured): home.json hooks and the configured uv (toolchains.tools.uv), checked;
 its environment (suiteEnv): this process's without FLOW_INTEGRATION (the default mode).
-Readers: hooks/tools/public-check.py (not included in the public version; the clean-install run), hooks/worker/auto-merge.py (the pre-merge suite).
+Readers: hooks/tools/public-check.py (not included in the public version; the clean-install run), the driver's local-merge node (the pre-merge suite).
 """
 
 import contextlib
+import math
 import os
 import resource
 import shutil
@@ -123,6 +124,7 @@ def runSuite(argv, graceSeconds=None, clock=time.monotonic, stopReason=None, **p
 
 	previous = {sig: signal.signal(sig, forward) for sig in FORWARDED}
 	try:
+		# nosemgrep: dangerous-subprocess-use-audit — starts the requested suite argv directly; shell command parsing is disabled.
 		proc = subprocess.Popen(argv, start_new_session=True, **popenArgs)
 		started.append(proc)
 		if stopping:  # stopped before the suite existed
@@ -215,18 +217,95 @@ def suiteEnv():
 	return {k: v for k, v in os.environ.items() if k not in UNSET}
 
 
-def strictEnv(environ, gateSandbox, home):
-	"""The strict profile's environment (run-suite.py --profile strict): the names of the gate's env_pass that environ
-	has, then the gate's env_set (which wins), and HOME = home: nothing else, so no session, worker, git or flow
-	variable and not the person's HOME reaches the suite."""
-	passed = {name: environ[name] for name in gateSandbox["env_pass"] if name in environ}
-	return {**passed, **gateSandbox["env_set"], "HOME": home}
+TEST_SOURCE = "test"  # the env registry's source of the variables a caller sets on purpose for the suite itself
+KEEP_HOME = "HOME_SUITE_KEEP_HOME"  # non-empty: the strict profile keeps the caller's HOME (keptHome)
+
+
+def strictEnv(environ, gateSandbox, home, registry):
+	"""The strict profile's environment (run-suite.py --profile strict): the gate's allowlist plus the registry's test-source
+	variables, i.e. the names of the gate's env_pass and the names registry (config/registry/env.json) gives source "test"
+	that environ has, then the gate's env_set (which wins), and HOME = home: nothing else, so no session, worker, git or
+	flow variable reaches the suite. home is a new empty directory, or the caller's own that keptHome
+	accepted."""
+	inputs = [name for name, entry in registry.items()
+		if not name.startswith("_") and isinstance(entry, dict) and entry.get("source") == TEST_SOURCE]
+	kept = {name: environ[name] for name in [*gateSandbox["env_pass"], *inputs] if name in environ}
+	return {**kept, **gateSandbox["env_set"], "HOME": home}
+
+
+def keptHome(environ, tree, account):
+	"""The HOME the strict profile keeps, or None (KEEP_HOME unset or empty in environ: the profile makes a new empty
+	one). Set: environ's HOME as given, when all of these hold; otherwise ValueError naming the condition that failed
+	(the launcher then refuses, it never makes a new one instead). (a) HOME is set and non-empty. (b) HOME/.claude and
+	tree are the same directory (realpath). (c) HOME is not the account's own home directory. (d) tree is not the
+	account's own home tree (that home's .claude). (e) the account's home can be read: account() returns its path, or
+	raises KeyError or OSError. (c) and (d) compare realpaths, and samefile too when both paths exist."""
+	if not environ.get(KEEP_HOME):
+		return None
+	home = environ.get("HOME")
+	if not home:
+		raise ValueError("HOME is not set")
+	if os.path.realpath(os.path.join(home, ".claude")) != os.path.realpath(tree):
+		raise ValueError("HOME/.claude is not this launcher's tree")
+	try:
+		own = account()
+	except (KeyError, OSError) as error:
+		raise ValueError(f"the account's home directory can't be read ({error})") from error
+	if sameDirectory(home, own):
+		raise ValueError("HOME is the account's own home directory")
+	if sameDirectory(tree, os.path.join(own, ".claude")):
+		raise ValueError("this launcher's tree is the account's own home tree")
+	return home
+
+
+def sameDirectory(one, other):
+	"""Whether two paths name the same directory: equal after realpath, or (both existing) the same file on the disk."""
+	if os.path.realpath(one) == os.path.realpath(other):
+		return True
+	return os.path.exists(one) and os.path.exists(other) and os.path.samefile(one, other)
+
+
+BURNER_MARK = "run-suite-load-burner"  # the last argument of a burner: what names it in `ps`
+BURNER = (  # a CPU spinner that ends by itself once the process that started it (argv[1]) is no longer its parent
+	"import os, sys\n"
+	"parent = int(sys.argv[1])\n"
+	"while os.getppid() == parent:\n"
+	"\tpass\n"
+)
+
+
+def burnerCount(factor, cpus):
+	"""How many burners the load profile starts: factor x cpus rounded up, at least 1 (home.json hooks
+	suite_load_burners_factor); ValueError unless factor is a positive number (a bool is not one)."""
+	if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not factor > 0:
+		raise ValueError(f"suite_load_burners_factor must be a positive number, got {factor!r}")
+	return max(1, math.ceil(factor * cpus))
+
+
+@contextlib.contextmanager
+def burners(count):
+	"""count CPU spinners (BURNER), each in its own session and so its own process group, started now and ended (killed
+	and reaped) when the block ends however it ends: the load profile's busy host (run-suite.py --profile load). Yields
+	their Popen objects. A launcher killed outright leaves none: a burner ends when its parent is not the launcher."""
+	started = []
+	try:
+		for _ in range(count):
+			# nosemgrep: dangerous-subprocess-use-audit — starts the fixed in-test CPU burner with a literal Python argv.
+			started.append(subprocess.Popen([sys.executable, "-c", BURNER, str(os.getpid()), BURNER_MARK],
+				start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+		yield started
+	finally:
+		for proc in started:
+			killGroup(proc.pid, signal.SIGKILL)
+		for proc in started:
+			proc.wait()
 
 
 def uvCacheDir(uv):
-	"""What the configured uv prints for `uv cache dir` (the suite's HOME is a fresh one, so --offline needs its cache
-	named); ValueError when uv can't say."""
+	"""What the configured uv prints for `uv cache dir` (the suite's HOME is a new empty one, or the caller's own under
+	KEEP_HOME, so --offline needs the cache named); ValueError when uv can't say."""
 	try:
+		# nosemgrep: dangerous-subprocess-use-audit — queries the configured uv executable with fixed literal arguments.
 		done = subprocess.run([uv, "cache", "dir"], capture_output=True, text=True, timeout=60, check=False)
 	except (OSError, subprocess.SubprocessError) as error:
 		raise ValueError(f"`uv cache dir` can't run: {error}") from error

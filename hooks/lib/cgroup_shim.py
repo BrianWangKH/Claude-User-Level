@@ -62,6 +62,7 @@ def runCommand(command):
 	"""The command's exit code: its own, or 128 + the signal that ended it; None when it can't start (said on stderr: the
 	sandbox program is the one thing the shim runs, and the hook found it executable before the start)."""
 	try:
+		# nosemgrep: dangerous-subprocess-use-audit — this shim intentionally execs the already-validated sandbox argv directly.
 		code = subprocess.Popen(command).wait()
 	except OSError as error:
 		sys.stderr.write(f"cgroup_shim: {command[0]!r} can't be started: {error}\n")

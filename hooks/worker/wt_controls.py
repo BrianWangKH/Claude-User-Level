@@ -2,67 +2,33 @@
 """What a person (the wt-pane buttons), auto mode or `wt ...` may do for each topic: the one place that decides.
 
 Usage: wt_controls.py <main checkout> [--local on|off]
+       wt_controls.py driver-status <main checkout> <topic>   one topic's driver run for wt_queue.py: {"phase", "doc", "why"}
+
 Prints {"schema": 1, "controls": [row, ...], "plans_visible": bool, "queue": [item, ...], "planned": [...],
 "flow_mode": "origin"|"local" (the main checkout's, homeconfig.flowMode) or null with "flow_mode_error": why
 it can't be read (an invalid <main>/.hook-only/flow-mode record, a broken config/registry/env.json), so the pane shows
-the error instead of a mode, "config_mode": "DEV"|"TEST" (homeconfig.configMode, its overrides file loaded) or null
-with "config_mode_error": why (configMode), "queue_limits": wt_queue.limits ({"workers", "usd", "source": {limit: home |
+the error instead of a mode. "queue_limits": wt_queue.limits ({"workers", "usd", "source": {limit: home |
 local | repo}}, the pane shows each effective limit with its source) or "queue_error"} and, with --local,
-"local_blocker": why the flow mode can't
-switch that way now, or null. A row: {"topic", "action": "launch"|"resume"|"stop"|"wrapup" (absent: nothing
-to send; wrapup: the run's worker ended STATUS done and its wrapper ended before the wrap-up, status
-"resumable" code wrapup-left, never sent by auto), "why" (absent with an action), "run", "held",
-"auto": {"ok": bool, "why"}, and, when the last run's
-automatic merge was refused for a reason a person can approve (not "merge_run"), "merge": {"reason",
-"files": [changed paths]}: the pane's `merge` button (`wt merge <topic>`); while that approval runs,
-"approving": {"run", "since": "HH:MM"} instead of "merge" (no button: a second approval is refused); "phase"
-(hooks/lib/runstate.py status: none, launching, running, finishing, ended, orphan, unknown; the pane counts a
-worker running by it) and "human" (runstate.human: {"schema", "topic", "run", "phase", "line", "todo": null |
-{"text", "command", "button"}}, in the status_language setting), or "status_error" when the run state can't be
-read; and, when there is something the person has to read before deciding, "decision": [{"name", "file", "text",
-"cut"}] (runstate.pendingOf: each pending agent-guard ALERT, HOLD and NOTICE and the result of a run that ended
-needs-decision or blocked, whole up to pending_text_max_chars; display only, the pane opens it on the row)}.
-The wt-pane mod runs this and only draws the rows (its buttons still submit `wt <action> <topic>`);
-worker-control.py reads the same runstate.status, so a typed `wt resume` and a button agree. Each run is also a
-trigger of the reconciler (reconciler.triggerFrom: at most once per reconcile_wt_interval_minutes per main checkout,
-detached; inside Claude Code's sandbox it can't write its state and starts nothing, and a reconcile started there
-could check no process and would act on nothing); the output never depends on it. Schema 1 is the
-contract: a field removed or renamed means schema 2. "plans_visible" is false when <main>/plans is missing or empty: Claude
-Code's sandbox mounts an empty folder over it, and a planning checkout always holds at least
-plans/repo-plan.md, so a caller can say so instead of showing every topic as
-"no estimate yet".
+"local_blocker": why the flow mode can't switch that way now, or null. "plans_visible" is false when <main>/plans is
+missing or empty: Claude Code's sandbox mounts an empty folder over it, and a planning checkout always holds at least
+plans/repo-plan.md, so a caller can say so instead of showing every topic as "no estimate yet". Schema 1 is the
+contract: a field removed or renamed means schema 2.
 
-Files read (the same worker-control.py writes or reads):
-  <main>/../worktrees/<topic>/.git              the worktree
-  <main>/plans/worker/<topic>.json              the planning session's estimate (needed to start)
-  <main>/.hook-only/workers/<topic>.json        wt's state: session_id
-  the run's state                               runstate.status(main, topic, root=<worktree>): the run record,
-                                                else the runs/ files through legacyRecord; agent-guard
-                                                ALERT / HOLD
-Decisions (every one from runstate.status, none from runs/ files here):
-  action    running or finishing: "stop"; launching: none ("run <n> is starting"); otherwise, with an
-            estimate, status "resumable": refused (ok false) gives its why (unknown state, STATUS done and no
-            estimate newer than the last run a person or the queue started: by time, not by numbers, two merge
-            estimates can be equal); else "resume" with a session, "launch" without. An orphan
-            (the run may have died, or did) offers "resume": worker-control.py checks the wrapper's pid outside
-            the sandbox, closes the run if it is gone (orphan-closed, never a merge) and resumes, and refuses
-            while it runs or can't be checked. An orphan whose worker ended STATUS done with its wrap-up
-            unfinished (resumable code wrapup-left) offers "wrapup" instead, estimate or not: `wt wrapup`
-            checks the wrapper and finishes the kept steps. No pid check here: this process may be sandboxed
-  held      an agent-guard ALERT or HOLD the person has not decided (status "held")
-  auto      never stop, never across an ALERT or HOLD (resume lifts a HOLD, and that is the person's decision),
-            never an orphan (closing a run is the person's call)
-  merge     status "merge": the last run ended and its automatic merge was refused for the person, not as a
-            merge run; the changed files come from git
-  approving status "approving": `wt merge` recorded an approval of the run (approve) that no merge decision
-            is newer than. A record left by a killed approval (run-steps.py) reads as approving here; worker-control.py,
-            outside the sandbox, checks the pid and lets a typed `wt merge` start again
-  local     no switch while a topic is planned but not launched (its branch is from the other mode's base);
-            not on while the local main lags origin/main. A running worker never blocks it: a topic's mode is
-            fixed at its first launch (worker-control.py record_flow_mode), so the switch only changes topics
-            launched after it
-  display   "phase" and "human" show what the run is doing, from the same status. A status that fails gives
-            "status_error" and a row without an action (its why says the state can't be read)
+A row: {"topic", "action": "launch"|"resume"|"stop" (absent: nothing to send; "why" then says why), "why", "held",
+"auto": {"ok": bool, "why"}, "phase" (the driver's phase: running, waiting, stopped, ended, none, unknown), "human"
+({"line"}), "driver" (the driver's status --json document), "merge": {"reason", "files"} (a held merge the person
+approves: the pane's merge button, `wt merge <topic>`), "promote": {"position", "length"} (a run queued behind the merge
+queue's head: `wt queue first <topic>`), "decision": [{"name", "text"}] (what a wait is waiting for), "status_error" when
+the run status can't be read}.
+
+Decisions from the driver status document (driverRow):
+  running             action "stop"
+  waiting, held merge "merge": the person approves it (`wt merge`); the driver's own refusal says why it can't
+  waiting, other      no action: the question (decision) and the typed `wt resume <topic> <decision>` (why)
+  stopped             action "resume" (run again: the driver's resume)
+  not started, ended  action "launch" when the plan's Branch line names a branch (driverStartArgs), else why
+  queued, not head    "promote" (`wt queue first <topic>`, the driver's promote)
+  auto                never stop, never across a HOLD, never a wait (autoOf)
 """
 import json
 import os
@@ -73,68 +39,13 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
 import homeconfig  # noqa: E402
-from wt_topics import TOPIC, UUID, loadJson, topics, worktreeOf  # noqa: E402
+from wt_topics import TOPIC, topics, worktreeOf  # noqa: E402
 
 SCHEMA = 1
 LOOSENED_KIND = "config-loosened"
 INVALID_KIND = "config-invalid"
 HERE = Path(__file__).resolve().parent
-WRAPPER = HERE / "run-worker.sh"
 HOLD_WHY = "the worktree has an agent-guard ALERT or HOLD, and the user decides it first"
-
-
-def alive(pid):
-	try:
-		os.kill(pid, 0)
-	except ProcessLookupError:
-		return False
-	except PermissionError:
-		return True
-	return True
-
-
-def isOurWrapper(pid, topic, wrapper=WRAPPER, procDir="/proc", ticks=None):
-	"""Whether pid is the wrapper (run-worker.sh) of topic. False for a pid that is gone, a zombie or another
-	program. A command line still unreadable after runstate.readArgvs' window (a process right after its exec reads
-	an empty one; so does a read error other than gone) is decided by the wrapper's recorded start ticks (ticks:
-	the same process or not), else True: a caller that waits for the wrapper to end keeps waiting rather than
-	starting on top of it (auto_start's own 180 s wait is the bound)."""
-	import runstate
-
-	argv = runstate.readArgv(pid, procDir)
-	if argv is None:
-		same = runstate.sameStart(pid, ticks, procDir)
-		return True if same is None else same
-	return str(wrapper).encode() in argv and topic.encode() in argv
-
-
-def approvalPath(worktree, run):
-	return Path(worktree) / ".hook-only" / "runs" / f"approve-{run}.json"
-
-
-def releaseApproval(worktree, run, pid, isAlive=alive):
-	"""run-steps.py step merge --person (`wt merge`) when its steps end, and auto-merge.py when it ends: remove run's
-	approval record if it is this process's (pid) or its process is gone; a record of another live process stays.
-	Under runs/approve.lock, which worker-control.py holds while it starts run-steps.py and writes the record, so
-	the record always carries the pid first. Removing it
-	also clears the run record's approve (runstate.dualWrite)."""
-	import fcntl
-
-	import runstate
-	path = approvalPath(worktree, run)
-	if not path.exists():
-		return
-	with open(path.parent / "approve.lock", "w") as lock:
-		fcntl.flock(lock, fcntl.LOCK_EX)
-		record = loadJson(path)
-		owner = (record or {}).get("pid")
-		if record is None or owner == pid or not isinstance(owner, int) or not isAlive(owner):
-			try:
-				path.unlink()
-			except FileNotFoundError:
-				pass
-			else:
-				runstate.dualWrite(str(worktree), "wt-controls", runstate.clearApprove, run)
 
 
 def autoOf(row, phase=None):
@@ -143,8 +54,6 @@ def autoOf(row, phase=None):
 		return {"ok": False, "why": f"already running (run {row.get('run')})"}
 	if not row.get("action"):
 		return {"ok": False, "why": row.get("why") or "nothing to start"}
-	if row["action"] == "wrapup":
-		return {"ok": False, "why": f"run {row.get('run')}'s wrap-up is kept for the person: wt wrapup"}
 	if row["held"]:
 		return {"ok": False, "why": HOLD_WHY}
 	if phase == "orphan":
@@ -153,93 +62,196 @@ def autoOf(row, phase=None):
 	return {"ok": True}
 
 
-def actionOf(status, plan, session, topic):
-	"""Module doc, action: ({"action": ...} or {"why": ...}) from the run's status."""
-	phase, run = status["phase"], status["run"]
-	if phase in ("running", "finishing"):
-		return {"action": "stop"}
-	if phase == "launching":
-		return {"why": f"run {run} is starting"}
-	resumable = status["resumable"] or {}
-	if resumable.get("code") == "wrapup-left":
-		return {"action": "wrapup"}
-	if plan is None:
-		return {"why": f"no estimate yet (plans/worker/{topic}.json)"}
-	if resumable.get("ok") is False:
-		return {"why": resumable.get("why")}
-	return {"action": "resume" if session else "launch"}
+# The driver (driver, the LangGraph flow engine) runs a topic's life. Its CLI (status --json) is the one place that
+# knows the run's state, so every decision below comes from it. The command line is the one driver_uv_args pins
+# (driver/config.py driverUvCommand), run from the main checkout with the driver package on PYTHONPATH.
+DRIVER_ROOT = HERE.parent.parent  # the directory that holds the driver package: the installation root
+# The child puts the driver's root (its first argument) on sys.path, then runs the driver's CLI as __main__ (no environment).
+DRIVER_BOOT = ("import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+	"runpy.run_module('driver.minor_fix_run', run_name='__main__', alter_sys=True)")
+NO_RUN = "has no run"  # the driver's refusal for a topic that was never started
+START_TIMEOUT_SECONDS = 120
+STATUS_TIMEOUT_SECONDS = 60
+STOP_TIMEOUT_SECONDS = 120
+PHASE_OF_STATE = {"running": "running", "waiting": "waiting", "stopped": "ended", "ended": "ended", "not-started": "none"}
 
 
-def changedFiles(worktree):
-	"""The branch's changed paths against the integration branch (homeconfig.integrationBranch), at most 12; []
-	when git can't tell."""
+def driverConfig():
+	"""The driver's config module (driver/config.py: home.json's driver section and the uv pin), imported from DRIVER_ROOT."""
+	if str(DRIVER_ROOT) not in sys.path:
+		sys.path.insert(0, str(DRIVER_ROOT))
+	import driver.config as driverCfg  # noqa: E402  (the driver package is not on the path until here)
+	return driverCfg
+
+
+def driverCommand(mainDir, args, timeout):
+	"""The driver's CLI (python -m driver.minor_fix_run ARGS) under the uv command the driver pins, run from the main checkout
+	(its --topic commands find the repository there). Returns (returncode, stdout, stderr); a command that can't start or
+	times out is a failure with its text in stderr, never an exception."""
+	cfg = driverConfig()
 	try:
-		branch = homeconfig.integrationBranch(str(worktree))
-	except homeconfig.ConfigError:
+		# nosemgrep: dangerous-subprocess-use-audit — configured uv runs fixed Python -c source; user controls only parsed arguments.
+		out = subprocess.run([*cfg.driverUvCommand(), "python", "-c", DRIVER_BOOT, str(DRIVER_ROOT), *args], cwd=str(mainDir),
+			capture_output=True, text=True, timeout=timeout)
+	except (OSError, subprocess.TimeoutExpired, cfg.ConfigError) as error:
+		return 1, "", f"the driver command failed: {error}"
+	return out.returncode, out.stdout, out.stderr
+
+
+def driverStatus(mainDir, topic):
+	"""The driver's status --json of the topic's run: (document, None), or (None, why) for a topic never started (why names
+	NO_RUN) or a run whose state can't be read."""
+	code, out, err = driverCommand(mainDir, ["status", "--topic", topic, "--json"], STATUS_TIMEOUT_SECONDS)
+	if code != 0:
+		return None, (err.strip() or out.strip() or "driver status failed")[-400:]
+	try:
+		document = json.loads(out)
+	except ValueError:
+		return None, "driver status printed no JSON"
+	return (document, None) if isinstance(document, dict) else (None, "driver status printed no JSON object")
+
+
+def hasRun(mainDir, topic):
+	"""Whether the driver has a run for the topic: its thread marker (minor_fix_run.readNonce, one file per topic under the main
+	checkout's git dir) is present. A file read, no subprocess. True when the git dir can't be read here (the driver then decides)."""
+	gitDir = os.path.join(str(mainDir), ".git")
+	if not os.path.isdir(gitDir):
+		return True
+	driverConfig()  # puts the driver package on sys.path
+	from driver import minor_fix_run  # noqa: E402  (the driver package is not on the path until driverConfig ran)
+	try:
+		return minor_fix_run.readNonce(gitDir, topic) is not None
+	except OSError:
+		return True
+
+
+def driverPromote(mainDir, topic):
+	"""The driver's promote --topic (`wt queue first <topic>`): moves the topic to the front of the merge queue's waiting
+	runs. (True, the driver's answer) or (False, the driver's refusal or failure, its text)."""
+	code, out, err = driverCommand(mainDir, ["promote", "--topic", topic], STATUS_TIMEOUT_SECONDS)
+	if code != 0:
+		return False, (err.strip() or out.strip() or "driver promote failed")[-400:]
+	return True, out.strip()
+
+
+def runPhase(doc, why):
+	"""The queue's reading of a driver run (wt_queue.driverDoc): running (running, or waiting at an interrupt), stopped,
+	ended, not-started (the driver has no run for the topic) or unknown (unreadable, or a state nobody knows). Pure: the
+	status document (None when it can't be had) and its why."""
+	if doc is None:
+		return "not-started" if why and NO_RUN in why else "unknown"
+	state = doc.get("state")
+	if state in ("running", "waiting"):
+		return "running"
+	if state in ("stopped", "ended", "not-started"):
+		return state
+	return "unknown"
+
+
+def planBranch(mainDir, topic):
+	"""The branch the topic's plan names (its Branch line, driver/plan_branch.py): (branch, None), or (None, why) when the plan
+	is missing or its line is missing, repeated, malformed or for another topic. Nothing else is looked at: no branch, no worktree."""
+	driverConfig()  # puts the driver package on sys.path
+	from driver import plan_branch  # noqa: E402  (the driver package is not on the path until driverConfig ran)
+	try:
+		return plan_branch.branchInFile(plan_branch.planFileOf(str(mainDir), topic), topic), None
+	except plan_branch.PlanBranchError as error:
+		return None, str(error)
+
+
+def plannedTopics(mainDir):
+	"""The topics whose plan (plans/topics/<topic>.md, driver_topic_plan_dir) names a branch: the ones a launch can start, with
+	or without a run."""
+	driverConfig()  # puts the driver package on sys.path
+	from driver import plan_branch  # noqa: E402  (the driver package is not on the path until driverConfig ran)
+	try:
+		names = os.listdir(plan_branch.topicPlanDirOf(str(mainDir)))
+	except OSError:
 		return []
+	return [n[:-len(".md")] for n in names if n.endswith(".md") and TOPIC.match(n[:-len(".md")])
+		and planBranch(mainDir, n[:-len(".md")])[0] is not None]
+
+
+def driverStartArgs(mainDir, topic):
+	"""The arguments of the driver's start for a topic: the driver takes the branch and the plan from the plan's Branch line,
+	so the arguments carry neither. (args, None), or (None, why) naming what is missing."""
+	branch, why = planBranch(mainDir, topic)
 	if branch is None:
-		return []
-	result = subprocess.run(["git", "-C", str(worktree), "diff", "--name-only", f"{branch}...HEAD"],
-		capture_output=True, text=True, timeout=10)
-	return [line for line in result.stdout.splitlines() if line][:12] if result.returncode == 0 else []
+		return None, why
+	return ["start", "--main", str(mainDir), "--topic", topic, "--background"], None
 
 
-def heldFiles(worktree):
-	"""An agent-guard ALERT or HOLD file exists (the row's held when the run state can't be read)."""
-	import hookonly
+def driverLine(doc, topic):
+	"""The person's line for a driver run: its state, the node it is at, and the counts so far."""
+	where = f" at {doc['node']}" if doc.get("node") else ""
+	outcome = f" · outcome {doc['outcome']}" if doc.get("outcome") else ""
+	return f"{topic} · {doc.get('state', 'unknown')}{where} · rounds {doc.get('rounds', 0)} · judge calls {doc.get('judge_calls', 0)}{outcome}"
 
-	guard = Path(hookonly.stateDir(str(worktree), "agent-guard"))
-	return (guard / "ALERT").exists() or (guard / "HOLD").exists()
 
-
-def control(mainDir, topic):
-	"""The row for one topic, or None when it has no worktree (removed, or never made)."""
-	if not TOPIC.match(topic):
-		return None
-	worktree = worktreeOf(mainDir, topic)
-	if not (worktree / ".git").is_file():
-		return None
-	state = loadJson(Path(mainDir) / ".hook-only" / "workers" / f"{topic}.json") or {}
-	plan = loadJson(Path(mainDir) / "plans" / "worker" / f"{topic}.json")
-	session = next((s for s in (state.get("session_id"), (plan or {}).get("session_id"))
-		if isinstance(s, str) and UUID.match(s)), None)
-	try:
-		import runstate
-
-		status = runstate.status(str(mainDir), topic, root=str(worktree))
-		view = runstate.human(status)
-	except Exception as error:  # no state, no decision: the row says why and offers nothing
-		why = f"run status unreadable: {error}"
-		row = {"topic": topic, "held": heldFiles(worktree), "why": why, "status_error": why}
-		row["auto"] = autoOf(row)
-		return row
-	row = {"topic": topic, "held": status["held"]["state"] != "clear"}
-	if status["run"] is not None:
-		row["run"] = status["run"]
-	row.update(actionOf(status, plan, session, topic))
-	row["auto"] = autoOf(row, status["phase"])
-	if status["approving"]:
-		row["approving"] = {"run": status["approving"]["run"], "since": status["approving"]["since"]}
-	elif status["merge"]:
-		row["merge"] = {"reason": str(status["merge"].get("reason") or "")[:300], "files": changedFiles(worktree)}
-	row.update({"phase": status["phase"], "human": view})
-	decision = runstate.pendingOf(status)
-	if decision:
-		row["decision"] = decision
+def driverRow(mainDir, topic, doc):
+	"""A pane row from the driver's status document (module doc, Decisions). The document itself goes along as "driver"
+	(the pane draws the one desk and the elapsed time from it)."""
+	driverConfig()  # puts the driver package on sys.path
+	from driver import merge_queue  # noqa: E402  (the driver package is not on the path until driverConfig ran)
+	state = doc.get("state", "unknown")
+	row = {"topic": topic, "held": False, "phase": PHASE_OF_STATE.get(state, "unknown"), "human": {"line": driverLine(doc, topic)},
+		"driver": doc}
+	if state == "running":
+		row["action"] = "stop"
+	elif state == "waiting" and doc.get("merge_held"):
+		row["merge"] = {"reason": str(doc.get("message") or "the merge is held for review")[:300], "files": []}
+	elif state == "waiting":
+		row["why"] = f"waits at {doc.get('node')}: type wt resume {topic} <decision>"
+		if doc.get("message"):
+			row["decision"] = [{"name": doc.get("waiting_for") or "wait", "text": str(doc["message"])}]
+	elif state == "stopped":
+		row["action"] = "resume"  # the driver's resume (--background) continues a stopped run
+	else:
+		args, why = driverStartArgs(mainDir, topic)
+		if args is None:
+			row["why"] = why
+		else:
+			row["action"] = "launch"
+	row["auto"] = autoOf(row, row["phase"])
+	queue = doc.get("queue")
+	if isinstance(queue, dict) and queue.get("position") not in (None, merge_queue.HEAD):
+		row["promote"] = {"position": queue["position"], "length": queue.get("length")}
 	return row
 
 
-def controls(mainDir):
-	return [row for row in (control(mainDir, t) for t in topics(mainDir)) if row]
+def control(mainDir, topic, phases=None):
+	"""The row for one topic from the driver's status --json, or None when the topic has neither a run nor a worktree."""
+	if not TOPIC.match(topic):
+		return None
+	doc, why = driverStatus(mainDir, topic) if hasRun(mainDir, topic) else (None, NO_RUN)
+	if phases is not None:
+		phases[topic] = (runPhase(doc, why), doc, why)
+	if doc is None:
+		if why is None or NO_RUN not in why:
+			return {"topic": topic, "held": False, "phase": "unknown", "why": f"run status unreadable: {why}", "status_error": why,
+				"auto": {"ok": False, "why": why}}
+		if planBranch(mainDir, topic)[0] is None and not (worktreeOf(mainDir, topic) / ".git").is_file():
+			return None  # neither a plan that names a branch nor a worktree: nothing to show
+		doc = {"state": "not-started"}
+	return driverRow(mainDir, topic, doc)
+
+
+def controls(mainDir, phases=None):
+	markers = Path(mainDir) / ".git" / driverConfig().driverValue("driver_thread_marker_dir_name")
+	names = set(topics(mainDir)) | set(plannedTopics(mainDir))
+	if markers.is_dir():
+		names.update(p.name for p in markers.iterdir() if TOPIC.fullmatch(p.name) and p.is_file())
+	return [row for row in (control(mainDir, t, phases) for t in sorted(names)) if row]
 
 
 def behindOrigin(mainDir):
-	"""Commits origin's copy of the local integration branch (homeconfig.integrationBranch in local mode) has
-	that the local one lacks; 0 when the repo has no origin remote at all (nothing to lag behind); None when git
-	can't tell (no local main or master, an origin without a copy of it, or git failing)."""
-	branch = homeconfig.integrationBranch(str(mainDir), "local")
-	if branch is None:
+	"""Commits origin's copy of the currently checked-out branch that the local branch lacks; 0 when no origin
+	remote exists and None when the branch/copy is unavailable or git cannot tell."""
+	branch = subprocess.run(["git", "-C", str(mainDir), "symbolic-ref", "--quiet", "--short", "HEAD"],
+		capture_output=True, text=True, timeout=10)
+	if branch.returncode != 0:
 		return None
+	branch = branch.stdout.strip()
 	remotes = subprocess.run(["git", "-C", str(mainDir), "remote"], capture_output=True, text=True, timeout=10)
 	if remotes.returncode != 0:
 		return None
@@ -251,15 +263,15 @@ def behindOrigin(mainDir):
 
 
 def localBlocker(rows, wantOn, behind):
-	"""Module doc, local: why the flow mode can't switch now, or None (a running worker is no reason)."""
+	"""Module doc, local: why the flow mode can't switch now, or None (a running topic is no reason)."""
 	unstarted = [r["topic"] for r in rows if r.get("action") == "launch"]
 	if unstarted:
 		return (f"topic(s) planned but not launched ({', '.join(unstarted)}) started from the other mode's base; "
 			"launch or remove them first")
 	if wantOn and behind is None:
-		return "can't compare the local main with origin/main (git rev-list failed)"
+		return "can't compare the current branch with its origin copy (git rev-list failed)"
 	if wantOn and behind:
-		return f"the local main is {behind} commit(s) behind origin/main; git pull first"
+		return f"the current branch is {behind} commit(s) behind its origin copy; git pull first"
 	return None
 
 
@@ -276,18 +288,6 @@ def flowMode(mainDir):
 		return {"flow_mode": homeconfig.flowMode(str(mainDir))}
 	except (homeconfig.ConfigError, OSError) as error:
 		return {"flow_mode": None, "flow_mode_error": f"flow mode unreadable: {error}"}
-
-
-def configMode():
-	"""{"config_mode": DEV or TEST} or {"config_mode": None, "config_mode_error": why}: the home's config mode
-	(homeconfig.configMode) with its overrides file loaded, so a TEST without a valid local.test.json shows as
-	the error it is (the pane draws one status line from it)."""
-	try:
-		mode = homeconfig.configMode()
-		homeconfig.load("budget")
-		return {"config_mode": mode}
-	except (homeconfig.ConfigError, OSError) as error:
-		return {"config_mode": None, "config_mode_error": f"config mode unreadable: {error}"}
 
 
 def announceLoosened(mainDir):
@@ -361,22 +361,24 @@ def announceInvalid(mainDir):
 
 
 def main(argv):
+	if len(argv) == 4 and argv[1] == "driver-status":  # wt_queue.driverDoc: {"phase", "doc", "why"} as one JSON object
+		doc, why = driverStatus(Path(argv[2]).resolve(), argv[3]) if TOPIC.match(argv[3]) else (None, "not a topic name")
+		print(json.dumps({"phase": runPhase(doc, why), "doc": doc, "why": why}))
+		return
 	if len(argv) not in (2, 4) or (len(argv) == 4 and (argv[2] != "--local" or argv[3] not in ("on", "off"))):
 		sys.exit("usage: wt_controls.py <main checkout> [--local on|off]")
 	mainDir = Path(argv[1]).resolve()
-	out = {"schema": SCHEMA, "controls": controls(mainDir), "plans_visible": plansVisible(mainDir), **flowMode(mainDir),
-		**configMode()}
+	# Only this poll shares status reads. Queue scheduling always reads the driver afresh.
+	phases = {}
+	out = {"schema": SCHEMA, "controls": controls(mainDir, phases), "plans_visible": plansVisible(mainDir), **flowMode(mainDir)}
 	try:
 		import wt_queue  # the queue's own state (wt_queue.py status): topic, state, why, run, error
-		queue = wt_queue.status(mainDir)
+		queue = wt_queue.status(mainDir, phases)
 		out["queue"], out["planned"], out["queue_limits"] = queue["items"], queue["planned"], queue["limits"]
 	except Exception as error:  # the controls still print; the pane shows what failed
 		out["queue"], out["planned"], out["queue_error"] = [], [], f"wt_queue.py status failed: {error}"
 	announceLoosened(mainDir)
 	announceInvalid(mainDir)
-	import reconciler  # the pane's poll is one of the reconciler's triggers (throttled; nothing in the output)
-
-	reconciler.triggerFrom(mainDir)
 	if len(argv) == 4:
 		wantOn = argv[3] == "on"
 		out["local_blocker"] = localBlocker(out["controls"], wantOn, behindOrigin(mainDir) if wantOn else 0)

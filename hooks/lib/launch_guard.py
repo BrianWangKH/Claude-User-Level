@@ -1,11 +1,11 @@
-"""No worker starts while its worktree holds an uncommitted change under hooks.worker_start_guarded_paths (`.claude/`,
-`.mcp.json`): a headless worker loads the settings, hooks, agents, commands, skills and MCP servers found there, and
-one session can write them into a sibling worktree through Bash.
+"""No LangGraph topic run starts while its worktree holds an uncommitted change under hooks.worker_start_guarded_paths (`.claude/`,
+`.mcp.json`): the LangGraph topic run loads the settings, hooks, agents, commands, skills and MCP servers found there,
+and a session can write them into a sibling worktree through Bash.
 
-refusal(worktree) -> str | None: None when the worker may start; else the text for the person (the paths, and the way
+refusal(worktree) -> str | None: None when the driver may start; else the text for the person (the paths, and the way
 out: commit them or remove them). The reading is scripts/clean_worktree.py pathLeftovers: uncommitted, untracked and
 ignored entries count, committed ones and sandbox placeholders don't; git failing or warning is a refusal ("can't
-tell"), never a pass. Reads only; runs outside the sandbox (worker-control.py).
+tell"), never a pass. Reads only; runs outside the sandbox (worker-control.py's wt launch/resume bridge).
 """
 import os
 import sys
@@ -25,10 +25,10 @@ def refusal(worktree):
 	try:
 		found = clean_worktree.pathLeftovers(worktree, paths)
 	except clean_worktree.Undecidable as error:
-		return (f"can't tell whether there are uncommitted changes under {where} ({error}); no worker starts until git "
+		return (f"can't tell whether there are uncommitted changes under {where} ({error}); no topic run starts until git "
 			f"can be read there ({worktree})")
 	if not found:
 		return None
 	listed = "; ".join(found[:SHOWN]) + (f"; and {len(found) - SHOWN} more" if len(found) > SHOWN else "")
-	return (f"uncommitted changes under {where}: {listed}. A headless worker would load them as its settings, hooks, "
+	return (f"uncommitted changes under {where}: {listed}. A topic run would load them as its settings, hooks, "
 		f"agents, commands, skills or MCP servers: commit them, or remove them, then start again ({worktree})")

@@ -1,8 +1,8 @@
 # Hook conventions
 
-Conventions for changing the home tree's programs and data: runtime state, the event stream, agent reports, hook scripts, shell scripts, settings and markdown, plus the few test rules that bind shipped code.
+Conventions for changing the installed home tree's programs and data: runtime state, the event stream, driver role reports, hook scripts, shell scripts, settings and Markdown, plus test rules that bind shipped code. The LangGraph driver owns topic-level scripted flow; hooks own registered event handling, guards, and records.
 
-The checkers that enforce them are `hooks/tools/conformance.py`, `hooks/tools/config-inventory.py` and the generator `hooks/tools/new-artifact.py`; they ship with this tree. The test suite that runs them belongs to the development repository and is not included in the public version (`hooks/tests/` is left out of the export).
+The checkers that enforce them are `hooks/tools/conformance.py`, `hooks/tools/config-inventory.py` and the generator `hooks/tools/new-artifact.py`; they ship with this tree. Their verification tests live in the development repository under `hooks/tests/` and are not included in public releases.
 
 What the Check column names:
 
@@ -10,7 +10,7 @@ What the Check column names:
 - **inventory**: `config-inventory.py` (settings reads, env variables, fallbacks, copied numbers, missing paths). A category listed in `config/registry/path-refs.json` `forbidden_categories` allows no entry.
 - **runtime**: a shared helper refuses the violation when it happens (`statefile.py`, `eventlog.py`, `hookio.py`, `report_header.py`, `clock.py`).
 - **generator**: `new-artifact.py` writes new hooks, state kinds and events that already comply.
-- **test**: covered by tests (not included in the public version).
+- **test**: covered by the development test suite.
 - **reviewed**: not statically checkable; code review checks it.
 
 New code follows every rule.
@@ -48,11 +48,11 @@ New code follows every rule.
 
 | Id | Rule | Check |
 |---|---|---|
-| R1 | Every message a program reads (subagent hand-back, verifier, flow-judge, a worker's last message, the orchestrator's dispatch) starts with a header: one `KEY: value` per line, contiguous, before any other text. | runtime (`report_header`); reviewed |
-| R2 | Keys are upper-case kebab (`STATUS`, `FIX-QA`); values are closed upper-case enums declared per role, case-sensitive. Workers use the same STATUS values as agents. | conformance (lower-case worker STATUS, pass/fail VERDICT) |
-| R3 | Every role (worker, verifier and orchestrator dispatch included) has an entry in `report-schema.json`. | reviewed |
-| R4 | Header fields are read only through `report_header.value` (or `report_schema` for flow agents); no other regex or `startswith` on them. A missing or unknown value is a refusal, never a pass. | conformance |
-| R5 | Each role's message is checked when it is produced (report-check, worker-stop, dispatch-guard) against the same schema. | reviewed |
+| R1 | Every role response consumed by a program carries a validated header in its configured output form: text-output roles start the result with contiguous `KEY: value` lines; driver roles with a configured report schema return a JSON object in `structured_output`, validated against that schema. Missing or invalid headers fail closed. Hook-side text-reader requirements are in R4. | runtime (`report_header` for hook text); driver adapter/schema validation; reviewed |
+| R2 | Keys are upper-case kebab (`STATUS`, `FIX-QA`); values are closed upper-case enums declared per role, case-sensitive. | conformance (report headers and declared enums) |
+| R3 | Every driver role whose response is consumed has an entry in `report-schema.json`. | reviewed |
+| R4 | Hook-side code that needs a header value uses `report_header.value`; hook conformance rejects local regex or `startswith` parsing. The retired hook-side report parser and its legacy schema are archived outside the installed source; active hook tests do not exercise that helper. `test_hook_entries.py` checks driver role names against the active `hooks/lib/report-schema.json`. The driver parses text headers with `driver.adapter.parseHeader`; for roles with structured output, `driver.report_json_schema` builds and validates the per-role JSON Schema. Keep these paths distinct; missing or invalid values fail closed. | conformance (hook readers); driver adapter/schema validation; reviewed (legacy helper) |
+| R5 | Each consumed role response is checked against its schema at the driver boundary. | reviewed |
 | R6 | Conclusions written into state use the schema's words (not translated to `passed`/`failed`) and carry `schema`. | reviewed |
 | R7 | Agent definitions show the report template the schema generates, not a hand-written field list. | reviewed |
 
@@ -62,7 +62,7 @@ New code follows every rule.
 |---|---|---|
 | H1 | Entry points are kebab-case with at least two words (`some-guard.py`); importable modules are snake_case. An entry point is never imported. | generator; reviewed |
 | H2 | Style: tabs (`ruff.toml`), camelCase functions and variables, UPPER_SNAKE constants. | conformance (tabs: once per file; function names: once per function) |
-| H3 | The docstring starts `<Event>(<matcher>) [<who>]: <what it guarantees>`, then `Reads:`, `Writes:`, `Output:` and `Fails: open\|closed`, a dash and the reason. | conformance (`Fails:` line); generator |
+| H3 | The docstring starts `<Event>(<matcher>) [<who>]: <what it guarantees>`, then `Reads:`, `Writes:`, `Output:`, `Fails: open\|closed`, a dash and the reason, and `Kind: rule\|flow\|mixed`, a dash and the reason (H14). | conformance (`Fails:` line); generator |
 | H4 | Input only through `hookio.read` / `hookio.run`: stdin read once; the checkout is `CLAUDE_PROJECT_DIR` (missing = error, never the input's `cwd`); role from one signal each. | generator; reviewed |
 | H5 | Settings only through `homeconfig`; no numeric defaults in code. | inventory (`fallback`, `literal`) |
 | H6 | Output only through `hookio.refuse`, `hookio.context`, `hookio.warnUser`: exit 0 and the official JSON for the event; one channel per hook. | generator; reviewed |
@@ -71,13 +71,15 @@ New code follows every rule.
 | H9 | Guard hooks fail closed: `hookio.run(policy="guard")` refuses on any exception, and settings give them `onFailure: "block"` where it has an effect (not on Stop, SubagentStop or async hooks). On Stop and SubagentStop a refusal keeps the agent working, so a crash blocks at most once per distinct error per agent or session; the same crash again lets the stop through with a `systemMessage` and a `hook-failed` event. | runtime (`hookio`); generator (settings fragment); reviewed |
 | H10 | Record-keeping hooks (cost, progress, session logs) fail open but visibly: the person sees each distinct error once (`systemMessage`) and a `hook-failed` event is written; never only stderr. | runtime (`hookio` record policy) |
 | H11 | Command-line tools use argparse; exit 0 success, 1 failure, 2 usage error. | reviewed |
-| H13 | Layout: `hooks/` holds `hook-entry.py`, `RULES.md`, `ruff.toml`, the test directory (not part of the public version) and the role directories of `lib/homepath.py` (`lib`, `guards`, `gates`, `budget`, `worker`, `tools`); a file name is used once across the role directories, and a Python module name once across them, `scripts/` and `config/`. A program that imports a home module from another directory puts `hooks/lib` on `sys.path` (one line, relative to its own realpath) and imports `homepath`, which adds the role directories, `scripts/` and `config/`; no other `sys.path` line. The only exception is a program under `skills/` or `scripts/`: a sandboxed session runs it and `hooks/` is closed there, so it never puts a `hooks/` directory on `sys.path` or imports `homepath`. It may have only these lines, each its own line relative to its own realpath, and each only when it imports a module from that directory: `config/`, `scripts/`, and its own directory. | test (what `hooks/` holds, the unique names, and that the `sys.path` lines of each program under `hooks/`, `skills/` and `scripts/` find the home modules it imports); inventory (`missing_ref`); reviewed (no other `sys.path` line) |
+| H13 | Layout: `hooks/` holds `hook-entry.py`, `RULES.md`, `ruff.toml`, the development test directory and the role directories of `lib/homepath.py` (`lib`, `guards`, `gates`, `budget`, `worker`, `tools`); a file name is used once across the role directories, and a Python module name once across them, `scripts/` and `config/`. A program that imports a home module from another directory puts `hooks/lib` on `sys.path` (one line, relative to its own realpath) and imports `homepath`, which adds the role directories, `scripts/` and `config/`; no other `sys.path` line. The only exception is a program under `skills/` or `scripts/`: a sandboxed session runs it and `hooks/` is closed there, so it never puts a `hooks/` directory on `sys.path` or imports `homepath`. It may have only these lines, each its own line relative to its own realpath, and each only when it imports a module from that directory: `config/`, `scripts/`, and its own directory. | test (what `hooks/` holds, the unique names, and that the `sys.path` lines of each program under `hooks/`, `skills/` and `scripts/` find the home modules it imports); inventory (`missing_ref`); reviewed (no other `sys.path` line) |
+| H14 | Every hook states its kind on its own docstring line: `Kind: rule — <why>`, `Kind: flow — <why>` or `Kind: mixed — <why>`. `rule`: the hook stands above the agent (a guard, gate, refusal, record or display). `flow`: the hook acts in place of the agent (runs steps, merges, suites, tools) and so may run code the agent wrote. `mixed`: a file that does both; it is a defect, and only a file listed in `config/registry/rules.json` `mixed_hooks` may state it. The rule covers every file H3 covers (`hooks/tools/` aside) and every file `hooks/lib/hook_entries.py` registers, module steps included. | conformance (the line, its word, `mixed` against the list, a listed file that is not a hook file or not `mixed`); generator (`--kind`); reviewed (that the kind is the right one) |
+| H15 | A module `config/registry/rules.json` `pure_modules` lists holds pure decisions: plain data in, plain data out. It imports only the modules `pure_allowed_imports` names and the other listed modules (never a relative import; an import inside a function counts), and refers to no builtin `pure_banned_builtins` names (any reference, so an alias is caught too). A listed file that is missing, unreadable or unparsable is a finding; it is parsed, never imported. A module joins the list; none leaves it to pass. Only a root that has `hooks/lib/hook_entries.py` is asked for the listed files. A listed module's file name allows an import of that name, so a library module with the same name is allowed with it. The check does not see the same things reached through attributes (a dunder attribute, a module an allowed module holds as a name), a change to the data passed in, or a decision that is in a module outside the list. | conformance; reviewed (what belongs in a listed module, that the list only grows, roundabout code) |
 
 ## Shell scripts
 
 | Id | Rule | Check |
 |---|---|---|
-| SH1 | Shell only for starting processes (`exec`, process groups, traps) and short git sequences; JSON, branching logic and state belong in Python (`run-worker.sh` keeps only launching claude and the heartbeat). | reviewed |
+| SH1 | Shell only for starting processes (`exec`, process groups, traps) and short git sequences; JSON, branching logic and state belong in Python; do not retain shell implementations of retired worker orchestration. | reviewed |
 | SH2 | `#!/usr/bin/env bash` and `set -euo pipefail`; a script that must record a result on failure uses `trap ... EXIT`, not a missing `-e`. | conformance |
 | SH3 | `fail()` prints `FAIL: <message>` to stderr and exits 1; usage errors exit 2; success prints nothing to stderr. | reviewed |
 | SH4 | A script finds itself with `readlink -f "$0"`; settings only through `homeconfig.py get` / `env`. | inventory (`fallback`, `missing_ref`) |
@@ -90,7 +92,7 @@ New code follows every rule.
 |---|---|---|
 | C1 | One top-level `_comment` per file (purpose, readers, whether `local.json` may override it); a key's note is `_note_<key>` next to it (a section's note in `home.json` is `_note_<section>`); no other `_` keys. | conformance |
 | C2 | Keys are snake_case, except value-as-key tables (agent names, model ids, variable names, event and kind names), which the `_comment` says. | reviewed |
-| C3 | A numeric value's key ends in its unit (`_seconds`, `_minutes`, `_usd`, `_pct`, `_chars`, `_kb`, `_factor`, `_count`, ...); a limit is `<thing>_max[_<unit>]`. The list is `unit_suffixes` in `config/registry/rules.json`; a value-as-key table (agent names, model ids) takes its unit from the table's key (`fallback_minutes`); a number without a unit (a version, a quantile) is listed in `unitless_keys`. A renamed key name in `local.json`, a repo's `limits` or `flow.json` `queue` is an error naming the new one. | conformance (`config/*.json`, `config/registry/*.json`) |
+| C3 | A numeric value's key ends in its unit (`_seconds`, `_minutes`, `_usd`, `_pct`, `_chars`, `_kb`, `_factor`, `_count`, ...); a limit is `<thing>_max[_<unit>]`. The list is `unit_suffixes` in `config/registry/rules.json`; a value-as-key table (agent names, model ids) takes its unit from the table's key (`fallback_minutes`); a number without a unit (a version, a quantile) is listed in `unitless_keys`. A renamed key name in `local.json`, repo-level settings is an error naming the new one. | conformance (`config/*.json`, `config/registry/*.json`) |
 | C4 | Numeric defaults only in `config/home.json`, env defaults only in `config/registry/env.json`; no fallback in code. | inventory |
 | C5 | Repo-level settings templates live in `templates/` under the same key rules. | reviewed |
 | C6 | A new value goes into a section of `config/home.json` (a new area: a new section in `homeconfig.SECTIONS`), never a file of its own; a new registry is `config/registry/<name>.json` in `homeconfig.REGISTRIES`. | inventory (`config_ref`); test |
@@ -101,14 +103,14 @@ New code follows every rule.
 |---|---|---|
 | M1 | Every exported file is English: text for models (skills, playbooks, operations, agents, prompt templates) and for people (README.md, CLAUDE.md, comments, messages). Exceptions: README.zh-TW.md, the Chinese translation of README.md, changed together with it; the zh-TW status texts in config/home.json; a Chinese heading or marker that a program accepts beside its English name. Text a flow writes for the user at run time is in the user's preferred language (global CLAUDE.md "Communication"; the person states it in their own `~/.claude/rules/` file); a section shown verbatim to the person is marked in the file. | reviewed |
 | M2 | A SKILL.md has `name` and `description` frontmatter and starts its body with `# <Title>`. | conformance |
-| M3 | An agent has `name`, `description`, `model`, `effort`, `maxTurns`, `tools` frontmatter and no `hooks`: its hooks are steps of hooks/lib/hook_entries.py filtered by `agent_type`; a report-schema role is in the report-check step's agents. | conformance (fields); test (no frontmatter hooks, report roles, agent files) |
+| M3 | An agent has `name`, `description`, `model`, `effort`, `maxTurns`, `tools` frontmatter and no `hooks`: its hooks are steps of hooks/lib/hook_entries.py filtered by `agent_type`; every consumed driver role is represented in the report schema. | conformance (fields); test (no frontmatter hooks, report roles, agent files) |
 | M4 | References: a backticked file name inside one skill, "skill `name`" across skills, markdown links between docs; every referenced path exists. | inventory (`missing_ref`) |
 | M5 | Rules and reference files live next to what they govern (this file next to the generator). | reviewed |
 | M6 | Rule text states rules, not incidents. | reviewed |
 
 ## Tests
 
-The hook test suite is not part of the public version; these rules bind shipped code or are checked by shipped tools. The other test conventions are not included in the public version.
+These rules bind runtime code or are checked by the shipped tools; test conventions describe the development test suite.
 
 | Id | Rule | Check |
 |---|---|---|
@@ -117,7 +119,7 @@ The hook test suite is not part of the public version; these rules bind shipped 
 | T4 | Shared helpers live in conftest or a helpers module; test modules don't import each other. | conformance |
 | T7 | No recursion: the suite claims `CLAUDE_HOME_SUITE`, and a session that finds it held by another stops before collecting; only a pytest-xdist worker of the holder joins. No test runs the suite or a tool that runs it; nested pytest runs only on fixture repositories in a temporary directory. | runtime (conftest); test |
 | T8 | Every documented run command is wrapped: `bash -c 'ulimit -u <n>; ulimit -v <kb>; exec ...'`. A full-suite run is parallel: `-n` from `hooks/tools/suite-workers.py` and `--max-worker-restart 0` (`hooks/lib/suite_command.py`). | reviewed; test |
-| T10 | The expensive old-vs-new comparison tests are skipped by default: run them, with `HOME_SUITE_HEAVY_COMPARISONS=run` set for the suite, when changing the decision code they compare. | runtime (the skip; an unregistered value is refused: the tests that carry the skip are not included in the public version); reviewed (running them) |
+| T10 | The expensive old-vs-new comparison tests are skipped by default: run them, with `HOME_SUITE_HEAVY_COMPARISONS=run` set for the suite, when changing the decision code they compare. | runtime (the skip; an unregistered value is refused); reviewed (running them) |
 
 ## Cross-cutting
 
@@ -133,6 +135,6 @@ The hook test suite is not part of the public version; these rules bind shipped 
 
 ## Adding things
 
-- A hook: a step of an entry in `hooks/lib/hook_entries.py` (a snake_case module with a `check(data)`-style function). A new registration: add it to `hook_entries.py` and to the `hooks` of settings.json by hand; `hooks/tools/hook-entries.py --check-settings` checks the two agree and every timeout is at least its ceiling. A program of its own (a long gate): `python3 hooks/tools/new-artifact.py hook <name> --role guards|gates|budget|worker --event <Event> [--matcher <m>] --policy guard|record`, then a registration in `hook_entries.py` and fill in the test.
+- A hook: a step of an entry in `hooks/lib/hook_entries.py` (a snake_case module with a `check(data)`-style function). A new registration: add it to `hook_entries.py` and to the `hooks` of settings.json by hand; `hooks/tools/hook-entries.py --check-settings` checks the two agree and every timeout is at least its ceiling. A program of its own (a long gate or retained command bridge): `python3 hooks/tools/new-artifact.py hook <name> --role guards|gates|budget|worker --event <Event> [--matcher <m>] --policy guard|record --kind rule|flow`, then a registration in `hook_entries.py` and fill in the test.
 - A state kind: `python3 hooks/tools/new-artifact.py state <kind> --component <dir> --format json|jsonl --writer <file> [--multi-writer]`.
 - An event: `python3 hooks/tools/new-artifact.py event <name> --data <key,key>`.

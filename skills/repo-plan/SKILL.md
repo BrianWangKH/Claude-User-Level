@@ -13,7 +13,7 @@ You are the **planning session** (global `CLAUDE.md`, "Roles"). You discuss, res
 
 Repo check (run when this skill loaded):
 
-!`bash ~/.claude/scripts/repo-check.sh`
+!`python3 ~/.claude/scripts/repo-check.py`
 
 1. If it says `SKIP: worktree`, you are in a worktree: stop and tell the user to plan from the main checkout. Otherwise its `STATE` picks the mode below, and every `MISSING` line is a candidate topic. Re-run the command above after setup work to refresh it.
 2. The main checkout only plans and wraps up; it never develops unless the user explicitly asks.
@@ -21,18 +21,29 @@ Repo check (run when this skill loaded):
    If the repo has `.claude/skills/repo-plan-notes/SKILL.md`, Read it too: the project's own planning rules (what each rule in a plan must state for this domain). They add to this skill; where they conflict, the project's file wins.
 4. Rebuild the in-progress picture from the repo (never from memory): `git worktree list`, then Read each worktree's `plans/<topic>.md` for its goal, scope and `## TODO items`; treat those as in progress. Mention worktrees whose branch is already merged: they wait for `/finish-worktree`.
 
+## Top-level files in the main checkout's `plans/`
+
+The main checkout's `plans/` top level holds only these four files (gitignored, kept in the main checkout only; read and written with the Read and Write tools):
+
+| File | Purpose |
+|---|---|
+| `repo-plan.md` | under discussion and settled: the planning record (sections below) |
+| `todo.md` | everything for later: ideas and work nobody has decided to build yet (the former Future section goes here) |
+| `friction.md` | friction logged for the next `/finish-worktree` (see "Your own friction") |
+| `rejected.md` | dropped options, each with the reason it was dropped (stops the same option coming back) |
+
+Topic plans are not top-level files: a topic's plan is `plans/topics/<topic>.md`, created when its development starts.
+
 ## `plans/repo-plan.md`
 
 The planning record, kept in the main checkout only (gitignored). It keeps the discussion out of the context and carries it across sessions.
 
 | Section | Holds | Leaves when |
 |---|---|---|
-| `## Under discussion` | open questions, research notes with source links | settled → next section, or → Not adopted |
-| `## Settled, waiting for a branch` | settled items waiting for a worktree | its worktree plan is written and handed off: delete it here |
-| `## Not adopted` | options dropped, with the reason | never (stops the same option coming back) |
-| `## Future` | later, not now | work starts → Under discussion |
+| `## Under discussion` | open questions, research notes with source links | settled → next section, or dropped → `rejected.md` with the reason |
+| `## Settled, waiting for a branch` | settled items waiting for development | development starts: create `plans/topics/<topic>.md` and delete the entry here |
 
-Write to it as the discussion goes, not at the end.
+Later items go to `todo.md`, not here. Write to it as the discussion goes, not at the end.
 
 ## Classes
 
@@ -52,14 +63,14 @@ Principle: test decisions and numbers, not pixels. The project `CLAUDE.md` gives
 ## Plan rules
 
 - Before any branch starts, settle with the user its scope, what is out of scope, and every `to be discussed` item (only goal or scope choices are `to be discussed`; everything else follows "Decide, don't ask"). `to be discussed` parts are never implemented or tested until the user answers.
-- Plans are `plans/<topic>.md` and test plans `plans/tests/<topic>.md`; `plans/` is gitignored. Long-term decisions go into the project docs (DESIGN, TODO) and the PR description.
+- Plans are `plans/topics/<topic>.md` in the main checkout (the worktree copy is `plans/<topic>.md`) and test plans `plans/tests/<topic>.md` in the worktree; `plans/` is gitignored. Settled design decisions go into `DESIGN.md`; open work stays in the main checkout's `plans/repo-plan.md`; the PR description records the topic's delivered changes.
 - Parallel topics must not overlap in scope; a topic that depends on unmerged work waits until it is merged.
 - In-progress work is always rebuilt from `git worktree list` and each worktree's plan, never from a separate list.
-- Only the orchestrator session updates TODO, at wrap-up on its branch.
+- The planning session updates `plans/repo-plan.md` in the main checkout. Topic-specific decisions and outcomes stay in the topic plan and branch.
 - Network, only when the topic brings in a new external service or toolchain: list each host and why it's needed; the user reviews and adds them to the repo's `.claude/settings.json` `sandbox.network.allowedDomains` (Claude can't edit settings files, and per-command hosts are hard-denied). Then, before hand-off, run the real command once from the planning session (`uv sync`, `go mod download`, one API call): a redirect to an unlisted host shows up in the sandbox violation, and goes back to the user for review.
 - Filesystem: repo `sandbox.filesystem` entries don't count while `blockReadsOutsideWorkingDirectories` is on. A new tool or cache outside the repo goes in home settings; tell the user before hand-off.
 - Tests live under `<component>/tests/` for every language (Go tests as a separate package that uses only the public API), so `guard-paths.json` protects them by prefix.
-- Never edit files in a worktree while its worker runs: agent-guard counts the change as the agent's. Wait for the run to end, then edit and resume.
+- Never edit files in a worktree while its LangGraph driver run is active: the run owns that checkout. Wait for it to stop, then edit and resume.
 
 ## Decide, don't ask
 
@@ -102,7 +113,7 @@ Each `MISSING` item from repo-check becomes part of one docs topic (e.g. `featur
 
 - The user is present, so research is welcome: look up official docs and existing approaches on the web for feasibility, and note the source of each finding in `Under discussion`.
 - Narrow to the options worth trying. Then pick one:
-  - settled without testing → a **docs** branch: the plan names the sections of DESIGN / TODO to change and the new text
+  - settled without testing → a **docs** branch: the plan names the sections of `DESIGN.md` / `plans/repo-plan.md` to change and the new text
   - needs evidence → an **investigation** branch (see Classes): the plan lists the 2–3 candidate options, how to test each (experiment, measurement), the **decision criteria** (what decides between them), and a budget. The worktree session runs the experiments, reports a comparison table, the user picks, and only the decision is written into DESIGN
   - not settled → stays in `Under discussion`; nothing is written to repo docs
 - A long-term decision always ends up in a repo doc through a branch; `plans/repo-plan.md` is only the working record.
@@ -111,14 +122,14 @@ Each `MISSING` item from repo-check becomes part of one docs topic (e.g. `featur
 
 1. Propose next topics that aren't in progress, don't overlap an active scope, and don't depend on unmerged work.
 2. Discuss until scope, out-of-scope and every `to be discussed` item are settled. Decide the class (see Classes). Settle each input's bounds and which data each state depends on; every value and list comes from config. When a rule fixes what an output holds (a report, a file, a table, an API response), the plan names its fields with their types and units, so the interface is the plan's decision, not the tests'. When a rule changes later, update the whole plan.
-3. Never plan on a guess (checklist `decide` D6). Every external fact the plan relies on (a data source's field meaning, units, cumulative vs per-period, limits, deadlines, API behaviour, and the API of every test tool and package manager the tests will use, e.g. a UI test harness's element accessors or a dependency-group default) is checked now in the official docs and cited in the plan (link + quote). Never write "the worker checks first": verification is never deferred to a later step. If the docs don't answer it, it is a `to be discussed` item for the user.
+3. Never plan on a guess (checklist `decide` D6). Every external fact the plan relies on (a data source's field meaning, units, cumulative vs per-period, limits, deadlines, API behaviour, and the API of every test tool and package manager the tests will use, e.g. a UI test harness's element accessors or a dependency-group default) is checked now in the official docs and cited in the plan (link + quote). Never defer verification to a later topic run. If the docs don't answer it, it is a `to be discussed` item for the user.
 
-## Hand off and workers
+## Hand off and topic runs
 
-When a topic is settled (scope, out of scope and every `to be discussed` item answered): `cat ~/.claude/skills/repo-plan/handoff.md` and follow it (again after a compaction: only this file is re-attached). It covers the branch, the plan per class, the estimate, starting and waiting on the headless worker.
+When a topic is settled (scope, out of scope and every `to be discussed` item answered): `cat ~/.claude/skills/repo-plan/handoff.md` and follow it (again after a compaction: only this file is re-attached). It covers the branch, the plan per class, the estimate and starting the driver run.
 
-- **A worker run ends** (the background `run-result.py --wait` notifies you): do what its `Next:` line says. It also returns when the run may have died (`PHASE: orphan`) or its published status can't be read (`PHASE: unknown` with a `status file: <path>: <why>` line; the hooks publish it under the main checkout's `.hook-only/status/`, and a run whose last sign of life is too old shows as `PHASE: orphan`): tell the user the status line and its `TODO:`; `wt status <topic>` (typed by the user) checks the process outside the sandbox, and `wt resume <topic>` checks it too: it closes a run whose process is gone (never merged) and resumes, and refuses while the process runs or can't be checked.
-- **"progress" (or the same request in the user's language):** `bash ~/.claude/scripts/worker-status.sh <topic>`, summarised: its `PHASE:` and the line under the KEY lines say what the run is doing, `progress:` what the worker does now; quote the evidence lines instead of reading run files; never read worker transcripts.
+- **A driver run ends, stops or waits:** use `wt status <topic>` to read its current state and report the node, outcome or decision it needs. `wt resume <topic> <decision>` answers a waiting run; `wt resume <topic>` restarts a stopped run.
+- **"progress" (or the same request in the user's language):** ask for `wt status <topic>` and summarize its driver status. Do not read run files or agent transcripts.
 - Worktrees live at `<main repo>/../worktrees/<topic>` and never push: the user pushes and opens the PR. After the merge, `/finish-worktree <topic>`.
 
 ## Your own friction

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Real-data checks after a worker run, by the hook, never by the orchestrator.
+"""Real-data checks invoked by the driver verify gate.
 
-Usage: verify.py <worktree> <topic> <run>   (run-steps.py's verify step, after a run that ended `STATUS: done`)
+Kind: flow — runs the approved real-data checks in the gate sandbox.
+
+Usage: verify.py <worktree> <topic> <run>   (tool entry point configured by driver_verify_command)
 The checks come from <main>/plans/verify/<topic>.json, which the planning session writes at hand-off
 (skills/repo-plan/handoff.md; template ~/.claude/templates/verify.json). It sits in the main checkout,
 where the worker can't write, so the worker can't loosen its own acceptance test. No spec: nothing to do.
@@ -10,7 +12,7 @@ Tests run on fixtures; what they can't show is the branch's behaviour on the rea
 in the main checkout the worker can't read. So: copy the spec's data_paths of <main>/<data> into a
 scratch DATA_ROOT, then run every check's command from the worktree in the sandbox
 (qg_common.runCommand: bwrap, no network, the worktree read-only, only the scratch writable), and judge
-it by what the hook sees:
+it from the command result:
   - "exit": the expected exit code (default 0); the check is ok only when the run exited with it (a timeout, or a run
     with no usable result, is never ok and says why)
   - "output_contains": strings the output tail must contain (an error message, a summary line)
@@ -23,23 +25,21 @@ it by what the hook sees:
 in "run", "output_contains", "env" and "files": {repo} the worktree, {data} the scratch DATA_ROOT, {tmp} a
 scratch dir; {{ and }} are one literal brace, and any other brace fails the whole spec before anything is copied or
 run, naming every such string (verify_spec.fillSpec: a mistyped placeholder never runs a wrong command).
-DATA_ROOT is always set to {data}. A value judgement the hook can't make stays out of the spec.
+DATA_ROOT is always set to {data}. A value judgement the command can't make stays out of the spec.
 
 Result: <worktree>/.hook-only/runs/verify-<run>.json {"passed", "checks": [{"name", "ok", "why",
-"exit" (what the run's outcome says: "exit 0", "timed out", ...), "tail"}]}; run-result.py prints it, and in local mode auto-merge.py merges only on "passed".
+"exit" (what the run's outcome says: "exit 0", "timed out", ...), "tail"}]}; the driver reads it.
 The scratch copy is removed afterwards; nothing touches <main>/<data>. Fails closed: an unreadable
 spec, one that can't be filled, a missing data path or no sandbox is a failed result with its "error", never a pass
 and never a traceback without a result; a check whose command never
 starts (qg_common.NotStarted, on either of its two runs) fails, whatever exit it expects. The repo's "protect" entries come from the
 committed quality-gates.json alone (no languages, so no tool has to resolve).
-The run record (hooks/lib/runstate.py): the result is also the record's steps.verify
-(read back from the result file: PASS, FAIL, or ERROR for a result with an error),
-through runstate.dualWrite: a record write that fails is reported once and changes nothing here.
 """
 import glob
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -47,8 +47,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import homepath  # noqa: E402,F401  (config/, scripts/ and the hooks/ role directories on sys.path)
 import qg_common  # noqa: E402
 import homeconfig  # noqa: E402
-import runstate  # noqa: E402
 from verify_spec import copyData, fill, fillSpec  # noqa: E402  (scripts/: shared with the planning session's dry run)
+
+
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")  # the driver's run ids are hex strings (secrets.token_hex)
+
+
+def runIdOf(text):
+	"""The run id argument: a name with no path separator and no dots, so it can only name a file in the run directory."""
+	if not RUN_ID.fullmatch(text):
+		raise ValueError(f"run id {text!r} is not a plain name (letters, digits, - and _)")
+	return text
 
 
 def specPath(mainDir, topic):
@@ -143,7 +152,7 @@ def verify(worktree, topic, mainDir):
 
 
 def main():
-	worktree, topic, run = os.path.abspath(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+	worktree, topic, run = os.path.abspath(sys.argv[1]), sys.argv[2], runIdOf(sys.argv[3])
 	mainDir = os.environ.get("WT_MAIN_DIR") or ""
 	out = os.path.join(worktree, ".hook-only", "runs", f"verify-{run}.json")
 	try:
@@ -158,10 +167,13 @@ def main():
 		result = {"passed": False, "checks": [], "error": f"{type(error).__name__}: {error}"}
 	with open(out, "w", encoding="utf-8") as f:
 		json.dump({"run": run, "spec": specPath(mainDir, topic), **result}, f, ensure_ascii=False)
-	runstate.dualWrite(worktree, "verify", runstate.recordStepFromFile, run, "verify")
 
 
 if __name__ == "__main__":
 	if len(sys.argv) != 4:
 		sys.exit("usage: verify.py <worktree> <topic> <run>")
+	try:
+		runIdOf(sys.argv[3])
+	except ValueError as error:
+		sys.exit(f"usage: verify.py <worktree> <topic> <run>: {error}")
 	main()

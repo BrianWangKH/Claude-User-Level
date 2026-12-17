@@ -1,11 +1,9 @@
-"""The wt topics' names and places, shared by wt_controls.py, wt_queue.py, worker-control.py and the planning
-session's run-result.py and worker-status.py (a separate module so wt_controls.py and wt_queue.py need not
-import each other).
+"""The wt topics' names and places, shared by wt_controls.py, wt_queue.py, worker-control.py and the driver CLI tooling (a separate module so wt_controls.py and wt_queue.py need not import each other).
 
 - TOPIC: a topic name (lower-case letters, digits and dashes, at most 64); UUID: a Claude Code session id.
 - worktreeOf(mainDir, topic): where wt puts a topic's worktree, <main>/../worktrees/<topic> (a Path; the
-  place, not whether it exists: runstate.worktreeOf asks git which worktree holds the topic).
-- topics(mainDir): every topic with a worktree, an estimate (plans/worker/<topic>.json) or a wt state
+  place, not whether a Git worktree exists there).
+- topics(mainDir): every topic with a worktree, a role-budget plan (plans/worker/<topic>.json) or a wt state
   (.hook-only/workers/<topic>.json), by name.
 - loadJson(path): a JSON object file, or None when it is missing, unreadable, not JSON or not an object.
 """

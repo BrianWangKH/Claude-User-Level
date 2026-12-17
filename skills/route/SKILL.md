@@ -1,7 +1,7 @@
 ---
 name: route
 description: Root of the skill tree - read the user's request, pick its situation (plan, develop, PR conflict, wrap-up, question, debugging, verification, research, ~/.claude change, direct change, plain chat) and load that situation's playbook, which in turn loads its operation files. Never does the work itself.
-when_to_use: On the first user message of every main session, a slash command or a `wt` command included (load it, then run that command as typed; its "Interacting with the user" applies for the whole session), and again whenever the user switches to a different kind of task. Never in subagents or headless workers.
+when_to_use: On the first user message of every main session, a slash command or a `wt` command included (load it, then run that command as typed; its "Interacting with the user" applies for the whole session), and again whenever the user switches to a different kind of task. Never in subagents.
 argument-hint: "[request]"
 ---
 
@@ -25,9 +25,9 @@ Go top to bottom; take the first row that matches. The project `CLAUDE.md` may a
 
 | # | The user wants | Where | Go to |
 |---|---|---|---|
-| 1 | plan, discuss design or TODO, start a repo, pick the next topic, check worker progress | main checkout | tell the user to type `/repo-plan` |
-| 2 | develop a planned topic | main checkout | the default is the headless worker: `plans/worker/<topic>.json` exists → tell the user to type `wt launch <topic>` (first run) or `wt resume <topic>` (later runs); missing → the hand-off isn't done, tell the user to type `/repo-plan` |
-| 2b | develop a planned topic by hand, in a desktop session | worktree | tell the user to type `/feature-flow <topic>` |
+| 1 | plan, discuss design or TODO, start a repo, pick the next topic, check driver progress | main checkout | tell the user to type `/repo-plan` |
+| 2 | develop a planned topic through the LangGraph driver | main checkout | no run → tell the user `wt launch <topic>`; stopped run → `wt resume <topic>`. This starts or continues the planned LangGraph run. |
+| 2b | develop a planned topic interactively | worktree | tell the user to type `/feature-flow <topic>` |
 | 3 | a PR shows conflicts / "does it still merge" | main checkout | tell the user to type `/pr-conflict <topic>` |
 | 4 | a PR was merged, clean up | main checkout | tell the user to type `/finish-worktree <topic>` |
 | 5 | change `~/.claude` (skills, hooks, settings, CLAUDE.md, mods, agents), or a flow problem whose fix lives there | any | `playbooks/home-config.md` |
@@ -43,7 +43,7 @@ Rows 1–4 (except the `wt` commands, which a hook handles) are `disable-model-i
 
 ## Interacting with the user
 
-For the main session only (the global `CLAUDE.md` holds only the rules every role needs; subagents and headless workers don't load this skill).
+For the main session only (the global `CLAUDE.md` holds only the rules every role needs; subagents don't load this skill).
 
 - Before running a command the user didn't ask for, say in one sentence what it will do
 - When starting a task, run checklist `decide`; the first reply states in your own words the goal, the problem to solve (say so plainly if its root cause isn't clear yet) and the approach with its first risk-free step; if there is a quick fix that only works around the symptom, list it too with how it differs, and let the user choose. This statement itself needn't wait for a reply (acting still follows the proposal rule below); when the evidence shows the change the user asked for won't solve the problem, say so and stop

@@ -1,0 +1,38 @@
+[package]
+name = "security-gate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+gate-runner-core = { path = "../../lib/gate-runner-core" }
+security-gate-core = { path = "../../lib/security-gate-core" }
+serde_json = "=1.0.157"
+
+[[bin]]
+name = "security-gate"
+path = "src/main.rs"
+
+[[test]]
+name = "core"
+path = "../../tests/security_gate_core_tests.rs"
+
+[[test]]
+name = "cli"
+path = "../../tests/security_gate_cli_tests.rs"
+
+[[test]]
+name = "gitleaks_modes"
+path = "../../tests/security_gate_gitleaks_modes_tests.rs"
+
+[[test]]
+name = "public_kinds"
+path = "../../tests/security_gate_public_kinds_tests.rs"
+
+[[test]]
+name = "lockfile"
+path = "../../tests/security_gate_lockfile_tests.rs"
+
+[[test]]
+name = "sandbox"
+path = "../../tests/security_gate_sandbox_tests.rs"

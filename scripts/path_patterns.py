@@ -1,6 +1,6 @@
 """How a guard-paths.json entry or a quality-gates exclude pattern matches a repo-relative path: the one rule of the
 quality gates and agent-guard (through hooks/lib/qg_common.py) and of the session tools that read a branch's
-change (related-tests.py, suite-log.py, removed-table.py): in scripts/ because hooks and sandboxed sessions both
+change (suite-log.py, removed-table.py; related-tests, the Rust binary, mirrors it in hooks/lib/related-tests-core): in scripts/ because hooks and sandboxed sessions both
 use it; standard library only.
 """
 import re

@@ -1,42 +1,20 @@
 #!/usr/bin/env python3
-"""What happened to the workers and the queue, for the person and the planning session.
+"""What happened in the topic queue and flow configuration, for the person and the planning session.
 
 Usage:
-  wt_events.py emit <main checkout> <kind> <topic> <text>   (run-worker.sh; the Python hooks import emit())
+  wt_events.py emit <main checkout> <kind> <topic> <text>   (queue and configuration hooks import emit())
   UserPromptSubmit (hook-entry.py's `prompt` entry calls hookOutput; stdin JSON when run alone): in the main checkout, adds the events since the last prompt to the
   person's prompt as context, so the planning session knows what changed without a turn of its own.
-The log is <main>/.hook-only/events.jsonl, one {"t", "kind", "topic", "text"} per line, appended by hooks only
-(agents can't write .hook-only/). Kinds: run-ended (its STATUS line), merged, refused, retry (a refusal the
-flow answers itself with a merge or fix run; worker-control.py emits "refused" when it can't), verified
-(verifier.py's verdict), queue-started, queue-failed (a queued topic's start failed, or the tick run-steps.py
-runs after a wrap-up or auto-finish.py after a finish did), finished, finish-failed, step-failed (a wrap-up step
-run-steps.py closed failed), wrapup-failed (the wrap-up itself crashed outside its steps; the run ended
-wrapup-failed and its steps left are kept for `wt wrapup`; also a run record that exists but can't be read, where
-no step runs), heartbeat-stalled (reconciler.py: a wrapper the process check finds alive whose heartbeat stopped,
-once per run; it needs the person, nothing is stopped), run-orphaned (reconciler.py: a run whose wrapper is gone,
-with no exit and no wrap-up step owed, not stopped, once per run; nothing resumes it), run-overtime (run-steps.py watch: a
-claude call still runs past the run's cap_minutes with no final STATUS turn, once per run; nothing is stopped),
-step-at-limit (reconciler.py: a step, or a decided next
-run's start, used step_attempts_max attempts; once per run, nothing retries it), merge-slow (run-steps.py: a merge
-ran past its time limit; it is never stopped), limit-unreadable (run-steps.py: the settings can't give the wrap-up
-steps a time limit, once per run; they run unbounded), setting-loosened (topic "config":
-config/local.json made a safety setting less strict, wt_controls.announceLoosened, once per distinct change),
-setting-invalid (topic "config": a config/local.json value is invalid and home.json's is used,
-wt_controls.announceInvalid, once per distinct problem), cgroup-off (topic "config": the cgroup v2 containment of the
-gates' commands is not on although hooks cgroup_guard is "auto", with the reason; cgroup_guard.announceOff through
-wt_controls.announceOnce, once per distinct reason; not in ATTENTION). Readers keep their own place: the prompt hook in
-.hook-only/events.prompt-offset (bytes read), the wt-pane mod in memory (it starts at the end, so a new
-session shows only what happens from then on, as toasts). Kinds the person must act on: needs-attention().
+The log is <main>/.hook-only/events.jsonl, one {"t", "kind", "topic", "text"} per line, appended by hooks only (agents cannot write .hook-only/). Current event kinds are queue-started, queue-failed, setting-loosened, setting-invalid and cgroup-off. The prompt hook and wt-pane mod keep separate offsets and display new lines; old log rows remain readable but no longer drive worker lifecycle behavior.
 Fails open (stderr): a missing event never stops a run or a prompt.
+Kind: rule — records current queue and configuration events and shows the new ones to the person
 """
 import json
 import sys
 import time
 from pathlib import Path
 
-ATTENTION = {"refused", "queue-failed", "finish-failed", "step-failed", "wrapup-failed", "heartbeat-stalled",
-	"step-at-limit", "merge-slow", "limit-unreadable", "run-orphaned",
-	"run-overtime"}
+ATTENTION = {"queue-failed", "setting-loosened", "setting-invalid", "cgroup-off"}
 MAX_CONTEXT_EVENTS = 20
 
 
@@ -57,11 +35,8 @@ def emit(mainDir, kind, topic, text):
 
 
 def needsAttention(event):
-	"""Whether the person has to act: a refusal, a failed start, step, wrap-up or finish, a live wrapper whose
-	heartbeat stopped, or a run that stopped short of done."""
-	if event.get("kind") in ATTENTION:
-		return True
-	return event.get("kind") == "run-ended" and not str(event.get("text", "")).split(": ", 1)[-1].startswith("STATUS: done")
+	"""Whether a current queue or flow-configuration event needs the person's attention."""
+	return event.get("kind") in ATTENTION
 
 
 def since(mainDir, offset):

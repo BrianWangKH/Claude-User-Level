@@ -1,0 +1,17 @@
+[package]
+name = "related-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+related-tests-core = { path = "../../hooks/lib/related-tests-core" }
+serde_json = "=1.0.157"
+
+[[bin]]
+name = "related-tests"
+path = "src/main.rs"
+
+[[test]]
+name = "cli"
+path = "../../hooks/tests/related_tests_cli_tests.rs"

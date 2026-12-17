@@ -1,5 +1,5 @@
-"""Decides whether a worktree has nothing uncommitted: the one clean rule (skills/feature-flow/merge-origin.sh and
-skills/finish-worktree/finish-worktree.sh through the command line, hooks/worker/auto-merge.py through leftovers).
+"""Decides whether a worktree has nothing uncommitted: the one clean rule (skills/finish-worktree/finish-worktree.sh
+through the command line, hooks/worker/launch_guard.py through leftovers).
 In scripts/ because hooks and sandboxed sessions
 both run it; standard library and sandbox_placeholder (beside it) only.
 
@@ -24,8 +24,8 @@ Reads: `git rev-parse --show-toplevel` and `git status` in the worktree, both wi
 (core.hooksPath=/dev/null) and GIT_OPTIONAL_LOCKS=0 (status never rewrites the index); os.lstat (through
 isPlaceholder). Writes: nothing.
 
-pathLeftovers(worktree, paths) -> [str]: the same reading for chosen paths, ignored files included (the worker start
-guard, hooks/lib/launch_guard.py; no command line).
+pathLeftovers(worktree, paths) -> [str]: the same reading for chosen paths, ignored files included (the LangGraph
+driver start guard, hooks/lib/launch_guard.py; no command line).
 
 leftovers(worktree) -> [str]: one line per entry that makes the worktree not clean, in git's order ("XY path", a
 rename as "XY source -> path"); [] is clean. The lines are for people only: every byte outside printable ASCII, and
@@ -59,8 +59,8 @@ IGNORED = b"!!"
 PR_DESCRIPTION = re.compile(rb"PR_DESCRIPTION[!#-.0-\[\]-~]*\.md")
 # shown(): the bytes written as they are (printable ASCII), and the one of them that isn't
 PLAIN_FIRST, PLAIN_LAST, BACKSLASH = ord(" "), ord("~"), ord("\\")
-# git status may rewrite the index, which runs the repository's post-index-change hook; auto-merge.py judges outside
-# the sandbox, where no hook of the repository may run (as its own git calls do)
+# git status may rewrite the index, which runs the repository's post-index-change hook; the driver launch guard judges
+# outside the sandbox, where no hook of the repository may run (as its own git calls do)
 NO_HOOKS = "core.hooksPath=/dev/null"
 # and `git status` takes the index lock to refresh the index: with this it never writes (git's own variable)
 NO_LOCKS = {"GIT_OPTIONAL_LOCKS": "0"}

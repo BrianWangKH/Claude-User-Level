@@ -15,20 +15,15 @@ Two kinds of files, each read in one place:
   everything. An invalid value never raises: the reader gets home.json's value, and the wt-pane mod warns
   once per distinct problem (wt_controls.announceInvalid, a setting-invalid event); `homeconfig.py check`
   lists them and exits 1.
-- config mode: config/mode holds DEV or TEST (configMode(); no file = DEV). DEV reads config/local.json as
-  above. TEST (for an external test harness, not included in the public version) reads config/local.test.json in its place, strictly:
-  a missing file, broken JSON, anything but an object, or any problem a local.json would have is a
-  ConfigError, never a fallback to local.json or to home.json's value. Any other content of config/mode is a
-  ConfigError too. Neither file is published (config/.gitignore); no environment variable switches either.
+- local.json is not published (config/.gitignore); no environment variable switches it.
 - registries: config/registry/<name>.json (REGISTRIES: environment variables, path-check rules, state kinds,
   events, the home conventions, the session logs), each with its own schema and readers; never overridden by
   local.json (a section of that name is a problem, ignored).
 home.json itself (tracked, the defaults) is strict: broken JSON, a missing or unknown section, a value above its
 ceiling is a ConfigError.
-- repo settings (.claude/quality-gates.json "limits" and "languages", .claude/flow.json "queue"): merged by
-  their own readers on top of what load() returns (languages over toolchains: qg_common.languageConfigs;
-  queue: wt_queue.limits, the smaller of the repo's and the person's); this module doesn't read them, but
-  renamedKey() tells their readers an old key name.
+- repo settings (.claude/quality-gates.json "limits" and "languages", .claude/config/{default,local}.json
+  "flow.target_branch"): read by their own readers on top of home settings; this module doesn't read
+  quality-gates.json, but renamedKey() tells its reader an old key name.
 
 source(section, dotted) says where a value comes from: "local", "home", or "home (local invalid)" when
 local.json sets it (or a key above or below it) invalidly. loosened() lists the
@@ -46,13 +41,13 @@ the "paths" list or raises ConfigError, never an empty or partial list: the file
 object, "paths" not a non-empty list, or an entry that isn't a plain relative directory path below a top-level
 directory (two or more segments of letters, digits, ".", "_", "-"; no "." or ".." segment) or is listed twice.
 
-Flow mode and integration branch (the only readers; every hook, skill script and the wt-pane mod asks
+Flow mode and target branch (the only readers; every hook, skill script and the wt-pane mod asks
 these, in Python or through the CLI below):
 - flowMode(root, recorded=None): "origin" (PR flow: branches start from and merge into origin's default
-  branch) or "local" (the local main is the integration branch, auto-merge.py merges into it). root is any
+  branch) or "local" (the LangGraph driver's local merge uses the branch checked out in the main repository). root is any
   path inside a checkout, main or worktree. Precedence, first that applies:
-    1. the topic record: <worktree>/.hook-only/flow-mode when root is in a linked worktree (worker-control.py
-       writes it at the topic's first launch, so `wt local on|off` never changes a launched topic)
+    1. the topic record: <worktree>/.hook-only/flow-mode when root is in a linked worktree (a topic-specific
+       mode record; `wt local on|off` changes only the main checkout's mode)
     2. the main checkout record: <main>/.hook-only/flow-mode (the parent of git's common dir; the wt-pane
        mod's `wt local on|off` writes it)
     3. the default, FLOW_DEFAULT (origin); also outside git
@@ -61,14 +56,11 @@ these, in Python or through the CLI below):
   FLOW_DEFAULT in-process). A record holding anything but "origin" or "local" (empty included), or a root that
   is no directory, is a ConfigError, never a default. recorded: the mode a run record kept (integration_mode);
   when given and different from the answer, a ConfigError.
-- integrationBranch(root, mode=None): the branch features start from, merge into and are compared with, in
-  the mode given or flowMode(root). local: main, else master (local branches); None without either.
-  origin: origin/master, else origin/main; a ConfigError when origin/HEAD is set and names another (or a
-  missing) branch, or when both exist and origin/HEAD is unset (the choice would be
-  ambiguous, so it is an error); None without either.
-  Refs are shared by every checkout of a repository, so root only picks the repository and the mode.
+- integrationBranch(root, mode=None): a linked worktree reads its .hook-only/target-branch record and raises
+  ConfigError if it is missing, unreadable or its recorded ref has gone. The main checkout uses its currently
+  checked-out branch (or origin/<branch> in origin mode); detached HEAD or a missing remote copy returns None.
 - integrationBase(root): (the merge-base of HEAD with integrationBranch(root), or "" with why there is none):
-  the base the planning session's run-result.py and worker-status.py diff a topic's worktree against.
+  the base a topic's worktree is diffed against (scripts/base-ref.sh).
 
 The config directory is this file's own (it lives in config/, so a sandbox that may read config/ reaches
 loader and settings with hooks/ closed); only readingFrom (a tool that checks another tree's settings) moves it at
@@ -79,9 +71,8 @@ CLI (for shell scripts):
   homeconfig.py get <name> <dotted.key>   prints the value of a section or registry: plain for strings, JSON
                                           otherwise (3, 0.5, true, {...}); exit 1 with a message when the key
                                           is missing
-  homeconfig.py check                     prints the config mode line, then validates home.json and the mode's
-                                          local file; exit 1 listing each local problem (DEV: readers fall
-                                          back to home.json for those; TEST: readers refuse)
+  homeconfig.py check                     validates home.json and local.json; exit 1 listing each local problem
+                                          (readers fall back to home.json for those)
   homeconfig.py session-logs              prints sessionLogs(), one path per line; exit 1 with the error
   homeconfig.py env <NAME>                prints the variable's value or its registry default (empty line
                                           for a null default); exit 1 with a message when the name is
@@ -100,16 +91,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOME = "home"
 LOCAL = "local"
-# config/mode (configMode): the person's overrides file per mode; no file = DEV.
-MODE_FILE = "mode"
-CONFIG_MODES = {"DEV": "local.json", "TEST": "local.test.json"}
-DEFAULT_CONFIG_MODE = "DEV"
 REGISTRY_DIR = "registry"
-SECTIONS = ("budget", "quality", "prices", "toolchains", "gate_sandbox", "auto_merge_hold", "hooks")
+SECTIONS = ("budget", "flow", "quality", "prices", "toolchains", "gate_sandbox", "auto_merge_hold", "hooks", "security_gate", "lint_gate", "driver")
 REGISTRIES = ("env", "path-refs", "state-registry", "events", "rules", "session-logs")
 NAMES = SECTIONS + REGISTRIES
 # Section names local.json rejects, each with the section to use instead.
@@ -118,8 +106,7 @@ RENAMED_SECTIONS = {"budget-defaults": "budget", "quality-defaults": "quality", 
 # Key names local.json rejects (hooks/RULES.md C3: the unit in the name), as (rejected path, path to use)
 # inside a section; "*" matches any key (a model id).
 RENAMED_KEYS = (
-	(("budget", "minutes"), ("budget", "fallback_minutes")),
-	(("budget", "worker_max_phases"), ("budget", "worker_phases_max")),
+	(("gate_sandbox", "coverage_landlock_sha256"), ("gate_sandbox", "landlock_launcher_sha256")),
 	(("budget", "budget_headroom"), ("budget", "budget_headroom_factor")),
 	(("budget", "estimate_window"), ("budget", "estimate_window_count")),
 	(("budget", "queue_max_workers"), ("budget", "queue_workers_max")),
@@ -139,6 +126,7 @@ RENAMED_KEYS = (
 # "grow" = an entry home.json doesn't have, "change" = any entry differs (a dict), "replace" = a single value differs.
 SAFETY = {
 	("gate_sandbox", "bwrap_path"): "replace",
+	("gate_sandbox", "landlock_launcher_sha256"): "replace",
 	("gate_sandbox", "hide"): "shrink",
 	("gate_sandbox", "hide_inside"): "shrink",
 	("gate_sandbox", "protect"): "shrink",
@@ -158,6 +146,7 @@ SAFETY = {
 	("hooks", "cgroup_memory_swap_max_bytes"): "replace",
 	("hooks", "cgroup_root"): "replace",
 	("hooks", "cgroup_systemd_path"): "replace",
+	("hooks", "suite_default_profile"): "replace",
 }
 # Values with an upper bound kept in a registry: the gate deadlines can't pass the settings.json ceiling of their
 # hook registration (registry rules hook_ceilings_seconds, keyed like the deadlines).
@@ -167,7 +156,7 @@ FLOW_MODES = ("origin", "local")
 FLOW_DEFAULT = "origin"  # a main checkout without a record works in the PR flow until `wt local on`
 # hooks/lib/hookonly.py NAME: config/ can't import hooks/ (closed to a sandboxed caller such as base-ref.sh)
 FLOW_RECORD = (".hook-only", "flow-mode")
-STATUS_DIR = (FLOW_RECORD[0], "status")  # the published run status (hooks/lib/runstate.py publishStatus)
+TARGET_BRANCH_RECORD = (FLOW_RECORD[0], "target-branch")
 
 _cache = {}
 
@@ -176,19 +165,9 @@ class ConfigError(Exception):
 	pass
 
 
-def statusPath(mainDir, topic, run):
-	"""<main>/.hook-only/status/<topic>.<run>.json: the published status of one run (topics never hold a ".")."""
-	return os.path.join(str(mainDir), *STATUS_DIR, f"{topic}.{run}.json")
-
-
 def archivePath(mainDir, topic):
 	"""<main>/.hook-only/archive/<topic>: the archived runs of a topic (a directory)."""
 	return os.path.join(str(mainDir), FLOW_RECORD[0], "archive", topic)
-
-
-def statusCurrentPath(mainDir, topic):
-	"""<main>/.hook-only/status/<topic>.current.json: {"schema": 1, "run": n}, the run to read without a run."""
-	return os.path.join(str(mainDir), *STATUS_DIR, f"{topic}.current.json")
 
 
 def configDir():
@@ -208,30 +187,15 @@ def readingFrom(directory):
 		configDir = previous
 
 
-def configMode():
-	"""DEV or TEST, from config/mode (module doc); DEV without the file, a ConfigError for anything else."""
-	file = os.path.join(configDir(), MODE_FILE)
-	try:
-		with open(file, encoding="utf-8") as f:
-			value = f.read().strip()
-	except FileNotFoundError:
-		return DEFAULT_CONFIG_MODE
-	except OSError as error:
-		raise ConfigError(f"{file}: can't read the config mode ({error})") from error
-	if value not in CONFIG_MODES:
-		raise ConfigError(f"{file}: config mode {value!r} is not one of {', '.join(CONFIG_MODES)}")
-	return value
-
-
 def path(name):
 	"""The file that holds name: home.json for a section (and HOME), registry/<name>.json for a registry,
-	the config mode's overrides file for LOCAL (local.json, or local.test.json in TEST)."""
+	local.json for LOCAL."""
 	if name in REGISTRIES:
 		return os.path.join(configDir(), REGISTRY_DIR, f"{name}.json")
 	if name in SECTIONS or name == HOME:
 		return os.path.join(configDir(), f"{HOME}.json")
 	if name == LOCAL:
-		return os.path.join(configDir(), CONFIG_MODES[configMode()])
+		return os.path.join(configDir(), "local.json")
 	raise ConfigError(f"unknown home settings name {name!r}; known: {', '.join(NAMES)}")
 
 
@@ -299,16 +263,11 @@ def renamedKey(parts):
 
 
 def _local():
-	"""(the valid part of local.json, its problems); ({}, []) without the file (module doc). In config mode TEST
-	the file is local.test.json and must exist and be valid: a ConfigError otherwise (_strictTest)."""
-	mode = configMode()
-	key = ("local", configDir(), mode)
+	"""(the valid part of local.json, its problems); ({}, []) without the file (module doc)."""
+	key = ("local", configDir())
 	if key not in _cache:
 		file = path(LOCAL)
 		problems = []
-		if mode == "TEST" and not os.path.exists(file):
-			raise ConfigError(f"{file}: missing; config mode TEST ({os.path.join(configDir(), MODE_FILE)}) reads it "
-				"in place of local.json and never falls back (create it, or write DEV to the mode file)")
 		try:
 			local = _readJson(file) if os.path.exists(file) else {}
 		except ConfigError as error:
@@ -330,17 +289,8 @@ def _local():
 				problems.append({"key": section, "why": "a section must be an object"})
 			else:
 				valid[section] = _validated(override, home[section], (section,), problems)
-		if mode == "TEST":
-			_strictTest(file, problems)
 		_cache[key] = (valid, problems)
 	return _cache[key]
-
-
-def _strictTest(file, found):
-	"""Config mode TEST never runs on a fallback: any problem of local.test.json is a ConfigError."""
-	if found:
-		raise ConfigError(f"{file}: " + "; ".join(f"{p['key']} invalid ({p['why']})" for p in found)
-			+ " — config mode TEST refuses instead of using the home.json value")
 
 
 def _category(value):
@@ -605,35 +555,124 @@ def _refExists(root, ref):
 	return _git(root, "rev-parse", "-q", "--verify", ref) is not None
 
 
+def _targetName(root, name, source):
+	if (not isinstance(name, str) or not name or "\x00" in name or name.startswith("-")
+			or _git(root, "check-ref-format", "--branch", name) != name):
+		raise ConfigError(f"{source}: invalid flow.target_branch name {name!r}")
+	return name
+
+
+def _targetNames(root, file):
+	try:
+		settings = _readJson(file)
+	except FileNotFoundError:
+		return None
+	except OSError as error:
+		raise ConfigError(f"{file}: cannot read flow.target_branch ({error})") from error
+	if not isinstance(settings, dict) or not isinstance(settings.get("flow", {}), dict):
+		raise ConfigError(f"{file}: flow.target_branch must be in a JSON object")
+	flow = settings.get("flow", {})
+	if "target_branch" not in flow:
+		return None
+	names = flow["target_branch"]
+	if not isinstance(names, list) or not names:
+		raise ConfigError(f"{file}: flow.target_branch must be a non-empty list of branch names")
+	return list(dict.fromkeys(_targetName(root, name, file) for name in names))
+
+
+def _targetRef(name, mode):
+	if mode == "local":
+		return f"refs/heads/{name}"
+	if mode == "origin":
+		return f"refs/remotes/origin/{name}"
+	raise ConfigError(f"flow mode {mode!r} is not one of {', '.join(FLOW_MODES)}")
+
+
+def targetBranch(root, argument=None, mode=None):
+	"""Resolve a new topic's bare target branch from the main checkout."""
+	topic, main = _checkouts(root)
+	if main is None or topic is not None:
+		raise ConfigError(f"{root}: resolve the target branch from the main checkout")
+	mode = flowMode(main) if mode is None else mode
+	repoConfig = os.path.join(main, ".claude", "config")
+	layers = (os.path.join(repoConfig, "local.json"), os.path.join(repoConfig, "default.json"), path(LOCAL), path(HOME))
+	configured = [(file, _targetNames(main, file)) for file in layers]
+	candidates = [("argument", [_targetName(main, argument, "argument")])] if argument is not None else []
+	candidates.extend(configured)
+	for source, names in candidates:
+		if names is None:
+			continue
+		refs = [(name, _targetRef(name, mode)) for name in names]
+		existing = [name for name, ref in refs if _refExists(main, ref)]
+		if len(existing) == 1:
+			return existing[0]
+		if not existing:
+			raise ConfigError(f"{source}: no target branch found for flow.target_branch ({', '.join(ref for _, ref in refs)})")
+		raise ConfigError(f"{source}: multiple target branches for flow.target_branch ({', '.join(existing)}); "
+			f"choose one in {', '.join(layers)} or give new-worktree a target")
+	raise ConfigError(f"{path(HOME)}: missing flow.target_branch")
+
+
+def recordTargetBranch(root, name):
+	"""Create a linked worktree's target record exclusively and atomically."""
+	topic, main = _checkouts(root)
+	if topic is None or main is None:
+		raise ConfigError(f"{root}: target records belong to a linked topic worktree")
+	name = _targetName(main, name, "target branch")
+	mode = flowMode(root)
+	ref = _targetRef(name, mode)
+	if not _refExists(main, ref):
+		raise ConfigError(f"target branch {name!r} does not exist ({ref})")
+	file = os.path.join(topic, *TARGET_BRANCH_RECORD)
+	directory = os.path.dirname(file)
+	os.makedirs(directory, exist_ok=True)
+	fd, temporary = tempfile.mkstemp(prefix=".target-branch.", dir=directory)
+	try:
+		with os.fdopen(fd, "w", encoding="utf-8") as stream:
+			stream.write(name + "\n")
+			stream.flush()
+			os.fsync(stream.fileno())
+		os.link(temporary, file)
+	finally:
+		try:
+			os.unlink(temporary)
+		except FileNotFoundError:
+			pass
+	return file
+
+
 def integrationBranch(root, mode=None):
-	"""The integration branch in mode (default flowMode(root)), or None when it doesn't exist (module doc)."""
+	"""A linked worktree's recorded target, or the main checkout's current branch, in mode."""
 	mode = mode or flowMode(root)
 	if mode not in FLOW_MODES:
 		raise ConfigError(f"flow mode {mode!r} is not one of {', '.join(FLOW_MODES)}")
-	if mode == "local":
-		return next((b for b in ("main", "master") if _refExists(root, f"refs/heads/{b}")), None)
-	found = [b for b in ("origin/master", "origin/main") if _refExists(root, f"refs/remotes/{b}")]
-	head = _git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-	branch = found[0] if found else None
-	if head and head != branch:
-		raise ConfigError(f"origin/HEAD names {head} but the integration branch is {branch or 'missing'} "
-			"(origin/master, else origin/main): point origin/HEAD at it (`git remote set-head origin <branch>`) "
-			"or delete the stale remote branch")
-	if len(found) == 2 and not head:
-		raise ConfigError("both origin/master and origin/main exist and origin/HEAD is unset: set it "
-			"(`git remote set-head origin --auto`) or delete the stale remote branch")
-	return branch
-
+	topic, main = _checkouts(root)
+	if main is None:
+		return None
+	if topic is None:
+		branch = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+		if branch is None:
+			return None
+		if mode == "local":
+			return branch if _refExists(root, f"refs/heads/{branch}") else None
+		return f"origin/{branch}" if _refExists(root, f"refs/remotes/origin/{branch}") else None
+	file = os.path.join(topic, *TARGET_BRANCH_RECORD)
+	try:
+		with open(file, encoding="utf-8") as stream:
+			branch = stream.read().strip()
+	except OSError as error:
+		raise ConfigError(f"{file}: target branch record is missing or unreadable ({error})") from error
+	branch = _targetName(main, branch, file)
+	ref = _targetRef(branch, mode)
+	if not _refExists(main, ref):
+		raise ConfigError(f"{file}: recorded target {branch!r} no longer exists ({ref})")
+	return f"origin/{branch}" if mode == "origin" else branch
 
 def integrationBase(root):
-	"""(merge-base of HEAD with the topic's integration branch or "", why there is none):
-	integrationBranch of root, in the topic's flow mode."""
-	try:
-		branch = integrationBranch(root)
-	except ConfigError as error:
-		return "", str(error)
+	"""(merge-base of HEAD with the topic's recorded target or "", why there is none)."""
+	branch = integrationBranch(root)
 	if branch is None:
-		return "", "no integration branch"
+		return "", "no target branch"
 	base = _git(root, "merge-base", "HEAD", branch) or ""
 	return base, "" if base else f"no merge-base with {branch}"
 
@@ -659,23 +698,25 @@ def main(argv):
 			print("" if value is None else value)
 		elif len(argv) in (1, 2) and argv[0] == "flow-mode":
 			print(flowMode(argv[1] if len(argv) == 2 else os.getcwd()))
+		elif len(argv) in (2, 3) and argv[0] == "target-branch":
+			print(targetBranch(argv[1], argv[2] if len(argv) == 3 else None))
+		elif len(argv) == 3 and argv[0] == "record-target-branch":
+			print(recordTargetBranch(argv[1], argv[2]))
 		elif len(argv) in (1, 2) and argv[0] == "integration-branch":
 			root = argv[1] if len(argv) == 2 else os.getcwd()
 			mode = flowMode(root)
 			branch = integrationBranch(root, mode)
 			if branch is None:
-				missing = "no local main or master" if mode == "local" else "no origin/master or origin/main"
-				print(f"homeconfig: no integration branch in {root} ({mode} mode: {missing})", file=sys.stderr)
+				missing = "no current branch" if mode == "local" else "no origin copy of the current branch"
+				print(f"homeconfig: no target branch in {root} ({mode} mode: {missing})", file=sys.stderr)
 				return 1
 			print(branch)
 		elif argv == ["check"]:
-			mode = configMode()
-			print(f"config mode: {mode} (overrides from {path(LOCAL)})")
 			check()
 			print(f"ok: {path(LOCAL)}" if os.path.exists(path(LOCAL)) else f"ok: no {path(LOCAL)}")
 		else:
 			print("usage: homeconfig.py get <name> <dotted.key> | session-logs | env <NAME> | flow-mode [<path>] | "
-				"integration-branch [<path>] | check", file=sys.stderr)
+				"integration-branch [<path>] | target-branch <path> [<target>] | record-target-branch <worktree> <target> | check", file=sys.stderr)
 			return 2
 	except KeyError as error:
 		print(f"homeconfig: {error.args[0]}", file=sys.stderr)

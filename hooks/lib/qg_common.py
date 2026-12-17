@@ -1,7 +1,7 @@
-"""Shared pieces of the quality gates (crap-gate.py, mutation.py): config, diff ranges, coverage.
+"""Shared pieces of the quality gates: config, diff ranges, coverage.
 
 Config: the repo's .claude/quality-gates.json (template: ~/.claude/templates/quality-gates.json) holds
-the per-language commands (checkCommands: the optional "checks" auto-merge.py runs after `test`), source
+the per-language commands (checkCommands: the optional checks the driver's local-merge node runs after `test`), source
 and exclude paths; its "limits" override the home.json quality (homeconfig.load,
 ~/.claude/config/). Each language it lists is laid over the home toolchain profile of that name
 (config/home.json toolchains; languageConfigs): a repo key replaces the profile's wholesale, and the {tool}
@@ -52,20 +52,20 @@ hooks, so such a switch would let a repo run its own tests with the person's ful
 a repo's quality-gates.json may add "protect" entries on top of the home.json gate_sandbox settings'.
 
 Changed lines: working tree (uncommitted and untracked included) against the merge-base of HEAD with
-the integration branch (homeconfig.integrationBranch, the one rule every hook and skill script uses: the
-local main in local mode, origin's default branch in PR mode). While a merge is in progress (MERGE_HEAD) the
-base is the one the merge commit will have (`git merge-base <integration> HEAD MERGE_HEAD`), so lines taken
-unchanged from an integration commit being merged aren't this change; what differs from that base, conflict
+the target branch (homeconfig.integrationBranch): a topic reads its creation-time record, and the main
+checkout uses its current branch or, in PR mode, that branch's origin copy. While a merge is in progress (MERGE_HEAD) the
+base is the one the merge commit will have (`git merge-base <target> HEAD MERGE_HEAD`), so lines taken
+unchanged from an target commit being merged aren't this change; what differs from that base, conflict
 resolutions and edits made while merging included, still is, and so are the lines of a merged commit that the
-integration branch doesn't have. The base is then still a commit of the integration branch, and the repo config
+target branch doesn't have. The base is then still a commit of the target branch, and the repo config
 files are read from it. A MERGE_HEAD that gives no such base (mergingBase: not a commit, the merge-base fails, or
 its result shares no history with HEAD) counts as none: the base is then the one without a merge. The skill
-scripts skills/agent-common/branch_change.py and skills/refactor/removed-table.py differ from this while a merge
-is in progress: their base (homeconfig.integrationBase) stays the merge-base of HEAD with the integration branch.
+scripts skills/agent-common/branch_change.py and scripts/removed-table.py differ from this while a merge
+is in progress: their base (homeconfig.integrationBase) stays the merge-base of HEAD with the target branch.
 Test paths from .claude/guard-paths.json ("tests", "qaConfig") are always excluded, plus the config's "exclude".
 No diff base (diffBase): in local mode a ConfigError, which the gates report (crap-gate refuses the commit,
 mutation holds the reviewer's hand-back once), never a skipped gate; in PR mode, a repo whose origin has
-no default branch (not pushed) has nothing to diff against, and loadConfig / committedJson give None.
+no origin copy of the current branch in PR mode has nothing to diff against, and loadConfig / committedJson give None.
 
 Coverage is parsed into {path: {line: hits}} holding executable lines only:
 - LCOV (coverage.py / pytest-cov): `SF:` and `DA:<line>,<hits>`; lines excluded with
@@ -115,7 +115,6 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))  # homepath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
 from braces import LITERAL_HINT, badBraces, describe, placeholders  # noqa: E402  (scripts/: the verify spec's brace rule)
-import budget_state  # noqa: E402
 import cgroup_guard  # noqa: E402
 import clock  # noqa: E402
 import homeconfig  # noqa: E402
@@ -159,7 +158,7 @@ GO_BLOCK = re.compile(r"^(.+):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)$")
 
 def handbackStrings(data):
 	"""Every string in a SubagentHandback tool_input, in order: its field names aren't documented, so a
-	marker line like `NEEDS-TEST:` (handbackText) or a report's first line (crap-gate.py reportStatuses) is
+	marker line like `NEEDS-TEST:` (handbackText) or a report's first line is
 	looked for in all of them."""
 	found = []
 
@@ -285,7 +284,7 @@ def loadConfig(root):
 		testPaths = list(guard.get("tests") or []) + list(guard.get("qaConfig") or [])
 		excludes += testPaths
 	config["exclude"] = excludes
-	# What only QA writes (guard-paths "tests" and "qaConfig"): mutation.py reuses a scan when nothing else changed.
+	# What only QA writes (guard-paths "tests" and "qaConfig"): the mutation gate reuses a scan when nothing else changed.
 	config["test_paths"] = testPaths
 	return config, limits
 
@@ -558,7 +557,7 @@ def unmeasuredReason(config, lang):
 	home toolchain profile and the repo's entry (config: the repo's gate config) are merged, both `coverage` and `test` are
 	there and every tool they name resolves (languageConfigs). Never raises: any ConfigError is itself the reason (a wrong pin
 	is unmeasured here, though languageConfigs still raises it for the gates that need the tool), and so is anything else the
-	config can do to it, so the static gate gets no new way to refuse (it takes the stricter limit)."""
+	config can do to it, so the lint-gate own check gets no new way to refuse (it takes the stricter limit)."""
 	try:
 		merged, entry = mergedEntry(config, lang)
 		if (reason := noCommandsReason(lang, merged)):
@@ -704,14 +703,13 @@ def mergingBase(root, branch):
 
 
 def defaultBase(root, mode=None):
-	"""The merge-base of HEAD with the integration branch (homeconfig.integrationBranch in mode, default the
-	checkout's); while a merge is in progress, of the integration branch with HEAD and MERGE_HEAD, the base the
+	"""The merge-base of HEAD with the target branch (homeconfig.integrationBranch in mode, default the
+	checkout's); while a merge is in progress, of the target branch with HEAD and MERGE_HEAD, the base the
 	merge commit will have once made, where mergingBase has one (module doc). RuntimeError without the branch."""
 	mode = mode or homeconfig.flowMode(root)
 	branch = homeconfig.integrationBranch(root, mode)
 	if branch is None:
-		raise RuntimeError("no integration branch to diff against (" + ("local main or master" if mode == "local"
-			else "origin/master or origin/main") + ")")
+		raise RuntimeError("no target branch to diff against (the current branch must have an origin copy in PR mode)")
 	return mergingBase(root, branch) or git(root, "merge-base", "HEAD", branch).strip()
 
 
@@ -1308,7 +1306,7 @@ def startFailed(code, output, settings):
 	return code in settings["not_started_exit_codes"] or any(p in output for p in settings["not_started_patterns"])
 
 
-def sandboxArgv(argv, cwd, env, writable, readable, settings, home, outer, protect=(), tmpDir=None):
+def sandboxArgv(argv, cwd, env, writable, readable, settings, home, outer, protect=(), tmpDir=None, launcher=None):
 	"""The bwrap command line for argv (pure, so it can be tested without bwrap).
 
 	/tmp is tmpDir bound read-write when given (runCommand: a fresh directory on disk, gate_sandbox tmp_dir), else an
@@ -1352,12 +1350,56 @@ def sandboxArgv(argv, cwd, env, writable, readable, settings, home, outer, prote
 				args += ["--tmpfs", inner, "--remount-ro", inner]
 			elif inner and os.path.lexists(inner):
 				args += ["--ro-bind", "/dev/null", inner]
+	# A broad read/write root is mounted after 'hide'; restore nested hidden directories afterward. An explicit narrower
+	# grant below a broad hidden root still takes effect.
+	for hidden in settings.get("hide") or []:
+		path = full(hidden)
+		if os.path.isdir(hidden) and any(
+			path != root and (root == os.sep or path.startswith(root + os.sep))
+			for root in map(full, [*readable, *writable])):
+			args += ["--tmpfs", path]
 	args += ["--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--clearenv"]
 	values = {name: outer[name] for name in settings.get("env_pass") or [] if name in outer}
 	values.update({"HOME": home, **(settings.get("env_set") or {}), **(env or {})})
 	for name, value in values.items():
 		args += ["--setenv", name, str(value)]
+	if launcher is not None:
+		launcherPath = "/tmp/.claude-home-gate-sandbox"
+		args += ["--ro-bind", launcher, launcherPath]
+		# Use the mounted view's real paths. The launcher resolves system aliases
+		# and leaves bwrap's nested read-only and hidden mounts in place.
+		systemRead = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc")
+		grants = [("--ro", full(path)) for path in systemRead if os.path.exists(full(path))]
+		grants += [("--mounted-ro", full(path)) for path in (*readable, *(settings.get("home_read") or []))
+			if path and os.path.exists(full(path))]
+		grants += [("--rw", full(path)) for path in (*writable, *(settings.get("home_write") or []))
+			if path and os.path.exists(full(path))]
+		grants += [("--rw", "/tmp"), ("--rw", "/dev")]
+		argv = [launcherPath, *(value for grant in grants for value in grant), "--", *argv]
 	return args + ["--chdir", full(cwd), "--", *argv]
+
+
+def pinnedLauncher(stack, settings, home):
+	"""Stage the exact pinned image for a read-only bwrap bind, outside the tested checkout."""
+	digest = settings.get("landlock_launcher_sha256")
+	if not digest:
+		return None
+	if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+		raise SandboxError("gate_sandbox landlock_launcher_sha256 must be a lowercase SHA-256")
+	installed = os.path.join(home, ".local", "libexec", "claude-home", "gate-sandbox")
+	try:
+		with open(installed, "rb") as source:
+			image = source.read()
+		if hashlib.sha256(image).hexdigest() != digest:
+			raise SandboxError("Gate Landlock launcher SHA-256 does not match the configured pin")
+		directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="gate-landlock-image-"))
+		path = os.path.join(directory, "gate-sandbox")
+		with open(path, "xb") as output:
+			output.write(image)
+		os.chmod(path, 0o500)
+		return path
+	except OSError as error:
+		raise SandboxError(f"cannot stage Gate Landlock launcher: {error}") from error
 
 
 _probed = []
@@ -1384,6 +1426,7 @@ def checkSandbox(settings, home):
 		return
 	probe = sandboxArgv(["true"], "/", {}, [], [], settings, home, {})
 	try:
+		# nosemgrep: dangerous-subprocess-use-audit — starts the configured bwrap probe with a fixed argv vector.
 		result = subprocess.run(probe, capture_output=True, stdin=subprocess.DEVNULL,
 			timeout=settings["probe_timeout_seconds"])
 	except (OSError, subprocess.TimeoutExpired) as error:
@@ -1410,6 +1453,7 @@ def startSandboxed(command, cwd, env, argv, limits, passFds=()):
 	or the limits can't be set (a failed preexec_fn only reaches Python as a SubprocessError). passFds: the
 	descriptors the process keeps (the containment's report pipe, which the shim never hands on)."""
 	try:
+		# nosemgrep: dangerous-subprocess-use-audit — executes the sandbox argv produced by sandboxArgv; shell=False is required.
 		return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
 			stderr=subprocess.STDOUT, start_new_session=True, pass_fds=passFds,
 			preexec_fn=limitsPreexec(limits) if limits else None)
@@ -1517,6 +1561,7 @@ def removeTree(path):
 		os.unlink(path)
 		return
 	try:
+		# nosemgrep: insecure-file-permissions — 0700 grants access only to the owner so cleanup can traverse the tree.
 		os.chmod(path, 0o700)  # a root the command left unreadable (mode 000) can't be walked otherwise
 	except OSError:
 		pass
@@ -1526,6 +1571,7 @@ def removeTree(path):
 			if os.path.islink(inner):
 				continue
 			try:
+				# nosemgrep: insecure-file-permissions — 0700 grants access only to the owner during cleanup.
 				os.chmod(inner, 0o700)
 			except OSError:
 				pass
@@ -1644,8 +1690,11 @@ def runCommand(argv, cwd, env=None, timeout=None, writable=(), readable=(), prot
 	home = os.path.expanduser("~")
 	checkSandbox(settings, home)
 	roots = list(writable) or [cwd]
-	with commandTmp(roots[0], settings) as tmpDir:
-		command = sandboxArgv(argv, cwd, env, roots, readable, settings, home, os.environ, protect, tmpDir)
+	with contextlib.ExitStack() as stack:
+		launcher = pinnedLauncher(stack, settings, home)
+		tmpDir = stack.enter_context(commandTmp(roots[0], settings))
+		command = sandboxArgv(argv, cwd, env, roots, readable, settings, home, os.environ, protect, tmpDir,
+			**({} if launcher is None else {"launcher": launcher}))
 		out, code, verdict = runSandboxed(containment(), command, cwd, argv, limits, ledgerWorkers, timeout, capped, cancel,
 			settings)
 	tail = out.decode("utf-8", "replace")[-4000:]
@@ -1669,19 +1718,6 @@ def runGranted(argv, mapping, cwd, env, timeout, key, runTimeout=None, cancel=No
 	return dataclasses.replace(result, workers=granted.workers, waited=granted.waited)
 
 
-@contextlib.contextmanager
-def waitWindow(root, agentId, what, key):
-	"""The agent's budget around a hook's wait (budget_state.markWait ... excludeWait): the wait for the ledger and the
-	run are the hook's, not the agent's time; key is the hook_timeouts entry that bounds it. The wait is measured on
-	the time source (lib/clock.py), as runCommand's seconds are."""
-	started = clock.now().timestamp()
-	budget_state.markWait(root, agentId, what, hookTimeout(key))
-	try:
-		yield
-	finally:
-		budget_state.excludeWait(root, agentId, clock.now().timestamp() - started)
-
-
 def commandEnv(langConfig, mapping):
 	env = {k: str(v).format(**mapping) for k, v in (langConfig.get("env") or {}).items()}
 	env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
@@ -1690,7 +1726,7 @@ def commandEnv(langConfig, mapping):
 
 def checkCommands(lang, langConfig):
 	"""The language's optional "checks" in quality-gates.json, as [(argv, emptyOutput)]: more completion
-	checks (format, lint) that auto-merge.py runs after `test`, the same way. An entry is an argv list like
+	checks (format, lint) that the driver's local-merge node runs after `test`, the same way. An entry is an argv list like
 	`test`, or {"argv": [...], "empty_output": true} when it passes only with exit 0 and no output (e.g.
 	`gofmt -l`). ValueError naming the entry for any other shape: a malformed check never passes silently."""
 	entries = langConfig.get("checks") or []

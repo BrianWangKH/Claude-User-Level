@@ -1,0 +1,16 @@
+# Rule template for `lint-gate golangci-lint`: the gate renders it into a scratch file and passes that with --config, so
+# the checked module's own golangci config is never read.
+# `standard` is golangci-lint's default linter set (errcheck, govet, ineffassign, staticcheck, unused): correctness only.
+# gocognit is the one addition: cognitive complexity, limit from config/home.json (lint_gate.cognitive_complexity_max,
+# the same value as clippy and biome) in place of the quoted placeholder below.
+# Not enabled on purpose: gocyclo, cyclop (CCN), funlen (length), nestif (nesting), and parameter-count linters: their
+# names and options are unverified here (golangci-lint is not installed). The lint-gate own check runs Go function
+# length, parameter count and nesting instead (the `go` profile's own_rules in qg_langs.json; see RULES-CHECKED.md).
+version: "2"
+linters:
+  default: standard
+  enable:
+    - gocognit
+  settings:
+    gocognit:
+      min-complexity: "__COGNITIVE_COMPLEXITY_MAX__"

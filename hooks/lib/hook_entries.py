@@ -9,12 +9,11 @@ An entry's steps run in the order listed, in one process:
 - kind "module": function `func` of the importable module `target` (hooks/<role>/<target>.py, imported by name
   through hooks/lib/homepath.py), called with the hook input; it returns the step's output (hookio.refuse / context / warnUser) or None, or raises hookio.Answer.
 - kind "program": hooks/<target> (target: <role>/<file>) with `argv`, run with the hook input on stdin and waited for (a program other
-  callers start too: worker-control.py, flow-next.py, crap-gate.py, mutation.py, subagent-cost.py); its JSON
+  callers start too: worker-control.py); its JSON
   output is the step's output, exit 2 a refusal with its stderr. `timeout_key` (a key of registry rules
   hook_ceilings_seconds, the same keys as the gate deadlines in home.json quality.hook_timeouts) bounds the wait
   at the ceiling; the program enforces its own deadline below it.
-- kind "spawn": the same, started detached with the input on stdin and not waited for (mutation.py start: the
-  automatic scan, which outlives the call).
+- kind "spawn": the same, started detached with the input on stdin and not waited for.
 A step runs only for its `tools` (exact tool names; None = every tool), its `agents` (agent_type values; None =
 every caller, the main session included) and, with `prompt`, only for a prompt that matches it.
 On PreToolUse the first step that denies ends the entry: later steps, and their writes, never happen for a
@@ -40,10 +39,8 @@ EVENT_ORDER = ("PreToolUse", "SubagentStart", "SubagentStop", "UserPromptSubmit"
 
 REPORT_ROLES = ("qa-planner", "spec-reviewer", "qa", "developer", "code-reviewer", "flow-judge")  # report-schema.json
 DISPATCH = ("Agent", "Task", "SendMessage")
-WRITES = ("Write", "Edit", "NotebookEdit")
 PLAN_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "Agent", "Skill")
-HANDBACK = ("SubagentHandback",)
-REPO_CHECK = "python3 ~/.claude/skills/repo-plan/repo-check.py --hook"
+REPO_CHECK = "python3 ~/.claude/scripts/repo-check.py --hook"
 SETTINGS_SOURCE = "settings"
 
 
@@ -103,38 +100,6 @@ ENTRIES = {
 		"event": "PreToolUse",
 		"steps": [
 			step(
-				"agent-guard", "module", "agent_guard", [inSettings("PreToolUse", "agent-guard.py")], func="preToolUse"
-			),
-			step("worker-budget", "module", "worker_budget", [inSettings("PreToolUse", "worker-budget.py")]),
-			step(
-				"subagent-budget",
-				"module",
-				"subagent_budget",
-				[inSettings("PreToolUse", "subagent-budget.py")],
-				func="preToolUse",
-			),
-			step(
-				"plan-guard",
-				"module",
-				"plan_guard",
-				[inSettings("PreToolUse", "plan-guard.py", "|".join(PLAN_TOOLS))],
-				tools=PLAN_TOOLS,
-			),
-			step(
-				"write-scope",
-				"module",
-				"write_scope",
-				[inSettings("PreToolUse", "block-write-outside-project.py", "|".join(WRITES))],
-				tools=WRITES,
-			),
-			step(
-				"bash-guard",
-				"module",
-				"bash_guard",
-				[inSettings("PreToolUse", "bash-guard.py", "Bash")],
-				tools=("Bash",),
-			),
-			step(
 				"merge-commit-guard",
 				"module",
 				"merge_commit_guard",
@@ -142,30 +107,42 @@ ENTRIES = {
 				tools=("Bash",),
 			),
 			step(
-				"fetch-origin",
+				"pr-conflict",
 				"module",
-				"fetch_origin",
-				[inSettings("PreToolUse", "fetch-origin.py", "Skill")],
-				tools=("Skill",),
+				"pr_conflict",
+				[],
+				tools=("Bash",),
 			),
+			# The commit gate, in order: the static check writes the facts file, the coverage run writes the report and its
+			# state, the CRAP command reads both. Each stops the commit on block or error (gates/gate_hook.py).
 			step(
-				"mutation-start",
-				"spawn",
-				"gates/mutation.py",
-				[old(fm("code-reviewer"), "PreToolUse", oldCmd("mutation.py", "start"), "*")],
-				policy="record",
-				agents=("code-reviewer",),
-				argv=["start"],
-			),
-			step(
-				"dispatch-guard",
+				"static-gate",
 				"module",
-				"dispatch_guard",
-				[inSettings("PreToolUse", "dispatch-guard.py", "|".join(DISPATCH))],
-				tools=DISPATCH,
+				"static_gate",
+				[inSettings("PreToolUse", "crap-gate.py", "Bash", "Bash(git *)")],
+				tools=("Bash",),
 			),
-			# Last: it acts (runs new-worktree.sh outside the sandbox) and then denies, so every guard above has had
-			# its chance to deny the call first and nothing runs for a call a guard refuses.
+			step("coverage-gate", "module", "coverage_gate", [], tools=("Bash",)),
+			step("crap-gate", "module", "crap_gate", [], tools=("Bash",)),
+			# The skill-triggered gates: each refuses the call its trigger names, with the gate's result as the reason.
+			step("security-gate", "module", "security_gate", [], tools=("Bash",)),
+			step("lint-gate", "module", "lint_gate", [], tools=("Bash",)),
+			step(
+				"mutation-scan",
+				"module",
+				"mutation_scan",
+				[old(fm("code-reviewer"), "PreToolUse", oldCmd("mutation.py"), "Bash", "Bash(mutate-request *)")],
+				tools=("Bash",),
+			),
+			# The two worktree steps act (they run their script outside the sandbox) and then deny; they come after the guards
+			# above, so a call a guard refuses runs nothing. new-worktree is last.
+			step(
+				"finish-worktree",
+				"module",
+				"finish_worktree",
+				[inSettings("PostToolUse", "finish-worktree.py", "Bash")],
+				tools=("Bash",),
+			),
 			step(
 				"new-worktree",
 				"module",
@@ -175,151 +152,9 @@ ENTRIES = {
 			),
 		],
 	},
-	"handback": {
-		"event": "PreToolUse",
-		"matcher": "SubagentHandback",
-		"steps": [
-			step(
-				"report-check",
-				"module",
-				"report_check",
-				[old(fm(a), "PreToolUse", oldCmd("report-check.py"), "SubagentHandback") for a in REPORT_ROLES],
-				agents=REPORT_ROLES,
-			),
-			# Quality before tests: a denying static-gate ends this entry, so the suite never starts for a hand-back
-			# with a function over a shape limit.
-			step(
-				"static-gate",
-				"program",
-				"gates/static-gate.py",
-				[],
-				agents=("developer", "qa"),
-				timeoutKey="static_gate_seconds",
-			),
-			step(
-				"crap-gate",
-				"program",
-				"gates/crap-gate.py",
-				[old(fm("developer"), "PreToolUse", oldCmd("crap-gate.py"), "SubagentHandback")],
-				agents=("developer",),
-				timeoutKey="developer_gate_seconds",
-			),
-			step(
-				"mutation",
-				"program",
-				"gates/mutation.py",
-				[old(fm("code-reviewer"), "PreToolUse", oldCmd("mutation.py"), "SubagentHandback")],
-				agents=("code-reviewer",),
-				timeoutKey="review_handback_seconds",
-			),
-		],
-	},
-	"start": {
-		"event": "SubagentStart",
-		"steps": [
-			step(
-				"subagent-budget",
-				"module",
-				"subagent_budget",
-				[inSettings("SubagentStart", "subagent-budget.py")],
-				func="onSubagentStart",
-				policy="record",
-			),
-			step(
-				"agent-guard",
-				"module",
-				"agent_guard",
-				[inSettings("SubagentStart", "agent-guard.py")],
-				func="onSubagentStart",
-				policy="record",
-			),
-			step(
-				"subagent-cost",
-				"program",
-				"budget/subagent-cost.py",
-				[inSettings("SubagentStart", "subagent-cost.py")],
-				policy="record",
-			),
-		],
-	},
-	"stop": {
-		"event": "SubagentStop",
-		# The records first, the slow gates after them: every step runs (a SubagentStop block doesn't end the entry) and the
-		# records never block, so a gate cut at its timeout can't take them with it.
-		"steps": [
-			step(
-				"agent-guard",
-				"module",
-				"agent_guard",
-				[inSettings("SubagentStop", "agent-guard.py")],
-				func="onSubagentStop",
-				policy="record",
-			),
-			step(
-				"subagent-cost",
-				"program",
-				"budget/subagent-cost.py",
-				[inSettings("SubagentStop", "subagent-cost.py")],
-				policy="record",
-			),
-			step(
-				"subagent-budget",
-				"module",
-				"subagent_budget",
-				[inSettings("SubagentStop", "subagent-budget.py")],
-				func="onSubagentStop",
-				policy="record",
-			),
-			# A SubagentStop block doesn't end the entry, so crap-gate still runs after a denying static-gate here.
-			step(
-				"static-gate",
-				"program",
-				"gates/static-gate.py",
-				[],
-				policy="record",
-				agents=("developer", "qa"),
-				timeoutKey="static_gate_seconds",
-			),
-			step(
-				"crap-gate",
-				"program",
-				"gates/crap-gate.py",
-				[old(fm("developer"), "Stop", oldCmd("crap-gate.py"))],
-				policy="record",
-				agents=("developer",),
-				timeoutKey="developer_gate_seconds",
-			),
-			step(
-				"mutation",
-				"program",
-				"gates/mutation.py",
-				[old(fm("code-reviewer"), "Stop", oldCmd("mutation.py"))],
-				policy="record",
-				agents=("code-reviewer",),
-				timeoutKey="review_handback_seconds",
-			),
-			# Last: the mutation gate's block (the survivors) is the reason the reviewer reads (report_check.py).
-			step(
-				"report-check",
-				"module",
-				"report_check",
-				[],
-				func="onSubagentStop",
-				policy="record",
-				agents=("code-reviewer",),
-			),
-		],
-	},
 	"prompt": {
 		"event": "UserPromptSubmit",
 		"steps": [
-			step(
-				"fetch-origin",
-				"module",
-				"fetch_origin",
-				[inSettings("UserPromptSubmit", "fetch-origin.py")],
-				policy="record",
-			),
 			# Every prompt worker-control.py answers starts with `wt ` (its COMMAND, MERGE, QUEUE and STATUS patterns).
 			step(
 				"worker-control",
@@ -328,14 +163,6 @@ ENTRIES = {
 				[inSettings("UserPromptSubmit", "worker-control.py")],
 				policy="record",
 				prompt=r"^\s*wt\s",
-			),
-			step(
-				"agent-guard",
-				"module",
-				"agent_guard",
-				[inSettings("UserPromptSubmit", "agent-guard.py")],
-				func="onPrompt",
-				policy="record",
 			),
 			step(
 				"checkpoint-status",
@@ -354,121 +181,49 @@ ENTRIES = {
 			),
 		],
 	},
-	"post": {
-		"event": "PostToolUse",
-		"matcher": "Bash|Agent|SendMessage|SubagentHandback",
-		"steps": [
-			step(
-				"finish-worktree",
-				"module",
-				"finish_worktree",
-				[inSettings("PostToolUse", "finish-worktree.py", "Bash")],
-				policy="record",
-				tools=("Bash",),
-			),
-			step(
-				"merge-origin",
-				"module",
-				"merge_origin",
-				[inSettings("PostToolUse", "merge-origin.py", "Bash")],
-				policy="record",
-				tools=("Bash",),
-			),
-			step(
-				"flow-next",
-				"program",
-				"worker/flow-next.py",
-				[inSettings("PostToolUse", "flow-next.py", "Agent|SendMessage")],
-				policy="record",
-				tools=("Agent", "SendMessage"),
-			),
-			step(
-				"flow-next-report",
-				"program",
-				"worker/flow-next.py",
-				[old(fm(a), "PostToolUse", oldCmd("flow-next.py", "report"), "SubagentHandback") for a in REPORT_ROLES],
-				policy="record",
-				tools=HANDBACK,
-				agents=REPORT_ROLES,
-				argv=["report"],
-			),
-			step(
-				"agent-guard",
-				"module",
-				"agent_guard",
-				[old(fm("code-reviewer"), "PostToolUse", oldCmd("agent-guard.py"), "SubagentHandback")],
-				func="onHandback",
-				policy="record",
-				tools=HANDBACK,
-				agents=("code-reviewer",),
-			),
-		],
-	},
-	# No matcher: startup, resume, clear and compact all bring the principle checklists back.
-	"session": {
-		"event": "SessionStart",
-		"steps": [
-			step("principles-context", "module", "principles_context", [], policy="record"),
-		],
-	},
 }
 
 # Settings registrations, in the order the generated hooks object lists them; an "entry" one runs hook-entry.py.
 REGISTRATIONS = [
-	{"event": "PreToolUse", "entry": "pre", "onFailure": "block"},
-	{
-		"event": "PreToolUse",
-		"command": cmd("budget/worker-progress.py"),
-		"async": True,
-		"replaces": [inSettings("PreToolUse", "worker-progress.py")],
-	},
-	{
-		"event": "PreToolUse",
-		"matcher": "Bash",
-		"if": "Bash(git *)",
-		"command": cmd("gates/static-gate.py"),
-		"timeout_key": "static_gate_seconds",
-		"onFailure": "block",
-		"replaces": [],
-	},
-	{
-		"event": "PreToolUse",
-		"matcher": "Bash",
-		"if": "Bash(git *)",
-		"command": cmd("gates/crap-gate.py"),
-		"timeout_key": "commit_gate_seconds",
-		"onFailure": "block",
-		"replaces": [inSettings("PreToolUse", "crap-gate.py", "Bash", "Bash(git *)")],
-	},
-	{
-		"event": "PreToolUse",
-		"matcher": "Bash",
-		"if": "Bash(mutate-request *)",
-		"command": cmd("gates/mutation.py"),
-		"timeout_key": "mutate_request_seconds",
-		"replaces": [old(fm("code-reviewer"), "PreToolUse", oldCmd("mutation.py"), "Bash", "Bash(mutate-request *)")],
-	},
-	{"event": "PreToolUse", "entry": "handback", "timeout_key": ("developer_gate_seconds", "review_handback_seconds")},
-	{"event": "SubagentStart", "entry": "start"},
-	{"event": "SubagentStop", "entry": "stop", "timeout_key": ("developer_gate_seconds", "review_handback_seconds")},
+	# The gate steps of the pre entry run in it (ENTRIES["pre"]); its ceiling covers the commit gate and the reviewer's mutants.
+	{"event": "PreToolUse", "entry": "pre", "timeout_key": ("commit_gate_seconds", "mutate_request_seconds"), "onFailure": "block"},
 	{"event": "UserPromptSubmit", "entry": "prompt"},
-	{"event": "PostToolUse", "entry": "post"},
-	{
-		"event": "PostToolUse",
-		"matcher": "Bash",
-		"if": "Bash(git commit *)",
-		"command": cmd("worker/flow-next.py"),
-		"replaces": [inSettings("PostToolUse", "flow-next.py", "Bash", "Bash(git commit *)")],
-	},
 	{"event": "SessionStart", "command": REPO_CHECK, "replaces": [old(SETTINGS_SOURCE, "SessionStart", REPO_CHECK)]},
-	{"event": "SessionStart", "entry": "session"},
-	{"event": "Stop", "command": cmd("worker/worker-stop.py"), "replaces": [inSettings("Stop", "worker-stop.py")]},
 ]
 
 REMOVED = {
-	inSettings("SessionStart", "session-mark.py"): "session-mark.py has no reader (worker-status.py reads "
-	"runstate.status)",
-	inSettings("SessionEnd", "session-mark.py"): "the same program at SessionEnd",
+	inSettings("PreToolUse", "fetch-origin.py", "Skill"): "fetch-origin retired: pr-conflict fetches origin in its own logic (driver/pr_conflict_node.py), run outside the sandbox by hooks/worker/pr_conflict.py (legacy/hooks/worker/)",
+	inSettings("UserPromptSubmit", "fetch-origin.py"): "fetch-origin retired: the typed /pr-conflict runs the same check, and its fetch, through hooks/worker/pr_conflict.py (legacy/hooks/worker/)",
+	inSettings("SessionStart", "session-mark.py"): "session-mark.py belonged to the retired headless-worker lifecycle; no active reader consumes its session marks",
+	inSettings("SessionEnd", "session-mark.py"): "session-mark.py belonged to the retired headless-worker lifecycle; no active reader consumes its session marks",
+	inSettings("PreToolUse", "bash-guard.py", "Bash"): "bash_guard retired: the Bash deny of a leading cd is done by the permission settings (denyInsteadOfPrompting), legacy/hooks/guards/",
+	inSettings("PostToolUse", "merge-origin.py", "Bash"): "merge-origin retired: the merge is the driver's merge node (driver/merge_origin_node.py); the hook is legacy/hooks/worker/merge_origin.py",
+	inSettings("PostToolUse", "flow-next.py", "Agent|SendMessage"): "flow-next.py retired with the scripted flow (legacy/hooks/worker/)",
+	inSettings("PostToolUse", "flow-next.py", "Bash", "Bash(git commit *)"): "flow-next.py retired with the scripted flow (legacy/hooks/worker/)",
+	**{old(fm(a), "PostToolUse", oldCmd("flow-next.py", "report"), "SubagentHandback"): "flow-next.py retired with the scripted flow (legacy/hooks/worker/)" for a in REPORT_ROLES},
+	inSettings("Stop", "worker-stop.py"): "worker-stop.py retired with the headless-worker chain (legacy/hooks/worker/)",
+	inSettings("PreToolUse", "agent-guard.py"): "agent_guard's dispatch and handback checks retired with the worker chain; agent_guard.py retired with crap-gate.py (legacy/hooks/guards/)",
+	inSettings("PreToolUse", "block-write-outside-project.py", "Write|Edit|NotebookEdit"):
+		"write_scope was replaced by permissions.blockWritesOutsideWorkingDirectories in settings.json",
+	inSettings("PreToolUse", "worker-budget.py"): "worker_budget retired with the old worker budget hooks (legacy/hooks/budget/)",
+	inSettings("PreToolUse", "worker-progress.py"): "worker-progress retired with the old worker pane reporting (legacy/hooks/budget/)",
+	inSettings("PreToolUse", "subagent-budget.py"): "subagent_budget retired (legacy/hooks/budget/): manual dispatches are not budgeted",
+	inSettings("PreToolUse", "plan-guard.py", "|".join(PLAN_TOOLS)): "plan_guard retired (legacy/hooks/guards/)",
+	old(fm("code-reviewer"), "PreToolUse", oldCmd("mutation.py", "start"), "*"): "the mutation role-end scan retired (gates/mutation_scan.py keeps mutate-request)",
+	inSettings("PreToolUse", "dispatch-guard.py", "|".join(DISPATCH)): "dispatch_guard retired (legacy/hooks/guards/)",
+	**{old(fm(a), "PreToolUse", oldCmd("report-check.py"), "SubagentHandback"): "report_check retired (legacy/hooks/guards/)" for a in REPORT_ROLES},
+	old(fm("developer"), "PreToolUse", oldCmd("crap-gate.py"), "SubagentHandback"): "the developer's role-end crap gate retired (the commit gate is gates/static_gate.py, coverage_gate.py and crap_gate.py)",
+	old(fm("code-reviewer"), "PreToolUse", oldCmd("mutation.py"), "SubagentHandback"): "the reviewer's role-end mutation gate retired (gates/mutation_scan.py keeps mutate-request)",
+	inSettings("SubagentStart", "subagent-budget.py"): "subagent_budget retired (legacy/hooks/budget/)",
+	inSettings("SubagentStart", "agent-guard.py"): "agent_guard's start record retired with the worker chain",
+	inSettings("SubagentStart", "subagent-cost.py"): "subagent-cost retired (legacy/hooks/budget/)",
+	inSettings("SubagentStop", "agent-guard.py"): "agent_guard's stop record retired with the worker chain",
+	inSettings("SubagentStop", "subagent-cost.py"): "subagent-cost retired (legacy/hooks/budget/)",
+	inSettings("SubagentStop", "subagent-budget.py"): "subagent_budget retired (legacy/hooks/budget/)",
+	old(fm("developer"), "Stop", oldCmd("crap-gate.py")): "the developer's role-end crap gate retired (the commit gate is gates/static_gate.py, coverage_gate.py and crap_gate.py)",
+	old(fm("code-reviewer"), "Stop", oldCmd("mutation.py")): "the reviewer's role-end mutation gate retired (gates/mutation_scan.py keeps mutate-request)",
+	inSettings("UserPromptSubmit", "agent-guard.py"): "agent_guard's prompt hook retired with the worker chain",
+	old(fm("code-reviewer"), "PostToolUse", oldCmd("agent-guard.py"), "SubagentHandback"): "agent_guard's handback record retired with the worker chain",
 }
 
 

@@ -1,0 +1,12 @@
+[package]
+name = "gate-sandbox"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+landlock = "=0.4.8"
+
+[[test]]
+name = "landlock_fixture"
+path = "../../tests/gate_sandbox_landlock.rs"

@@ -14,6 +14,7 @@ Writes: nothing.
 Output: check(data) returns the UserPromptSubmit context, or None.
 Fails: open — the prompt goes ahead without the context; hook-entry.py warns the person once and records a
 hook-failed event.
+Kind: rule — adds the checkout's status to a checkpoint report as context
 """
 import os
 import re

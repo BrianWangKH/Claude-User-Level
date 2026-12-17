@@ -1,0 +1,12 @@
+[package]
+name = "related-tests-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+regex = "=1.13.2"
+
+[[test]]
+name = "core"
+path = "../../tests/related_tests_core_tests.rs"

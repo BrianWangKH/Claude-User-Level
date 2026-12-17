@@ -1,0 +1,44 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "private-key-header"
+description = "Private key header"
+regex = '''-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----'''
+keywords = ["PRIVATE KEY"]
+
+[[rules]]
+id = "anthropic-key"
+description = "Anthropic API key (sk-ant-api03-... and the older sk-ant-... forms)"
+regex = '''\bsk-ant-[A-Za-z0-9_-]{20,}'''
+keywords = ["sk-ant-"]
+
+[[rules]]
+id = "openai-proj-key"
+description = "OpenAI project key (sk-proj-...)"
+regex = '''\bsk-proj-[A-Za-z0-9_-]{32,}'''
+keywords = ["sk-proj-"]
+
+[[rules]]
+id = "openai-legacy-key"
+description = "OpenAI API key in the older sk-... form"
+regex = '''\bsk-[A-Za-z0-9_-]{32,}'''
+keywords = ["sk-"]
+
+[[rules]]
+id = "slack-token-xox"
+description = "Slack token (xoxa, xoxb, xoxp, xoxr, xoxs)"
+regex = '''\bxox[abpors]-[A-Za-z0-9-]{10,}'''
+keywords = ["xox"]
+
+[[rules]]
+id = "url-credentials"
+description = "Credentials in URL userinfo"
+regex = '''\b[a-z][a-z0-9+.-]*://[^/\s:@'"]+:[^/\s@'"]+@'''
+keywords = ["://"]
+
+[[rules]]
+id = "assigned-secret"
+description = "Secret assigned to a secret-named key (api key, secret, token, password, credential)"
+regex = '''(?i)\b[\w-]*(api[_-]?key|secret|token|passw(or)?d|credential)s?["']?\s*[:=]\s*["'][A-Za-z0-9+/=_.-]{20,}["']'''
+keywords = ["key", "secret", "token", "passw", "credential"]

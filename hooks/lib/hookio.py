@@ -6,8 +6,7 @@ A hook built on this module (hooks/tools/new-artifact.py writes the skeleton) is
 	sys.exit(hookio.run(NAME, main, policy))
 Input (read once from stdin): hook.data (the dict), hook.event, hook.root() (the checkout: only
 CLAUDE_PROJECT_DIR through homeconfig.env, its git top level; missing = RootError, never the input's cwd),
-hook.mainRoot() (the main checkout: the parent of git's common dir), hook.role() ("main",
-"subagent:<type>" or "worker"; one signal each: agent_type in the input, CLAUDE_WORKER_MINUTES).
+hook.mainRoot() (the main checkout: the parent of git's common dir).
 Output, the official JSON on stdout with exit 0 (hooks docs, "JSON output"), one channel per hook:
 - refuse(event, reason): PreToolUse -> hookSpecificOutput.permissionDecision "deny"; UserPromptSubmit,
   PostToolUse, Stop, SubagentStop -> top-level decision "block" (hooks docs, "Decision control").
@@ -26,8 +25,8 @@ Failure policy (run's policy argument):
 - "record" (cost, progress, session logs): the action goes ahead; the person is told once per distinct
   error through systemMessage, and a hook-failed event is recorded. The hook-error state
   (config/registry/state-registry.json) remembers the last error's fingerprint, so the same error stays quiet.
-  recordFailureAt(root, name, error) is the same bookkeeping for a program that is not a hook (a command
-  line tool that knows its checkout, runstate.dualWrite): True when the error is new and was recorded.
+  recordFailureAt(root, name, error) provides the same bookkeeping for a command-line tool that knows
+  its checkout. It returns True when the error is new and was recorded.
 """
 
 import hashlib
@@ -114,13 +113,6 @@ class Hook:
 		if not common:
 			raise RootError(f"{root} is not in a git repository")
 		return os.path.dirname(os.path.realpath(common))
-
-	def role(self):
-		if homeconfig.env("CLAUDE_WORKER_MINUTES"):
-			return "worker"
-		agentType = self.data.get("agent_type")
-		return f"subagent:{agentType}" if self.data.get("agent_id") and agentType else "main"
-
 
 def read(stream=None):
 	"""The hook input from stdin (or stream), read once; InputError for anything but a JSON object."""

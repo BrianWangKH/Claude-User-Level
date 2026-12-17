@@ -1,6 +1,6 @@
 ---
 name: principles-manager
-description: The manager branch of the principles checklists - root cause, best design with its qualities, patch test, security and stage risk, the fixed order of design work, deciding vs asking, recording. Loaded with skills principles and principles-builder by the planning session (route) and the orchestrator (feature-flow); preloaded with skill principles by flow-judge.
+description: The manager branch of the principles checklists - root cause, best design with its qualities, patch test, security and stage risk, the fixed order of design work, deciding vs asking, recording. Loaded with skills principles and principles-builder by the planning session (route) and the interactive development session (feature-flow); preloaded with skill principles by flow-judge.
 user-invocable: false
 ---
 

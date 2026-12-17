@@ -1,0 +1,14 @@
+[package]
+name = "crap-gate-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+coverage-gate-core = { path = "../coverage-gate-core" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+static-gate-core = { path = "../static-gate-core" }
+
+[[test]]
+name = "parity"
+path = "../../tests/crap_gate_parity_tests.rs"

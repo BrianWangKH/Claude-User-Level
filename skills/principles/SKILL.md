@@ -1,12 +1,12 @@
 ---
 name: principles
-description: The shared root of the working principles as checklists (decide, claim), run and printed at every decision by every role that judges, plans or decides. Loaded by the main session through route and the orchestrator through feature-flow, preloaded by every flow agent; each role also loads its own branch (principles-manager, principles-builder, principles-reviewer, principles-qa-planner).
+description: The shared root of the working principles as checklists (decide, claim), run and printed at every decision by every role that judges, plans or decides. Loaded by the planning session through route and the interactive development session through feature-flow, preloaded by every flow agent; each role also loads its own branch (principles-manager, principles-builder, principles-reviewer, principles-qa-planner).
 user-invocable: false
 ---
 
 # Principles
 
-This is the root every role loads. Each role also loads its branch, whose items join the checklists below: planning session and orchestrator `principles-manager` + `principles-builder`; flow-judge `principles-manager`; builder (developer, qa) `principles-builder`; reviewer (spec-reviewer, code-reviewer, verifier) `principles-reviewer`; qa-planner `principles-qa-planner`; investigator the root only.
+This is the root every role loads. Each role also loads its branch, whose items join the checklists below: planning session and interactive development session `principles-manager` + `principles-builder`; flow-judge `principles-manager`; builder (developer, qa) `principles-builder`; reviewer (spec-reviewer, code-reviewer, verifier) `principles-reviewer`; qa-planner `principles-qa-planner`; investigator the root only.
 
 Run the matching checklist before you act on the moment it names. Answer every item from evidence you have now (file:line, a command and its output, the person's own words); memory or "should be" is not evidence. An item you can't tick means the work changes, never the item: stop, fix the work, run the list again. Print the block (reply, report or plan); a skipped item must be visible.
 

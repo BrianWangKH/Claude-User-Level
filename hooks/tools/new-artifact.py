@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generator of new home artifacts that follow hooks/RULES.md from the first line.
 
-  new-artifact.py [--root DIR] hook <name> --role <dir> --event <Event> [--matcher <m>] --policy guard|record
+  new-artifact.py [--root DIR] hook <name> --role <dir> --event <Event> [--matcher <m>] --policy guard|record --kind rule|flow
                   [--who <sessions>] [--summary <text>] [--settings <homeconfig name>]
       writes hooks/<dir>/<name>.py (<dir>: one of the hook role directories of hooks/lib/homepath.py: guards,
       gates, budget, worker; input through hookio, root from CLAUDE_PROJECT_DIR, settings through
@@ -49,6 +49,7 @@ Reads: the hook input (stdin JSON)${reads}.
 Writes: nothing yet (state only through statefile.write, events through eventlog.emit).
 Output: ${output}
 Fails: ${fails}
+Kind: ${kind} — ${kindWhy}
 """
 
 import os
@@ -121,6 +122,12 @@ RECORD_ASSERT = """	assert result.returncode == 0, result.stderr
 """
 
 
+KIND_WHY = {
+	"rule": "stands above the agent: decides, refuses or records; replace this with the hook's own reason.",
+	"flow": "acts in place of the agent: runs steps; replace this with the hook's own reason.",
+}
+
+
 class GeneratorError(Exception):
 	pass
 
@@ -143,7 +150,14 @@ def failsText(policy):
 	)
 
 
-def newHook(root, name, event, matcher, policy, who, summary, settingsName, role):
+def refuseExisting(*paths):
+	for path in paths:
+		if path.exists():
+			raise GeneratorError(f"{path} exists; nothing written")
+
+
+def newHook(root, name, trigger, policy, who, summary, settingsName, role, kind):
+	event, matcher = trigger
 	if not HOOK_NAME.match(name):
 		raise GeneratorError(f"hook name {name!r}: kebab-case with at least two words (hooks/RULES.md H1)")
 	if settingsName is not None and settingsName not in homeconfig.NAMES:
@@ -155,9 +169,9 @@ def newHook(root, name, event, matcher, policy, who, summary, settingsName, role
 		raise GeneratorError(f"--role {role!r}: one of {', '.join(HOOK_ROLES)} (hooks/lib/homepath.py)")
 	hookPath = root / "hooks" / role / f"{name}.py"
 	testPath = root / "hooks" / "tests" / f"test_{snake}.py"
-	for path in (hookPath, testPath):
-		if path.exists():
-			raise GeneratorError(f"{path} exists; nothing written")
+	refuseExisting(hookPath, testPath)
+	if kind is None:
+		raise GeneratorError("--kind rule|flow is required: a hook states its kind (hooks/RULES.md H14)")
 	fields = {
 		"name": name,
 		"role": role,
@@ -169,6 +183,8 @@ def newHook(root, name, event, matcher, policy, who, summary, settingsName, role
 		"snake": snake,
 		"output": outputText(policy),
 		"fails": failsText(policy),
+		"kind": kind,
+		"kindWhy": KIND_WHY[kind],
 		"reads": f", settings {settingsName} (homeconfig)" if settingsName else "",
 		"settings": json.dumps(settingsName) if settingsName else "None",
 		"fails_word": "closed" if policy == "guard" else "open",
@@ -252,6 +268,7 @@ def parser():
 	hook.add_argument("--who", default="all sessions")
 	hook.add_argument("--summary", default="what this hook guarantees")
 	hook.add_argument("--settings")
+	hook.add_argument("--kind", choices=("rule", "flow"), help="rule or flow (hooks/RULES.md H14); required")
 	state = sub.add_parser("state")
 	state.add_argument("kind")
 	state.add_argument("--component", required=True)
@@ -274,7 +291,7 @@ def main(argv=None):
 	try:
 		if args.what == "hook":
 			paths, fragment = newHook(
-				root, args.name, args.event, args.matcher, args.policy, args.who, args.summary, args.settings, args.role
+				root, args.name, (args.event, args.matcher), args.policy, args.who, args.summary, args.settings, args.role, args.kind
 			)
 			print("\n".join(f"wrote {p}" for p in paths))
 			print("settings.json fragment (merge into the event's list):")
