@@ -296,10 +296,10 @@ def buildRunner(command=None, restrict=None, restrictReadOnly=None):
 
 
 def productionRunner(command=None):
-	"""buildRunner with the production limits (role_limits.roleLimits: Landlock, the topic's temp directory)."""
-	name = os.path.basename(command or config.driverValue("driver_claude_command"))
-	return buildRunner(command, restrict=lambda cwd: role_limits.roleLimits(cwd, name),
-		restrictReadOnly=lambda cwd: role_limits.roleLimits(cwd, name, readOnly=True))
+	"""buildRunner with the production limits (role_limits.executorLimits: filesystem isolation, the topic's temp directory)."""
+	name = command or config.driverValue("driver_claude_command")
+	return buildRunner(command, restrict=lambda cwd: role_limits.executorLimits(cwd, name),
+		restrictReadOnly=lambda cwd: role_limits.executorLimits(cwd, name, readOnly=True))
 
 
 class Rehearsal:

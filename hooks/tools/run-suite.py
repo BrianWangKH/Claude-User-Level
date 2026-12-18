@@ -65,6 +65,7 @@ Fails: closed — no grant, no run.
 import argparse
 import contextlib
 import os
+import pathlib
 import pwd
 import re
 import shutil
@@ -151,6 +152,10 @@ def profiled(profile, cache, burners=0, kept=None):
 	try:
 		environ = {**os.environ, "UV_CACHE_DIR": cache}
 		strict = suite_command.strictEnv(environ, homeconfig.load("gate_sandbox"), home, homeconfig.load("env"))
+		# A cold session cache needs the installed wheels. Never forward arbitrary package sources.
+		wheels = pathlib.Path(homeconfig.load("driver")["driver_wheels"]).expanduser()
+		if os.environ.get("UV_FIND_LINKS") == wheels.as_uri() and wheels.is_dir():
+			strict["UV_FIND_LINKS"] = wheels.as_uri()
 		# the gate's env_set TMPDIR=/tmp names the fresh /tmp inside the gate's bwrap, never a session's shared /tmp
 		with suite_command.burners(burners if profile == "load" else 0):
 			yield {**strict, "TMPDIR": tempfile.gettempdir()}  # the caller's TMPDIR, as tempfile resolves it

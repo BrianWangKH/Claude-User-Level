@@ -1,17 +1,21 @@
-"""The limits of one role process: its Landlock preexec and its environment (TMPDIR = the topic's own temp directory).
+"""The limits of one role process: its filesystem sandbox and its environment (TMPDIR = the topic's own temp directory).
 
-roleLimits(cwd, executor) is the production restrict of RoleRunner (adapter.py). Any failure raises: the topic cannot be
-read, the temp directory is refused, the executor has no home directory in config, Landlock is missing or a git dir
+executorLimits(cwd, command) is the production restrict of RoleRunner (adapter.py). Any failure raises: the topic cannot be
+read, the temp directory is refused, the executor has no home directory in config, the selected sandbox is unavailable or a git dir
 lies under a writable root. RoleRunner turns that into a not-ok role, so a role never runs unrestricted and never with
 a shared temp directory.
 """
 
+import contextlib
+import json
 import os
+import pathlib
+import tempfile
 from collections import namedtuple
 
 from driver import config, git, landlock, topic_tmp
 
-RoleLimits = namedtuple("RoleLimits", "preexec env")
+RoleLimits = namedtuple("RoleLimits", "preexec env settings", defaults=[None])
 
 
 class GitLayoutError(Exception):
@@ -48,11 +52,39 @@ def _inside(path, root):
 
 
 def executorHome(executor):
-	"""The executor's home directory (driver_executor_home_dirs, ~ not yet expanded): its read and write right."""
+	"""The executor home configured in driver_executor_home_dirs, before path expansion."""
 	homes = config.driverValue("driver_executor_home_dirs")
 	if executor not in homes:
 		raise config.ConfigError(f"executor {executor!r} has no home directory in driver_executor_home_dirs")
 	return homes[executor]
+
+
+def executorPaths(executor):
+	"""Select individual executor inputs and state. Never follow a redirected entry into another grant."""
+	home = pathlib.Path(executorHome(executor)).expanduser()
+	if home.is_symlink():
+		raise ScopeError(f"symlinked executor home: {home}")
+	read, write = [], []
+	for key, paths in (("driver_executor_read_entries", read), ("driver_executor_state_dirs", write)):
+		for entry in config.driverValue(key)[executor]:
+			path = home / entry
+			if not entry or entry in (".", "..") or os.path.basename(entry) != entry or path.is_symlink():
+				raise ScopeError(f"invalid executor entry: {entry}")
+			if paths is write:
+				path.mkdir(mode=0o700, parents=True, exist_ok=True)
+				topic_tmp.ownRealDir(path)
+			if path.exists():
+				paths.append(str(path))
+	return read, write
+
+
+def uvEnv(tmpDir):
+	"""uv owns the cache. Only the installed wheels are shared across sandboxes."""
+	target = pathlib.Path(tmpDir) / ".uv-cache"
+	target.mkdir(mode=0o700, exist_ok=True)
+	topic_tmp.ownRealDir(target)
+	wheels = pathlib.Path(config.driverValue("driver_wheels")).expanduser()
+	return {"TMPDIR": tmpDir, "UV_CACHE_DIR": str(target), "UV_FIND_LINKS": wheels.as_uri()}
 
 
 def commonDirOf(gitDir):
@@ -62,6 +94,31 @@ def commonDirOf(gitDir):
 	if os.path.basename(parent) != "worktrees":
 		raise GitLayoutError(f"git dir {gitDir} is not a linked worktree's <common>/worktrees/<name>: refusing")
 	return os.path.dirname(parent)
+
+
+def executorLimits(cwd, command, readOnly=False, writeSubdirs=None, tmpRoot=None):
+	"""Claude creates its own command sandbox. Other executors retain the Landlock backend."""
+	executor = os.path.basename(command)
+	if executor != "claude":
+		return roleLimits(cwd, executor, tmpRoot, readOnly, writeSubdirs)
+	if readOnly and writeSubdirs is not None:
+		raise ScopeError("conflicting worktree scopes")
+	tmpDir = topic_tmp.ownTmpDir(topic_tmp.topicOf(cwd), tmpRoot)
+	gitDir, commonDir = git.gitDirs(cwd)
+	if commonDirOf(gitDir) != commonDir:
+		raise GitLayoutError("inconsistent worktree git directories")
+	denyWrite = [gitDir, commonDir, os.path.join(os.path.realpath(cwd), ".git")]
+	settings = json.loads(config.driverValue("driver_claude_settings"))
+	if readOnly or writeSubdirs is not None:
+		denyWrite.append(os.path.realpath(cwd))
+	if readOnly:
+		settings["permissions"] = {"deny": ["Edit", "Write", "NotebookEdit"]}
+	if writeSubdirs is not None:
+		subdirs = scopedDirs(cwd, writeSubdirs)
+		settings["permissions"] = {"allow": [f"Edit(./{sub}/**)" for sub in subdirs]}
+	settings["sandbox"] = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+		"filesystem": {"denyWrite": denyWrite, "denyRead": [os.path.dirname(tmpDir)], "allowRead": [tmpDir]}}
+	return RoleLimits(None, uvEnv(tmpDir), settings)
 
 
 def roleLimits(cwd, executor, tmpRoot=None, readOnly=False, writeSubdirs=None):
@@ -87,6 +144,35 @@ def roleLimits(cwd, executor, tmpRoot=None, readOnly=False, writeSubdirs=None):
 	readGit = [gitDir]
 	if config.driverValue("driver_landlock_read_common_git_dir"):
 		readGit.append(commonDir)
-	preexec = landlock.restrictionFor(cwd, tmpDir, extraWrite=[os.path.expanduser(executorHome(executor))],
-		extraRead=readGit, writeCwd=not readOnly and writeSubdirs is None, writeSubdirs=subdirs)
-	return RoleLimits(preexec, {"TMPDIR": tmpDir})
+	inputs, state = executorPaths(executor)
+	options = {"extraWrite": state, "extraRead": [*readGit, *inputs],
+		"writeCwd": not readOnly and writeSubdirs is None, "writeSubdirs": subdirs}
+	preexec = landlock.restrictionFor(cwd, tmpDir, **options)
+	return RoleLimits(preexec, uvEnv(tmpDir))
+
+
+def lintInputs(binary):
+	"""Only the native gate gets its installation files and configured tool executables."""
+	root = config.CONFIG_DIR.parent
+	tools = config.homeValue("lint_gate", "tools")
+	if (config.CONFIG_DIR / "local.json").is_file():
+		tools.update(config.loadJson("local.json").get("lint_gate", {}).get("tools", {}))
+	paths = [binary, str(config.CONFIG_DIR), str(root / "hooks/gates/lint-gate")]
+	return paths + [path for path in tools.values() if path and os.path.isabs(path) and os.path.isfile(path)]
+
+
+@contextlib.contextmanager
+def gateLimits(cwd, limitsFor=None, lintBinary=None):
+	"""A gate never inherits an executor home, session permissions or a role's writable cache."""
+	if limitsFor is not None:
+		yield limitsFor(cwd)
+		return
+	with tempfile.TemporaryDirectory(prefix="driver-gate-") as scratch:
+		env = {"TMPDIR": scratch}
+		read = list(git.gitDirs(cwd))
+		if lintBinary:
+			read.extend(lintInputs(lintBinary))
+		else:
+			env = uvEnv(scratch)
+		preexec = landlock.restrictionFor(cwd, scratch, extraRead=read, writeCwd=bool(lintBinary))
+		yield RoleLimits(preexec, env)

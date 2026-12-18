@@ -5,8 +5,7 @@ scanChanges runs the own check alone (its --facts output is what crap_gate reads
 runs: the own check first, then one lint-gate run per native linter that a changed file needs (config driver_static_gate_linters:
 `lint-gate <linter> --target <path>...` for ruff and biome, `lint-gate <linter> --manifest <file>` for clippy and golangci-lint,
 the manifest being the nearest Cargo.toml or go.mod above each changed file). A language with no changed file runs nothing.
-The native linter processes run under the role's Landlock limits (role_limits.roleLimits, the restriction the role processes
-get): when those limits cannot be made, the gate is an error.
+Native linters use a separate Landlock grant for the binary, configuration and their own scratch space: when those limits cannot be made, the gate is an error.
 
 The binary prints one JSON report on stdout ({gate, status, findings, problems}; a skipped run also has warnings) and exits
 0 pass, 1 block, 2 error, or the skip code (3: the native linter is not installed or not configured, so nothing was checked).
@@ -197,16 +196,6 @@ def runProcess(command, cwd, preexec, env):
 	return done.returncode, done.stdout, done.stderr
 
 
-def executorName():
-	"""The executor the role limits are made for: the command name of the Claude adapter (driver_claude_command)."""
-	return os.path.basename(config.driverValue("driver_claude_command"))
-
-
-def defaultLimits(cwd):
-	"""The role limits of a role run in cwd (role_limits.roleLimits): raises when they cannot be made."""
-	return role_limits.roleLimits(cwd, executorName())
-
-
 def runNative(linter, argv, cwd, binary, runner, limits):
 	"""One native linter run: `<binary> <linter> <argv>` under limits.preexec with limits.env added to the environment."""
 	command = [binary, linter, *argv]
@@ -236,19 +225,19 @@ def scanNative(cwd, binary=None, changes=None, runner=None, limitsFor=None):
 		return StaticResult(ERROR, f"lint-gate: cannot plan the native linters: {error}")
 	if not runs:
 		return StaticResult(PASS, "")
+	program = binary or binaryPath()
 	try:
-		limits = (limitsFor or defaultLimits)(cwd)
+		with role_limits.gateLimits(cwd, limitsFor, program) as limits:
+			return combine([runNative(linter, argv, cwd, program, runner or runProcess, limits) for linter, argv in runs])
 	except Exception as error:  # any failure to make the limits refuses the run: the linters never run unrestricted
 		return StaticResult(ERROR, f"static gate: the native linters cannot run under the role limits: {error}")
-	program = binary or binaryPath()
-	return combine([runNative(linter, argv, cwd, program, runner or runProcess, limits) for linter, argv in runs])
 
 
 def scanStatic(cwd, binary=None, factsFile=None, changes=None, runner=None, limitsFor=None):
 	"""The static gate: the own check (scanChanges), then each native linter the changed files need (scanNative).
 
 	changes: the changed paths (change_source entries); None reads them from the current change source. runner: the process
-	runner (runProcess); limitsFor: cwd -> RoleLimits (defaultLimits). Both are None in production; tests inject them.
+	runner (runProcess); limitsFor: cwd -> RoleLimits (production uses gateLimits). Both are None in production; tests inject them.
 	The own check takes no range: lint-gate own --repo derives its base from the flow mode and the target record.
 	"""
 	own = scanChanges(cwd, binary=binary, factsFile=factsFile)

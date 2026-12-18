@@ -18,6 +18,14 @@
       "Bash(bash ~/.claude/skills/finish-worktree/finish-worktree.sh *)"
     ],
     "deny": [
+      "Edit(~/.cache/uv/**)",
+      "Edit(~/.cache/claude-wheels/**)",
+      "Edit(~/.cargo/**)",
+      "Edit(~/.claude/driver/**)",
+      "Edit(~/.claude/config/**)",
+      "Edit(~/.local/state/claude-driver/**)",
+      "Read(~/.local/state/claude-driver/**)",
+      "Read(~/.claude/driver/**)",
       "Edit(~/.claude/agents/**)",
       "Edit(~/.claude/settings.json)",
       "Edit(~/.claude/hooks/**)",
@@ -105,10 +113,17 @@
     "filesystem": {
       "allowWrite": [
         "~/go",
-        "~/.cache/go-build",
-        "~/.cache/uv"
+        "~/.cache/go-build"
       ],
       "denyWrite": [
+        "~/.cache/uv",
+        "~/.cache/claude-wheels",
+        "~/.cargo",
+        "~/.claude/driver",
+        "~/.claude/config",
+        "~/.local/state/claude-driver",
+        "~/.claude/hooks",
+        "~/.claude/settings.json",
         "/mnt",
         "~/**/plans",
         "~/godot",
@@ -118,6 +133,8 @@
         "~/.claude/skills"
       ],
       "denyRead": [
+        "~/.local/state/claude-driver",
+        "~/.claude/driver",
         "/mnt",
         "/run/user/1000",
         "/run/WSL",
@@ -135,6 +152,7 @@
         "~/.cache/go-build",
         "~/.local/bin",
         "~/.cache/uv",
+        "~/.cache/claude-wheels",
         "~/.claude/config",
         "~/.cargo",
         "~/.rustup",

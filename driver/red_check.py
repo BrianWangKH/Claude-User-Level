@@ -3,8 +3,7 @@
 scanRed copies the base commit into a temporary directory (git archive of the base commit: the object store is read, no
 worktree is added and the topic's repo is never written), copies qa's test files over it, and runs the language's test
 command (home.json toolchains.languages.<lang>.test, without its fail-fast option) on the listed cases only. The run goes
-under the role limits (role_limits.roleLimits, the Landlock restriction the static gate's native linters run under), with
-the role's temp directory as TMPDIR; the copy lives in that directory and is removed on every path. The results come from
+under Landlock in a fresh gate directory with a private uv cache and TMPDIR; the copy lives in that directory and is removed on every path. The results come from
 the JUnit report the run writes.
 
 Verdict per case: a case that fails by an AssertionError is red, the wanted outcome. A case that passes on the base is a
@@ -30,7 +29,7 @@ import tempfile
 import xml.etree.ElementTree as ElementTree
 from typing import NamedTuple
 
-from driver import adapter, config, static_gate
+from driver import adapter, config, role_limits
 
 PASS = "pass"
 BLOCK = "block"
@@ -204,7 +203,11 @@ def verdictOf(cases, files, results):
 def _check(cwd, base, files, cases, argv, profile, runner, limitsFor, archiver):
 	for case in cases:
 		caseKey(case, files)  # a case outside the copied files is refused before anything runs
-	limits = (limitsFor or static_gate.defaultLimits)(cwd)
+	with role_limits.gateLimits(cwd, limitsFor) as limits:
+		return runCopy(cwd, base, files, cases, argv, profile, runner, limits, archiver)
+
+
+def runCopy(cwd, base, files, cases, argv, profile, runner, limits, archiver):
 	copyDir = tempfile.mkdtemp(prefix=textOf("driver_red_check_copy_prefix"), dir=limits.env["TMPDIR"])
 	try:
 		materialize(cwd, base, copyDir, files, archiver)
@@ -226,7 +229,7 @@ def scanRed(cwd, base, files, cases, language, runner=None, limitsFor=None, arch
 	cwd: the topic worktree (qa's files are read from it). base: the base commit. files: qa's test files (relative to cwd).
 	cases: the node ids that must be red (qa's new or changed cases; a reviewer's gap tests are left out by the caller).
 	language: the profile name. runner, limitsFor, archiver: injected for tests (default: the test command run by
-	runProcess, static_gate.defaultLimits, archiveOf). Any exception is an error: the check never passes on a failure.
+	runProcess, role_limits.gateLimits, archiveOf). Any exception is an error: the check never passes on a failure.
 	"""
 	cases = list(dict.fromkeys(cases))
 	if not cases:
