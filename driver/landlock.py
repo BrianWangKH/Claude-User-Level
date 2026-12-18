@@ -2,9 +2,8 @@
 
 A role process (the claude the adapter starts) gets two lists of roots. Write roots get write, read and execute rights
 under them; read roots get read and execute rights only. Every other path is denied for read, write and execute.
-The write roots are the worktree and the topic's own temp dir, plus the configured extra write paths (~/.claude, where
-claude keeps its conversation records) and the configured single write files (/dev/null, ~/.claude.json). The read roots are the configured system and claude paths, plus every write
-root. The worktree's git dirs lie outside the write roots, so a role cannot write them, and they are not read roots.
+The driver grants the role its scoped checkout, topic scratch space and selected session state. Shared tools and
+caches are read-only. Git metadata is never writable. ABI 3 is required to mediate file truncation.
 The kernel ABI constants below are fixed by the Linux uapi header <linux/landlock.h>; the paths are not.
 """
 
@@ -21,10 +20,11 @@ SYS_LANDLOCK_RESTRICT_SELF = 446
 CREATE_RULESET_VERSION = 1 << 0
 RULE_PATH_BENEATH = 1
 PR_SET_NO_NEW_PRIVS = 38
-# Filesystem access rights of the uapi (ABI 1 names; the kernel accepts them on every ABI version).
+# Filesystem access rights of the uapi (ABI 3 or later).
 ACCESS_EXECUTE = 1 << 0
 ACCESS_READ_FILE = 1 << 2
 ACCESS_READ_DIR = 1 << 3
+ACCESS_TRUNCATE = 1 << 14
 ACCESS_WRITE = (
 	(1 << 1)   # WRITE_FILE
 	| (1 << 4)  # REMOVE_DIR
@@ -36,10 +36,12 @@ ACCESS_WRITE = (
 	| (1 << 10)  # MAKE_FIFO
 	| (1 << 11)  # MAKE_BLOCK
 	| (1 << 12)  # MAKE_SYM
+	| (1 << 13)  # REFER: rename between writable directories (tool environment creation)
+	| ACCESS_TRUNCATE
 )
 ACCESS_READ = ACCESS_READ_FILE | ACCESS_READ_DIR | ACCESS_EXECUTE
 ACCESS_HANDLED = ACCESS_WRITE | ACCESS_READ  # everything not granted by a rule is denied
-ACCESS_FILE_ONLY = ACCESS_READ_FILE | ACCESS_EXECUTE | (1 << 1)  # the rights a rule on a plain file may carry
+ACCESS_FILE_ONLY = ACCESS_READ_FILE | ACCESS_EXECUTE | (1 << 1) | ACCESS_TRUNCATE  # the rights a rule on a plain file may carry
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
@@ -78,7 +80,7 @@ def abiVersion():
 
 
 def available():
-	return abiVersion() > 0
+	return abiVersion() >= 3
 
 
 def _addRule(rulesetFd, path, access):
@@ -178,21 +180,35 @@ def rootsFor(cwd, tmpDir, extraWrite, readPaths, writeFiles=(), writeCwd=True, w
 def restrictionFor(cwd, tmpDir, extraWrite=(), extraRead=(), writeCwd=True, writeSubdirs=()):
 	"""The preexec for a role process run in the worktree at cwd with its temp dir tmpDir (rootsFor decides the lists).
 
-	extraWrite: the executor's home directory (role_limits), added to the configured extra write paths. extraRead: read
+	extraWrite: the executor session directories, added to the configured extra write paths. extraRead: read
 	roots on top of the configured ones (role_limits: the worktree's git dir and the main common git dir; tests: the
 	interpreter that runs a test child). writeCwd=False makes the worktree read-only for the role (a reviewer or verifier:
-	only the topic's temp dir and the executor's home stay writable). writeSubdirs (with writeCwd=False) adds worktree-
+	only the topic's temp dir and session state stay writable). writeSubdirs (with writeCwd=False) adds worktree-
 	relative directories the role may write (qa-planner: plans/tests). Refuses (LandlockUnavailable) when the kernel has no
 	Landlock, and (GitDirWritable) when a git dir lies under a writable root: a role never runs unrestricted. Before the
 	lists are made, the configured files that are missing are created empty (ensureFiles).
 	"""
 	if not available():
-		raise LandlockUnavailable("the kernel has no Landlock: refusing to start the role unrestricted")
+		raise LandlockUnavailable("Landlock ABI 3 or higher is required: refusing to start the role unrestricted")
+	writable, readable = filesystemRoots(cwd, tmpDir, extraWrite, extraRead, writeCwd, writeSubdirs)
+	return functools.partial(restrictProcess, writable, readable)
+
+
+def filesystemRoots(cwd, tmpDir, extraWrite, extraRead, writeCwd, writeSubdirs):
+	"""Validate the common path policy before either kernel isolation backend is selected."""
 	ensureFiles(config.driverValue("driver_landlock_create_file_paths"))
 	writable, readable = rootsFor(cwd, tmpDir, [*config.driverValue("driver_landlock_extra_write_paths"), *extraWrite],
 		[*config.driverValue("driver_landlock_read_paths"), *extraRead],
 		writeFiles=config.driverValue("driver_landlock_write_file_paths"), writeCwd=writeCwd, writeSubdirs=writeSubdirs)
+	state = os.path.realpath(os.path.expanduser(config.driverValue("driver_state_dir")))
+	if any(_within(state, path) or _within(path, state) for path in readable):
+		raise config.ConfigError("driver state overlaps a role grant: refusing to start the role")
+	for root in (config.driverValue("driver_wheels"), "~/.cache/uv", "~/.cargo", str(config.CONFIG_DIR), str(config.CONFIG_DIR.parent / "driver"),
+			str(config.CONFIG_DIR.parent / "hooks")):
+		protected = os.path.realpath(os.path.expanduser(root))
+		if any(_within(protected, path) or _within(path, protected) for path in writable):
+			raise config.ConfigError(f"writable grant overlaps protected path {root}: refusing to start the role")
 	for gitDir in git.gitDirs(cwd):
 		if any(_within(gitDir, path) for path in writable):
 			raise GitDirWritable(f"git dir {gitDir} lies under a writable root: refusing to start the role")
-	return functools.partial(restrictProcess, writable, readable)
+	return writable, readable

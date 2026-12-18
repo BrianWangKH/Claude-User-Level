@@ -139,8 +139,8 @@ LEAVE_QUEUE_STEPS = ("finish_worktree",)  # a run leaves the queue before its fi
 FIX_ROLES = ("qa", "developer")  # the roles a must-fix line may name (flow_decisions.py mustFixQueue)
 JUDGE_ROLE = "flow-judge"
 # The roles whose changes the role guard checks (role_guard.py, as minor_fix wires them): the blueprint's "guard" names the
-# role's own permission, and must be that name. Read-only roles (driver_read_only_roles) need no guard: the kernel limit
-# (Landlock, RoleRunner) keeps them from writing the worktree at all.
+# role's own permission, and must be that name. Read-only roles (driver_read_only_roles) use the executor
+# restrictions applied by RoleRunner.
 GUARD_ROLES = ("qa", "developer")
 # The state key of the report text of the last role run: a flow-judge's material (the report it judges) is read from it.
 LAST_REPORT = "last_report"
@@ -1373,7 +1373,7 @@ def endOf(target):
 
 
 def inferredSpecPathOf(state):
-	"""Where the code reviewer writes its inferred spec: the topic's own temp directory (the reviewer's landlock allows it)."""
+	"""Where the code reviewer writes its inferred spec: the topic's own temp directory (available to the reviewer)."""
 	return os.path.join(topic_tmp.ownTmpDir(state["topic"]), config.driverValue("driver_inferred_spec_name"))
 
 

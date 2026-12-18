@@ -262,7 +262,7 @@ def lifeOf(args):
 
 
 def runnerFor():
-	"""The production role runner (the Claude CLI under Landlock); the tests replace this factory, never a role."""
+	"""The production role runner (the Claude CLI with native sandbox settings); the tests replace this factory, never a role."""
 	return adapter.productionRunner()
 
 

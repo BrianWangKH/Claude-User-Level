@@ -1,7 +1,7 @@
 """Executor adapter: a CLI adapter builds the argv of one role and turns its raw output into a RoleResult.
 
 The graph and the role nodes never see CLI output: they get RoleResult only. RoleRunner joins a CLI adapter with
-an executor (runs the process) and a restriction (Landlock, injected; tests pass None). Another CLI plugs in as one
+an executor (runs the process) and a filesystem restriction (injected; tests pass None). Another CLI plugs in as one
 more class with argv() and normalize(); the graph does not change.
 
 The Claude CLI runs with --output-format stream-json: one JSON object per line. The executor hands each line to
@@ -17,6 +17,7 @@ import queue
 import re
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -67,7 +68,7 @@ class CliAdapter(Protocol):
 	the role's skills, "" for none), and the normalization of its output."""
 
 	def argv(self, role: str, promptMd: str, budgetUsd: float, resumeSession: str = "", addDir: str = "",
-			appendSystemPromptFile: str = "") -> list: ...
+			appendSystemPromptFile: str = "", roleSettings: dict | None = None) -> list: ...
 
 	def normalize(self, role: str, returncode, stdout: str, stderr: str) -> RoleResult: ...
 
@@ -420,13 +421,14 @@ class ClaudeCliAdapter:
 			else config.headlessClaudeFlags())  # home.json hooks.headless_claude_flags
 		self.extraArgs = list(extraArgs if extraArgs is not None else config.driverValue("driver_claude_extra_args"))
 
-	def argv(self, role, promptMd, budgetUsd, resumeSession="", addDir="", appendSystemPromptFile=""):
+	def argv(self, role, promptMd, budgetUsd, resumeSession="", addDir="", appendSystemPromptFile="", roleSettings=None):
 		"""No --model, --effort or --tools: --agent applies the agent file's frontmatter, and the rules file only adds the
 		skills' texts to the system prompt."""
+		scoped = roleSettings is not None and role in config.driverValue("driver_write_subdirs_by_role")
 		return [
 			self.command, "-p", promptMd, "--agent", role,
-			"--permission-mode", self.permissionMode, "--max-budget-usd", str(budgetUsd),
-			"--output-format", self.outputFormat, *self.verboseArgs(), *self.headlessFlags, *self.settingsArgs(),
+			"--permission-mode", "dontAsk" if scoped else self.permissionMode, "--max-budget-usd", str(budgetUsd),
+			"--output-format", self.outputFormat, *self.verboseArgs(), *self.headlessFlags, *self.settingsArgs(roleSettings),
 			*self.addDirArgs(addDir), *self.appendPromptArgs(appendSystemPromptFile), *self.schemaArgs(role),
 			*self.resumeArgs(resumeSession), *self.extraArgs,
 		]
@@ -434,8 +436,12 @@ class ClaudeCliAdapter:
 	def verboseArgs(self):
 		return [self.verboseFlag] if self.verboseFlag else []
 
-	def settingsArgs(self):
+	def settingsArgs(self, roleSettings=None):
 		"""[flag, the settings JSON] when both are configured; [] otherwise. The role settings apply only to the spawned process."""
+		if roleSettings is not None:
+			if not self.settingsFlag:
+				raise config.ConfigError("Claude native role restrictions require --settings")
+			return [self.settingsFlag, json.dumps(roleSettings)]
 		return [self.settingsFlag, self.settings] if self.settingsFlag and self.settings else []
 
 	def addDirArgs(self, addDir):
@@ -582,16 +588,18 @@ def rolePromptFile(role, cwd, tmpDir):
 	if not sections:
 		return ""
 	out = os.path.join(tmpDir, config.driverValue("driver_role_prompt_file_name").format(role=role))
-	with open(out, "w", encoding="utf-8") as handle:
+	# The previous role could have left a link at the output name. Replace the entry without following it.
+	with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=tmpDir, delete=False) as handle:
 		handle.write("\n".join(sections))
+	os.replace(handle.name, out)
 	return out
 
 
 class RoleRunner:
 	"""Runs one role: argv from the CLI adapter, the process from the executor, the limits from restrict(cwd).
 
-	restrict(cwd) returns a RoleLimits (preexec: the Landlock read and write limit; env: TMPDIR, the topic's own temp
-	directory) in production, or None (tests: no limit, the inherited environment). A restriction that cannot be made
+	restrict(cwd) returns a RoleLimits with a Landlock preexec or native CLI settings and the topic
+	environment in production, or None (tests: no limit, the inherited environment). A restriction that cannot be made
 	makes the role not ok, with its reason in the message: a role never runs unrestricted. The topic's temp directory
 	(the TMPDIR) is the directory the role may add (--add-dir).
 
@@ -667,6 +675,8 @@ class RoleRunner:
 				return RoleResult(ok=False, message=f"{role}: cannot load the role's rules: {error}")
 			if promptFile:
 				argvExtra["appendSystemPromptFile"] = promptFile
+		if limits.settings is not None:
+			argvExtra["roleSettings"] = limits.settings
 		argv = self.cli.argv(role, promptMd, budgetUsd, **argvExtra)
 		executorExtra = {}
 		if limits.env is not None:  # the executor keeps its 4-argument form when there is no environment to set
@@ -681,12 +691,12 @@ class RoleRunner:
 
 
 def productionRunner():
-	"""The runner the flow uses: the Claude CLI, under role_limits.roleLimits: Landlock write and read limits (the
+	"""The runner the flow uses: the Claude CLI, under role_limits.executorLimits: filesystem limits (the
 	worktree, the topic's own temp directory, the configured paths) and TMPDIR set to the topic's temp directory.
 	A limit that cannot be applied makes the role not ok (a RoleResult the graph routes on), never an unrestricted run.
 	The progress record goes to progressSinkFor (under the common git dir, which the role cannot write)."""
 	cli = ClaudeCliAdapter()
-	executor = os.path.basename(cli.command)  # the executor's name: the command the adapter runs (keys its home dir)
-	return RoleRunner(cli, restrict=lambda cwd: role_limits.roleLimits(cwd, executor), progressFor=progressSinkFor,
-		rolePrompt=rolePromptFile, restrictReadOnly=lambda cwd: role_limits.roleLimits(cwd, executor, readOnly=True),
-		restrictScoped=lambda cwd, subdirs: role_limits.roleLimits(cwd, executor, writeSubdirs=subdirs))
+	executor = cli.command
+	return RoleRunner(cli, restrict=lambda cwd: role_limits.executorLimits(cwd, executor), progressFor=progressSinkFor,
+		rolePrompt=rolePromptFile, restrictReadOnly=lambda cwd: role_limits.executorLimits(cwd, executor, readOnly=True),
+		restrictScoped=lambda cwd, subdirs: role_limits.executorLimits(cwd, executor, writeSubdirs=subdirs))

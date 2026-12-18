@@ -27,7 +27,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for components, state, and trust boundari
 
 ## Requirements
 
-- Linux or WSL2 with kernel support for Landlock role isolation
+- Linux or WSL2 with kernel support for Landlock ABI 3 or later and user namespaces
 - For the built-in role adapter and interactive commands, install [Claude Code](https://docs.claude.com/en/docs/claude-code) and sign in. The installer can complete without it. To target another CLI, implement its argument and response handling in a dedicated adapter. See [Driver and role nodes](ARCHITECTURE.md#driver-and-role-nodes).
 - Python 3, [uv](https://docs.astral.sh/uv/), Git, and a Rust toolchain with Cargo
 - bubblewrap (`bwrap`) for sandboxed quality gates
@@ -39,7 +39,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for components, state, and trust boundari
 2. Run `bash ~/.claude/install.sh` to activate the root ignore file and check prerequisites. The default command reports missing items. A new clone needs locally built binaries.
 3. Review `~/.claude/settings.json` for machine-specific sandbox paths, allowed network domains, model, and permission mode.
 4. Put machine-specific overrides in `~/.claude/config/local.json` and personal instructions in `~/.claude/rules/`. The local configuration (not included in the public version) is ignored by Git.
-5. With network access, run `bash ~/.claude/install.sh --install`. It fills the uv cache, fetches locked Cargo dependencies and builds missing Rust tools. It installs missing Gitleaks and OSV-Scanner executables using Go, Semgrep Community Edition and GuardDog using uv, and cargo-audit using Cargo. Existing executables and custom scanner locations stay under your control. The installer never runs sudo.
+5. With network access, run `bash ~/.claude/install.sh --install`. It uses Python’s venv and pip to download wheels for offline sessions, fills the uv cache, fetches locked Cargo dependencies and builds missing Rust tools. It installs missing Gitleaks and OSV-Scanner executables using Go, Semgrep Community Edition and GuardDog using uv, and cargo-audit using Cargo. Existing executables and custom scanner locations stay under your control. The installer never runs sudo.
 6. Follow any remaining prerequisite instructions. After a source update, rebuild the local binaries with `python3 ~/.claude/hooks/tools/build-gates.py`.
 7. Check the installation and configuration:
 

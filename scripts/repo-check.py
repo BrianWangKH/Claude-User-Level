@@ -23,11 +23,15 @@ Kind: flow — sets up a checkout's local ignore entry and reports what is missi
 """
 import json
 import os
+import pathlib
 import re
+import shlex
 import subprocess
 import sys
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "config"))  # homeconfig
 CHECKS_FILE = os.path.join(HERE, "repo-check.json")
 HOOK_ONLY = ".hook-only"
 
@@ -125,10 +129,24 @@ def checksFileOf(argv):
 	return argv[at + 1]
 
 
+def sessionCache():
+	"""Leave cache creation to uv inside the Bash sandbox."""
+	envFile = os.environ.get("CLAUDE_ENV_FILE")
+	if not envFile:
+		return
+	import homeconfig
+
+	wheels = pathlib.Path(homeconfig.load("driver")["driver_wheels"]).expanduser()
+	with open(envFile, "a", encoding="utf-8") as handle:
+		handle.write(f'export UV_CACHE_DIR="${{TMPDIR:?}}/uv-{uuid.uuid4().hex}"\n')
+		handle.write(f"export UV_FIND_LINKS={shlex.quote(wheels.as_uri())}\n")
+
+
 def main():
 	hook = "--hook" in sys.argv
 	if hook:
 		data = json.load(sys.stdin)
+		sessionCache()
 		cwd = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()
 	else:
 		cwd = os.getcwd()

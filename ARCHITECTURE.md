@@ -80,12 +80,18 @@ The driver reads project-specific gate commands and settings from the target rep
 | Boundary | Capability | Control |
 |---|---|---|
 | Interactive Claude session | Use the tools granted to the interactive session | Claude Code permissions, hooks, and sandbox settings |
-| LangGraph role process and filesystem | Read and execute only permitted roots, with writes limited by that role's grant | Before exec, the driver applies kernel-enforced Landlock scopes from `driver_landlock_*`, `driver_read_only_roles`, and `driver_write_subdirs_by_role`. Ungranted filesystem rights are denied; if Landlock cannot be applied, the role is not started unrestricted. |
-| Role process and topic worktree | Detect role changes outside its allowed path classes | `driver.role_guard.roleSnapshotNode` and `driver.role_guard.roleCompareNode` take before/after snapshots and enforce the graph's role path policy. This post-run change check is separate from Landlock's filesystem prevention. |
+| LangGraph role tools | Restrict worktree edits and protect shared runtime files | Claude Code applies its native tool permissions and Bash sandbox. Other executors use the configured Landlock grants. |
+| Role process and topic worktree | Detect role changes outside its allowed path classes | `driver.role_guard.roleSnapshotNode` and `driver.role_guard.roleCompareNode` take before/after snapshots and enforce the graph's role path policy. This post-run change check is separate from filesystem isolation. |
 | Gate command | Run tests and scanners against the requested input | Shared sandbox launcher, configured process limits, and fail-closed launch behavior |
 | Hook | Read event input and perform its registered guard or record action | Shared hook I/O and failure policy; hook registry and settings |
 | Driver state | Persist graph checkpoints and run status | Driver state paths and persistence code; hook state remains a separate registered store |
 | Machine-local configuration | Override runtime defaults on that machine | The owner controls local settings; safety-sensitive loosenings are surfaced by configuration handling |
+
+### Role filesystem isolation
+
+Claude Code launches directly. Its native sandbox confines Bash commands. Tool permissions govern built-in file access. The CLI process itself runs with the user's access. Keep the home settings in place. The driver supplies role-specific settings for Git metadata, read-only review, scoped planning edits and topic scratch space. A planning role uses explicit file permissions for its edits and a read-only Bash worktree.
+
+The driver uses its regular uv cache. Sessions and roles read the wheels downloaded by the installer. uv builds its own cache in each session or topic directory. Sandboxed gate commands use their private temporary directory for uv writes. Native lint and red checks use separate temporary directories and Landlock ABI 3 or newer. The driver does not wrap Claude Code in another mount namespace or Landlock domain.
 
 ## Limitations
 

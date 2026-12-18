@@ -224,13 +224,16 @@ KEEP_HOME = "HOME_SUITE_KEEP_HOME"  # non-empty: the strict profile keeps the ca
 def strictEnv(environ, gateSandbox, home, registry):
 	"""The strict profile's environment (run-suite.py --profile strict): the gate's allowlist plus the registry's test-source
 	variables, i.e. the names of the gate's env_pass and the names registry (config/registry/env.json) gives source "test"
-	that environ has, then the gate's env_set (which wins), and HOME = home: nothing else, so no session, worker, git or
+	that environ has, then the gate's env_set (except its sandbox-only UV_CACHE_DIR), and HOME = home: nothing else, so no session, worker, git or
 	flow variable reaches the suite. home is a new empty directory, or the caller's own that keptHome
 	accepted."""
 	inputs = [name for name, entry in registry.items()
 		if not name.startswith("_") and isinstance(entry, dict) and entry.get("source") == TEST_SOURCE]
 	kept = {name: environ[name] for name in [*gateSandbox["env_pass"], *inputs] if name in environ}
-	return {**kept, **gateSandbox["env_set"], "HOME": home}
+	# The gate's /tmp is private to bwrap. The suite uses the cache resolved by its launcher.
+	settings = dict(gateSandbox["env_set"])
+	settings.pop("UV_CACHE_DIR", None)
+	return {**kept, **settings, "HOME": home}
 
 
 def keptHome(environ, tree, account):

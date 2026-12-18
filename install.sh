@@ -150,6 +150,34 @@ check_uv() {
   if isExe "$exe"; then ST=present; DETAIL="$exe, $(probe "$exe" --version)"; else ST=missing; DETAIL="no executable at ${exe:-<unresolved>}"; fi
 }
 
+# Resolve the same pins from local wheel files with a cold cache.
+check_wheels() {
+  LEVEL=REQUIRED; ITEM=offline-wheels; AUTO=install_wheels
+  FIX="install Python venv support and run install.sh --install with network access"
+  WHEELS="$(resolve "$(cfg driver driver_wheels)")"
+  local spec
+  WHEEL_SPECS=()
+  local args=()
+  while IFS= read -r spec; do
+    WHEEL_SPECS+=("$spec")
+    args+=(--with "$spec")
+  done < <({ withSpecs "$(cfg driver driver_uv_args)"; withSpecs "$(cfg hooks suite_uv_args)"; } | sort -u)
+  if [[ -d $WHEELS && -n $UV && ${#args[@]} -gt 0 ]] &&
+    UV_FIND_LINKS="$WHEELS" "$UV" run --offline --no-cache --no-index --no-project "${args[@]}" python -c pass >/dev/null 2>&1; then
+    ST=present; DETAIL="$WHEELS"
+  else
+    ST=missing; DETAIL="offline wheels unavailable at $WHEELS"
+  fi
+}
+
+install_wheels() (
+  [[ -n $WHEELS && ${#WHEEL_SPECS[@]} -gt 0 ]] || exit 1
+  work="$(mktemp -d)" || exit 1
+  trap 'rm -rf -- "$work"' EXIT
+  python3 -m venv "$work/venv" &&
+    "$work/venv/bin/python" -m pip download --only-binary=:all: --dest "$WHEELS" "${WHEEL_SPECS[@]}"
+)
+
 # A pinned package of driver_uv_args / suite_uv_args, checked in the uv cache only (offline).
 check_pin() {
   local name=$1 spec ver want
@@ -384,6 +412,7 @@ ITEMS=(
   "check_git"
   "check_python3"
   "check_uv"
+  "check_wheels"
   "check_pin langgraph"
   "check_pin langgraph-checkpoint-sqlite"
   "check_claude"

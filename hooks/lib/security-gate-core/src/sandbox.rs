@@ -50,7 +50,7 @@ pub fn settings_from_section(section: &Value) -> Result<Settings, String> {
     })
 }
 
-/// The settings a scanner runs under: gate_sandbox as it is, without its home_write grants (~/.cache/uv, ~/go and
+/// The settings a scanner runs under: gate_sandbox as it is, without its home_write grants (~/go and
 /// ~/.cache/go-build serve the toolchains; a scanner writes only its scratch directory).
 pub fn scanner_settings(settings: &Settings) -> Settings {
     Settings {
