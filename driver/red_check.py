@@ -29,7 +29,7 @@ import tempfile
 import xml.etree.ElementTree as ElementTree
 from typing import NamedTuple
 
-from driver import adapter, config, role_limits
+from driver import config, gate_limits, role_limits
 
 PASS = "pass"
 BLOCK = "block"
@@ -76,8 +76,9 @@ def testArgvOf(language, tools):
 
 
 def toolPrograms():
-	"""The tool placeholders of a profile command: {uv} is the uv program the driver runs (local.json pin, else home.json)."""
-	return {"uv": config.driverUvCommand()[0]}
+	"""The placeholders of a profile command: {uv} is the uv program the driver runs (local.json pin, else home.json),
+	{wheels} the installed wheels' directory."""
+	return {"uv": config.driverUvCommand()[0], "wheels": config.wheelsDir()}
 
 
 def validFile(rel, extensions):
@@ -128,7 +129,7 @@ def materialize(cwd, base, copyDir, files, archiver):
 
 def runProcess(argv, cwd, preexec, env):
 	"""(returncode, stdout, stderr) of one test command run under preexec with env (no time limit)."""
-	done = adapter.runGateProcess(argv, cwd, preexec=preexec, env=env)
+	done = gate_limits.runGateProcess(argv, cwd, preexec, env)
 	return done.returncode, done.stdout, done.stderr
 
 

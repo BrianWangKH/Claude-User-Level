@@ -37,7 +37,8 @@ OLD_COMMAND = COMMAND
 CEILINGS = ("rules", "hook_ceilings_seconds")  # homeconfig: the registry's outer timeouts per gate key
 EVENT_ORDER = ("PreToolUse", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PostToolUse", "SessionStart", "Stop")
 
-REPORT_ROLES = ("qa-planner", "spec-reviewer", "qa", "developer", "code-reviewer", "flow-judge")  # report-schema.json
+LEGACY_REPORT_ROLES = ("qa-planner", "spec-reviewer", "qa", "developer", "code-reviewer", "flow-judge")
+REPORT_ROLES = (*LEGACY_REPORT_ROLES, "hot-fix-worker")  # report-schema.json
 DISPATCH = ("Agent", "Task", "SendMessage")
 PLAN_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "Agent", "Skill")
 REPO_CHECK = "python3 ~/.claude/scripts/repo-check.py --hook"
@@ -200,7 +201,7 @@ REMOVED = {
 	inSettings("PostToolUse", "merge-origin.py", "Bash"): "merge-origin retired: the merge is the driver's merge node (driver/merge_origin_node.py); the hook is legacy/hooks/worker/merge_origin.py",
 	inSettings("PostToolUse", "flow-next.py", "Agent|SendMessage"): "flow-next.py retired with the scripted flow (legacy/hooks/worker/)",
 	inSettings("PostToolUse", "flow-next.py", "Bash", "Bash(git commit *)"): "flow-next.py retired with the scripted flow (legacy/hooks/worker/)",
-	**{old(fm(a), "PostToolUse", oldCmd("flow-next.py", "report"), "SubagentHandback"): "flow-next.py retired with the scripted flow (legacy/hooks/worker/)" for a in REPORT_ROLES},
+	**{old(fm(a), "PostToolUse", oldCmd("flow-next.py", "report"), "SubagentHandback"): "flow-next.py retired with the scripted flow (legacy/hooks/worker/)" for a in LEGACY_REPORT_ROLES},
 	inSettings("Stop", "worker-stop.py"): "worker-stop.py retired with the headless-worker chain (legacy/hooks/worker/)",
 	inSettings("PreToolUse", "agent-guard.py"): "agent_guard's dispatch and handback checks retired with the worker chain; agent_guard.py retired with crap-gate.py (legacy/hooks/guards/)",
 	inSettings("PreToolUse", "block-write-outside-project.py", "Write|Edit|NotebookEdit"):
@@ -211,7 +212,7 @@ REMOVED = {
 	inSettings("PreToolUse", "plan-guard.py", "|".join(PLAN_TOOLS)): "plan_guard retired (legacy/hooks/guards/)",
 	old(fm("code-reviewer"), "PreToolUse", oldCmd("mutation.py", "start"), "*"): "the mutation role-end scan retired (gates/mutation_scan.py keeps mutate-request)",
 	inSettings("PreToolUse", "dispatch-guard.py", "|".join(DISPATCH)): "dispatch_guard retired (legacy/hooks/guards/)",
-	**{old(fm(a), "PreToolUse", oldCmd("report-check.py"), "SubagentHandback"): "report_check retired (legacy/hooks/guards/)" for a in REPORT_ROLES},
+	**{old(fm(a), "PreToolUse", oldCmd("report-check.py"), "SubagentHandback"): "report_check retired (legacy/hooks/guards/)" for a in LEGACY_REPORT_ROLES},
 	old(fm("developer"), "PreToolUse", oldCmd("crap-gate.py"), "SubagentHandback"): "the developer's role-end crap gate retired (the commit gate is gates/static_gate.py, coverage_gate.py and crap_gate.py)",
 	old(fm("code-reviewer"), "PreToolUse", oldCmd("mutation.py"), "SubagentHandback"): "the reviewer's role-end mutation gate retired (gates/mutation_scan.py keeps mutate-request)",
 	inSettings("SubagentStart", "subagent-budget.py"): "subagent_budget retired (legacy/hooks/budget/)",

@@ -118,7 +118,7 @@ These rules bind runtime code or are checked by the shipped tools; test conventi
 | T3 | Code under test is loaded from the tree under test only, never from the real home hooks directory. | conformance |
 | T4 | Shared helpers live in conftest or a helpers module; test modules don't import each other. | conformance |
 | T7 | No recursion: the suite claims `CLAUDE_HOME_SUITE`, and a session that finds it held by another stops before collecting; only a pytest-xdist worker of the holder joins. No test runs the suite or a tool that runs it; nested pytest runs only on fixture repositories in a temporary directory. | runtime (conftest); test |
-| T8 | Every documented run command is wrapped: `bash -c 'ulimit -u <n>; ulimit -v <kb>; exec ...'`. A full-suite run is parallel: `-n` from `hooks/tools/suite-workers.py` and `--max-worker-restart 0` (`hooks/lib/suite_command.py`). | reviewed; test |
+| T8 | Every documented run command is wrapped: `bash -c 'ulimit -u <n>; ulimit -d <kb>; exec ...'`. A full-suite run is parallel: `-n` from `hooks/tools/suite-workers.py` and `--max-worker-restart 0` (`hooks/lib/suite_command.py`). | reviewed; test |
 | T10 | The expensive old-vs-new comparison tests are skipped by default: run them, with `HOME_SUITE_HEAVY_COMPARISONS=run` set for the suite, when changing the decision code they compare. | runtime (the skip; an unregistered value is refused); reviewed (running them) |
 
 ## Cross-cutting

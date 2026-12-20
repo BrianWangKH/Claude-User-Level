@@ -1,7 +1,7 @@
 """The verifier node kind: the real-data judge of a finished branch against its approved plan (agents/verifier.md).
 
 The verifier runs as the verifier role through roleNode (evidence, the worktree lock, the git pointer check). Its prompt
-carries the run, the approved plan path and the branch. Its report (agents/verifier.md, agent-common Report): STATUS
+carries the run, the approved plan path and the branch. Its report (agents/verifier.md): STATUS
 first (DONE, or BLOCKED with the reason), then VERDICT (pass or fail), then one check line per rule or judge item,
 'V<n> ok: <rule> - <evidence>' or 'V<n> fail: <rule> - <evidence>'. verdictOf reads it:
 pass (DONE, VERDICT pass, every check ok), fail (DONE, VERDICT fail, the fail check lines go back as the message),
@@ -14,7 +14,7 @@ import re
 from driver import config
 from driver.adapter import STATUS_DONE
 from driver.agent_report import STATUS_BLOCKED, bodyOf, statusOf
-from driver.nodes import roleNode, sessionUpdate
+from driver.nodes import personDecisionOf, roleNode, sessionUpdate
 
 PASS = "pass"
 FAIL = "fail"
@@ -90,7 +90,7 @@ def verifierNode(runner, evidenceDir, budgetUsd):
 	check script's result (merge_checks checkRealData).
 	"""
 	def promptOf(state):
-		return buildPrompt(state["run"], state[PLAN_KEY], state[BRANCH_KEY], state[SPEC_KEY], todosOf(state.get("followup_items")))
+		return personDecisionOf(buildPrompt(state["run"], state[PLAN_KEY], state[BRANCH_KEY], state[SPEC_KEY], todosOf(state.get("followup_items"))), state)
 
 	role = roleNode("verifier", runner, evidenceDir, budgetUsd, promptOf)
 

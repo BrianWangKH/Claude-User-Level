@@ -1,7 +1,7 @@
-"""The code-reviewer node kind: an LLM review of the committed change (HEAD against the base), plan-blind.
+"""The code-reviewer node kind: an LLM review of the committed change (HEAD against the base), blind for features.
 
 The reviewer runs as the code-reviewer role through roleNode, the same run machinery the developer uses (evidence, the
-worktree lock, the git pointer check). Its prompt carries the run, the round and the diff range only, never the plan.
+worktree lock, the git pointer check). Its prompt carries the run, the round and the diff range. Fix reviews also receive the verified request.
 Its report header is read by verdictOf: approved (APPROVE with no developer finding), findings (CHANGES REQUESTED with
 developer finding ids), or error (anything else, a missing verdict included). An error is never a pass.
 
@@ -187,6 +187,32 @@ def specClauseOf(spec):
 	return " " + config.driverValue("driver_code_reviewer_spec_clause").format(spec=spec)
 
 
+def withFixRequest(review):
+	"""Read exactly the fingerprinted bytes. Hold the plan directory as usual."""
+	def run(state):
+		try:
+			with open(state["protected_plan"], "rb") as handle:
+				request = handle.read()
+			if hashlib.sha256(request).hexdigest() != state["plan_fingerprint"]:
+				return errorUpdate("fix review request differs from the protected plan")
+			state = {**state, "fix_request": request.decode("utf-8")}
+		except (KeyError, OSError, UnicodeError) as error:
+			return errorUpdate(f"cannot read the fix request: {error}")
+		return review(state)
+	return run
+
+
+def reviewerPrompt(baseRef, specPath):
+	def promptOf(state):
+		spec = specPath(state) if specPath else None
+		prompt = buildPrompt(git.baseCommit(state["cwd"], baseRef), state["run"], state.get("failed_rounds", 0))
+		if not spec and "fix_request" in state:
+			prompt += "\nFix review. Check this original request against the change:\n" + state["fix_request"]
+		return personDecisionOf(prompt + specClauseOf(spec) + "\n" + resultsClauseOf(state), state)
+
+	return promptOf
+
+
 def codeReviewerNode(runner, evidenceDir, budgetUsd, baseRef=None, gitRunner=git.git, holdRoot=None, specPath=None):
 	"""runner: a RoleRunner (or any object with runRole). budgetUsd: the --max-budget-usd of this role process (injected).
 	baseRef: the branch the topic was cut from (default: home.json). gitRunner(cwd, *args) runs git (default git.git).
@@ -203,12 +229,7 @@ def codeReviewerNode(runner, evidenceDir, budgetUsd, baseRef=None, gitRunner=git
 	On a clear verdict (approved or findings): review_count (this review's number in the run) and followup_items, one pending
 	entry per FOLLOW-UP or NEEDS-DECISION id (key "<review>:<id>", decision "", body = the report text).
 	"""
-	def promptOf(state):
-		spec = specPath(state) if specPath else None
-		prompt = buildPrompt(git.baseCommit(state["cwd"], baseRef), state["run"], state.get("failed_rounds", 0))
-		return personDecisionOf(prompt + specClauseOf(spec) + "\n" + resultsClauseOf(state), state)
-
-	role = roleNode("code-reviewer", runner, evidenceDir, budgetUsd, promptOf)
+	role = roleNode("code-reviewer", runner, evidenceDir, budgetUsd, reviewerPrompt(baseRef, specPath))
 
 	root = os.path.expanduser(holdRoot or config.driverValue("driver_code_reviewer_plans_hold_root"))
 

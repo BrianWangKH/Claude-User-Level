@@ -115,6 +115,7 @@ version = "0.1.0"
 dependencies = [
  "gate-runner-core",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

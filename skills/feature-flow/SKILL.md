@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 # Feature flow
 
-You are the **interactive development session** coordinating work in one topic worktree; the dispatched agents perform their assigned steps. This skill guides conversation-based development. Planned LangGraph runs are advanced by the driver. If the project has a `project-flow` skill, load it now: it holds the project's test command, protected test paths and other project-only steps. Load skills `principles`, `principles-manager` and `principles-builder` too (Skill tool): run `decide` before each dispatch decision and verdict, `fix` on any failure, `claim` before any report or STATUS line.
+You are the **interactive development session** coordinating work in one topic worktree; the dispatched agents perform their assigned steps. This skill guides conversation-based development. Planned LangGraph runs are advanced by the driver. If the project has a `project-flow` skill, load it now: it holds the project's test command, protected test paths and other project-only steps. Load skills `principles`, `principles-manager` and `principles-builder` too (Skill tool).
 
 ## Mode
 
@@ -36,7 +36,7 @@ The step files sit next to this file, outside the working directory, where the R
 
 ## Rules that come first
 
-- **Round cap** (principles-manager D14): the review loops counted are spec-reviewer ↔ qa-planner and code-reviewer ↔ qa/developer, each up to `home.json` budget `flow_review_rounds_max` rounds without APPROVE. Rounds caused by a rule the user changed mid-way count from that change.
+- **Round cap**: the review loops counted are spec-reviewer ↔ qa-planner and code-reviewer ↔ qa/developer, each up to `home.json` budget `flow_review_rounds_max` rounds without APPROVE. Rounds caused by a rule the user changed mid-way count from that change.
 - **Never guess open questions:** spec conflicts and `to be discussed` items go to the user. `to be discussed` parts are never implemented or tested.
 - **Models** are fixed in each agent's frontmatter. The only override: if `developer` is stuck on the same tests for 2 rounds, or the change is architectural, spawn a new `developer` with `model: opus` and hand it the previous report. Tell the user when you do.
 
@@ -44,9 +44,9 @@ The step files sit next to this file, outside the working directory, where the R
 
 You decide by the principles and tell the user why:
 
-- **Must fix:** what fails the pass standard (principles-reviewer R6: something got worse, nothing better, or not a step of the design), a rule of the plan broken, a test of this branch failing, or a hole this branch made (R5).
-- **TODO:** what this branch didn't cause (a pre-existing problem or hole goes to the plan's known-holes list, D11), out of scope, robustness beyond the plan, nice-to-haves. Attach evidence (symptom, how to reproduce, cost so far); don't send anyone to dig deeper.
-- **Ask the user:** when D9 says so (scope or a settled decision changes, the rule is unclear), or fixing it clearly costs more than the remaining budget.
+- **Must fix:** a regression, a rule of the plan broken, a test of this branch failing, or a security issue introduced by this change.
+- **TODO:** what this branch didn't cause (a pre-existing problem or hole goes to the plan's known-holes list), out of scope, robustness beyond the plan, nice-to-haves. Attach evidence (symptom, how to reproduce, cost so far); don't send anyone to dig deeper.
+- **Ask the user:** when a user decision is required (scope or a settled decision changes, the rule is unclear), or fixing it clearly costs more than the remaining budget.
 
 ## Records in `plans/<topic>.md`
 

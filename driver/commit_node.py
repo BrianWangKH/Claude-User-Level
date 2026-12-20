@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from driver import config, git, role_guard
 
-TESTS = "tests"  # the commit kinds of a blueprint commit node: the test paths, or the rest (ofKind)
+TESTS = "tests"  # the commit kinds of an implementation commit: the test paths, or the rest (ofKind)
 IMPL = "impl"
 COMMITTED = "committed"
 NOTHING = "nothing"
@@ -124,6 +124,21 @@ def ofKind(kind, paths, testPaths):
 	return [p for p, test in zip(paths, isTest) if not test], [p for p, test in zip(paths, isTest) if test]
 
 
+def commitStaged(cwd, runner, run, pairs, originalIndex):
+	"""Undo our own staging on rejection only if the hook left HEAD and the index intact."""
+	head = runner(cwd, "rev-parse", "HEAD")
+	staged = runner(cwd, "write-tree")
+	try:
+		author = config.driverValue("driver_commit_author_name")
+		email = config.driverValue("driver_commit_author_email")
+		runner(cwd, "-c", f"user.name={author}", "-c", f"user.email={email}", "-c", "commit.gpgsign=false",
+			"commit", "-q", "-F", "-", stdin=commitMessage(run, pairs))
+	except git.GitError:
+		if runner(cwd, "rev-parse", "HEAD") == head and runner(cwd, "write-tree") == staged:
+			runner(cwd, "read-tree", originalIndex)
+		raise
+
+
 def runCommit(cwd, run, runner=git.git, node="", failedRounds=0, mergeAttempt=0, kind=None):
 	"""Stages the change's safe paths and commits them; a CommitResult. Idempotent: a clean tree (the change is already
 	committed) has nothing to stage, so no commit is made. When the node is named, its commit carries the identity trailers
@@ -140,15 +155,13 @@ def runCommit(cwd, run, runner=git.git, node="", failedRounds=0, mergeAttempt=0,
 			skipped = sorted(set(skipped + left))
 		if not stage:
 			return CommitResult(NOTHING, "", nothingMessage(skipped))
+		originalIndex = runner(cwd, "write-tree").strip()
 		runner(cwd, "reset", "-q")  # unstage anything else, so the commit holds only the chosen paths
 		runner(cwd, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
 			stdin=pathspecText(stage))
 		if not runner(cwd, "diff", "--cached", "--name-only", "-z").strip("\0"):
 			return CommitResult(NOTHING, "", nothingMessage(skipped))
-		author = config.driverValue("driver_commit_author_name")
-		email = config.driverValue("driver_commit_author_email")
-		runner(cwd, "-c", f"user.name={author}", "-c", f"user.email={email}", "-c", "commit.gpgsign=false",
-			"commit", "-q", "-F", "-", stdin=commitMessage(run, pairs))
+		commitStaged(cwd, runner, run, pairs, originalIndex)
 		return CommitResult(COMMITTED, runner(cwd, "rev-parse", "HEAD").strip(), "")
 	except (git.GitError, ValueError) as error:  # ValueError: a guard file that cannot be read (testPathsOf)
 		return CommitResult(ERROR, "", f"{config.driverValue('driver_git_error_reason')}: {error}")

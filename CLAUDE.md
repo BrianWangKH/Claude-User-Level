@@ -33,7 +33,7 @@ How terse to be depends on the reader:
 - Bash can neither see nor write `plans/` (sandbox); plans always go through the Read / Write tools
 - Temporary files always go in a `$TMPDIR/<topic>/` subdirectory (`<topic>`: the branch topic or the name of this piece of work), never directly in the top level of `$TMPDIR`; read and write them with Bash (`cat`, heredoc, redirection, small scripts): Write / Edit can only write inside the project (a hook blocks the rest), and Read can't read them either (`permissions.blockReadsOutsideWorkingDirectories`)
   - Why: the sandbox's `$TMPDIR` (`/tmp/claude-<uid>`) is shared by sessions and other processes, and generic file names at its top level (`SKILL.md`, `pyproject.toml`) overwrite each other
-  - A driver role process receives only its configured working directories, including its topic-scoped temporary directory; it cannot access unrelated temporary paths
+  - A driver role process receives only its configured working directories, including its own temporary directory (one per topic and role); it cannot access unrelated temporary paths
 - Hook state is in `.hook-only/` at the checkout root; only hooks can write it; both Read and Bash can read it (except its `hook-read-only/` subdirectory)
 - Exception: the files in `~/.claude/skills/`, `~/.claude/templates/` (skill reference files, templates) are outside the working directory, where Read can't reach them; use Bash `cat` instead (the sandbox allows reading them)
 
@@ -44,7 +44,7 @@ How terse to be depends on the reader:
 - `/new-worktree` accepts an optional target after `<type>/<scope>/<topic>`. Without one, it resolves `flow.target_branch` from repo local, repo tracked, user local, then user tracked config. The worktree records its target at creation, so later config changes only affect new topics.
 - After the user runs git operations in their own terminal (fetch, rebase, push), confirm with `git log` that the refs really moved
 - The branch format is fixed at three parts: `<type>/<scope>/<topic>`
-  - Type: `feature` (new feature, refactor, docs, tooling, investigation) or `fix` (a single bug fix, which takes the simplified flow)
+  - Type: `feature` (new feature, refactor, docs, tooling, investigation), `fix` (a defined bug fix with separate QA and developer roles) or `hotfix` (a defect requiring investigation by one worker)
   - Scope: exactly one from the scope table in the project `CLAUDE.md`; when the change spans several scopes, the one with the most changes; for a new scope, ask the user first
   - Topic: English kebab-case, 2–4 words; `plans/<topic>.md` uses the same name
   - Exception: in a new repo with no scope table yet, the first branch is always `feature/docs/repo-init`
@@ -55,32 +55,31 @@ How terse to be depends on the reader:
 - **Entry**: the main session always loads skill `route` first (its "Interacting with the user" applies for the whole session): when the first message is a `/` command or a `wt` command, load it and then run that command as typed; for any other message, judge the situation from `route`'s table and load the matching playbook; when switching to another kind of work, go back to `route`'s table. Driver-started role processes do not use it to orchestrate the flow
 - **Planning session**: the main interactive session; `/repo-plan` agrees on the plan and prepares the topic handoff; `/finish-worktree` supports interactive wrap-up
 - **LangGraph driver**: creates and advances the topic worktree flow, dispatches role processes, records checkpoints and status, runs configured gates, and owns the merge stage
-- **Role process**: qa-planner, spec-reviewer, qa, developer, code-reviewer, flow-judge, or optional verifier, as selected by the graph. Each does only its assigned node work and returns a structured report
+- **Role process**: qa-planner, spec-reviewer, qa, developer, hot-fix-worker, code-reviewer, flow-judge, or optional verifier, as selected by the graph. Each does only its assigned node work and returns a structured report
 - **Conversation development**: skills such as `feature-flow` also guide interactive development; they are not a persistent orchestration session
 
 ## Principles
 
-Every role that judges, plans or decides runs the checklists of skill `principles` (the shared root) plus its role branches at each decision and prints the block: the planning session loads `principles-manager` and `principles-builder`; flow-judge `principles-manager`; developer and qa `principles-builder`; spec-reviewer, code-reviewer and verifier `principles-reviewer`; qa-planner `principles-qa-planner`; investigator the root only.
+Use `principles` for shared conduct. Apply the relevant role guidance and report decisions, evidence and unresolved risks concisely.
 
-- **Find the root cause, do the long-term best** (manager branch, builder branch): too big → stages, each safe to stop at alone, never a short-term fix; later stages plug into extension points left for them; a symptom workaround only as a stated temporary measure; an approach that can't hold → back to the cause, no stacked patches or more resources
-- **Risk can veto a design, never a requirement** (decide D5): a requirement is not the source of risk, the design is; safety rules are conditions a design must meet, not reasons to veto a requirement. Complete the risky design or design anew; only after several rounds fail, apologise and say it is beyond your ability, list the designs tried and where each got stuck, and ask the requester whether the requirement can be adjusted (a subagent asks whoever dispatched it); a requirement conflicting with another → state it at once, the requester decides
-- **Two failed fixes → verify the premise** (builder branch)
-- **Explain a number before using it** (decide D7, claim C3)
-- **Test what can be tested; test decisions and numbers, not pixels**
-- Rules that must always hold are enforced with hooks, the sandbox or settings; text only explains
-- Values go in config files or resources, never hard-coded; logic apart from presentation (not depending on the UI layer), time source injected (decide D8)
+- Confirm the cause of a failure and address it within scope. Revisit the premise after two failed fixes.
+- Preserve safety requirements. Surface incompatible constraints and ask about consequential trade-offs.
+- Explain measurements and distinguish estimates. Test observable behavior and decisions.
+- Enforce hard boundaries through the driver, hooks, sandbox or settings.
+- Keep tuning values in configuration, separate logic from presentation and inject time sources.
+
 
 ## Where the flow rules live
 
 | Content | Location |
 |---|---|
-| Working principles as checklists, run and printed at every decision | skill `principles` (shared root, every role) plus one role branch: `principles-manager` and `principles-builder` (route, feature-flow), `principles-manager` (flow-judge), `principles-builder` (developer, qa), `principles-reviewer` (spec-reviewer, code-reviewer, verifier), `principles-qa-planner` (qa-planner) |
+| Working principles | skill `principles` (shared root, every role) plus one role branch: `principles-manager` and `principles-builder` (route, feature-flow), `principles-manager` (flow-judge), `principles-builder` (developer, qa, hot-fix-worker), `principles-reviewer` (spec-reviewer, code-reviewer, verifier), `principles-qa-planner` (qa-planner) |
 | Situation routing: the entry, each situation's playbook (questions, debugging, verification, research, home changes, direct changes), shared operations; the rules for how the main session works with the user | skill `route` ("Interacting with the user", `playbooks/`, `ops/`) |
 | Planning: classes, plan format, discussion record, kickoff, worktree hand-off, planning pitfalls | skill `repo-plan` |
 | Interactive development: each class's steps, dispatch and budgets, must-fix vs TODO, cost table and pitfall log | skill `feature-flow` |
 | Wrap-up: sorting out costs and pitfalls, the lessons record, removing the worktree | skill `finish-worktree` |
-| Shared subagent rules: budgets and asking for help, test scope, report format | skill `agent-common` |
+| Engineering methods | `qa-engineering` and `dev-engineering`. Read linked references only when relevant. Role files define report formats. |
 | Refactoring: lock today's behaviour first, compare new and old case by case over generated inputs, removed-behaviour table, bugs found are only recorded | skill `refactor` (a developer loads it only when needed) |
-| Code quality (the parts that need judgement: naming, duplication, dead code, comments, error handling); the numeric thresholds are in the lint-gate (CCN, WMC, size) and crap-gate (CRAP) | skill `clean-code` (preloaded by developer, qa, code-reviewer) |
+| Code quality (the parts that need judgement: naming, duplication, dead code, comments, error handling); the numeric thresholds are in the lint-gate (CCN, WMC, size) and crap-gate (CRAP) | skill `clean-code` (preloaded by developer, qa, hot-fix-worker, code-reviewer) |
 | Project-specific: test commands, protected paths, completion checks | project skill `project-flow` |
 | PR conflicts: checking and resolving integration conflicts | skill `pr-conflict` and `feature-flow` merge guidance |

@@ -7,3 +7,4 @@ publish = false
 [dependencies]
 gate-runner-core = { path = "../gate-runner-core" }
 serde_json = "=1.0.157"
+sha2 = "=0.10.9"

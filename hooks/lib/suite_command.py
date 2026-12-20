@@ -4,17 +4,21 @@ limits, then the configured uv with home.json hooks suite_uv_args, the tests dir
 
 The limits (suiteLimits, worked out in Python on the host): the process limit is the account's processes and threads
 now (processCount) plus suite_process_headroom_count (relative to what runs, so other sessions aren't starved), the
-virtual memory limit is suite_virtual_memory_max_kb; a limit already tighter (a hard limit the process inherited,
+private memory limit of each process is suite_private_memory_max_kb (RLIMIT_DATA: the writable private memory a
+process maps, not the address space it reserves, which RLIMIT_AS counts: one uv install reserves gigabytes of unused
+thread arenas); a limit already tighter (a hard limit the process inherited,
 which no process may raise) stays as it is. The bash wrapper sets the two numbers and exits 125 when one can't be
 set, before the command starts; qg_common.runCommand(limits=) sets the same numbers on a gate's bwrap process.
 The settings of a draft's run (configured): home.json hooks and the configured uv (toolchains.tools.uv), checked;
 its environment (suiteEnv): this process's without FLOW_INTEGRATION (the default mode).
-Readers: hooks/tools/public-check.py (not included in the public version; the clean-install run), the driver's local-merge node (the pre-merge suite).
+Readers: hooks/tools/run-suite.py, hooks/tools/public-check.py (not included in the public version; the clean-install run), and
+driver/gate_limits.py (the gates that run a repo's tests).
 """
 
 import contextlib
 import math
 import os
+import pathlib
 import resource
 import shutil
 import signal
@@ -27,6 +31,7 @@ import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on 
 import homeconfig  # noqa: E402
 import suite_ledger  # noqa: E402
 import tool_paths  # noqa: E402
+import wheels  # noqa: E402  (config/)
 from memory_fit import MEMINFO, fitCount  # noqa: E402
 
 # A draft's suite runs with this variable unset (the default mode); no home program reads it.
@@ -34,7 +39,7 @@ UNSET = ("FLOW_INTEGRATION",)
 
 # $1 the process limit, $2 the memory limit in KB (both already worked out by suiteLimits), the rest the command.
 LIMITED = ('cap() { h=$(ulimit -H "$1"); if [ "$h" = unlimited ] || [ "$2" -lt "$h" ]; then echo "$2"; else echo "$h"; fi; }; '
-	'ulimit -u "$(cap -u "$1")" || exit 125; ulimit -v "$(cap -v "$2")" || exit 125; shift 2; exec "$@"')
+	'ulimit -u "$(cap -u "$1")" || exit 125; ulimit -d "$(cap -d "$2")" || exit 125; shift 2; exec "$@"')
 
 
 def processCount(uid=None, procDir="/proc"):
@@ -56,21 +61,21 @@ def processCount(uid=None, procDir="/proc"):
 
 
 def suiteLimits(values, processCount=None, hard=None):
-	"""{"nproc": processes, "as_kb": virtual memory in KB} of a full suite run (module doc): the account's
-	processCount (default: now, taken here) plus suite_process_headroom_count, and suite_virtual_memory_max_kb; a
-	hard = {"nproc", "as"} (bytes) tighter than either stays as it is (no process may raise it). Without hard
+	"""{"nproc": processes, "data_kb": private memory in KB} of a full suite run (module doc): the account's
+	processCount (default: now, taken here) plus suite_process_headroom_count, and suite_private_memory_max_kb; a
+	hard = {"nproc", "data"} (bytes) tighter than either stays as it is (no process may raise it). Without hard
 	nothing is capped here: what sets the limits (the wrapper, qg_common.limitsPreexec) caps by the hard limit it
 	has itself."""
 	# the parameter hides the function of the same name, hence globals()
 	count = globals()["processCount"]() if processCount is None else processCount
-	hard = {"nproc": resource.RLIM_INFINITY, "as": resource.RLIM_INFINITY} if hard is None else hard
+	hard = {"nproc": resource.RLIM_INFINITY, "data": resource.RLIM_INFINITY} if hard is None else hard
 	nproc = count + values["suite_process_headroom_count"]
-	asKb = values["suite_virtual_memory_max_kb"]
+	dataKb = values["suite_private_memory_max_kb"]
 	if hard["nproc"] != resource.RLIM_INFINITY:
 		nproc = min(nproc, hard["nproc"])
-	if hard["as"] != resource.RLIM_INFINITY:
-		asKb = min(asKb, hard["as"] // 1024)
-	return {"nproc": nproc, "as_kb": asKb}
+	if hard["data"] != resource.RLIM_INFINITY:
+		dataKb = min(dataKb, hard["data"] // 1024)
+	return {"nproc": nproc, "data_kb": dataKb}
 
 
 def suiteWorkers(meminfo=MEMINFO):
@@ -179,13 +184,14 @@ def uvArgs(values):
 	args = values["suite_uv_args"]
 	if not isinstance(args, list) or not args or not all(isinstance(a, str) for a in args):
 		raise ValueError("suite_uv_args: a non-empty list of strings")
-	return args
+	requirements = str(pathlib.Path(__file__).resolve().parents[2] / "deps" / "requirements.txt")
+	return wheels.fill([a.replace("{requirements}", requirements) for a in args], homeconfig.load("driver")["driver_wheels"])
 
 
 def limited(values, name, argv):
 	"""argv run inside the limits (module doc); name is the wrapper's $0 (who runs it, for ps)."""
 	limits = suiteLimits(values)
-	return ["bash", "-c", LIMITED, name, str(limits["nproc"]), str(limits["as_kb"]), *argv]
+	return ["bash", "-c", LIMITED, name, str(limits["nproc"]), str(limits["data_kb"]), *argv]
 
 
 def configured(name):
@@ -201,13 +207,13 @@ def configured(name):
 
 def overlayTree(source, target, exclude):
 	"""Copy the directory source to target (a path that doesn't exist yet): the top-level settings.json and every file
-	or directory whose name is one of exclude (bare names, matched on every path component) are left out, the rest is
-	copied as it is (symlinks as links). Returns target."""
+	or directory exclude names (a bare name on every path component, or a path with / from source) are left out, the
+	rest is copied as it is (symlinks as links). Returns target."""
 	skipped = set(exclude)
 
 	def ignore(directory, names):
-		top = os.path.realpath(directory) == os.path.realpath(source)
-		return [n for n in names if n in skipped or (top and n == "settings.json")]
+		where = os.path.relpath(directory, source)
+		return [n for n in names if n in skipped or os.path.normpath(os.path.join(where, n)) in {*skipped, "settings.json"}]
 
 	return shutil.copytree(source, target, symlinks=True, ignore=ignore)
 

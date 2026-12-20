@@ -11,7 +11,7 @@ An error is never a pass.
 from driver import config
 from driver.adapter import STATUS_DONE
 from driver.agent_report import STATUS_BLOCKED, bodyOf, questionTextOf, statusOf
-from driver.nodes import roleNode, sessionUpdate
+from driver.nodes import personDecisionOf, roleNode, sessionUpdate
 
 DONE = "done"
 QUESTIONS = "questions"
@@ -58,7 +58,9 @@ def qaPlannerNode(runner, evidenceDir, budgetUsd):
 		answers = state.get(ANSWERS_KEY)  # the flow-judge's answers to the planner's open questions (one run takes them)
 		if answers:
 			prompt = f"{prompt}\n{config.driverValue('driver_judge_answers_text').format(answers=answers)}"
-		return prompt
+		if state.get("spec_findings"):
+			prompt += "\nSpec review findings to address:\n" + state["spec_findings"]
+		return personDecisionOf(prompt, state)
 
 	role = roleNode("qa-planner", runner, evidenceDir, budgetUsd, promptOf)
 

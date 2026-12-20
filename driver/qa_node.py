@@ -16,7 +16,7 @@ DONE = "done"
 BLOCKED = "blocked"
 ERROR = "error"
 
-STATUS_BLOCKED = "BLOCKED"  # the qa report's blocked status (agents/qa.md, agent-common Report)
+STATUS_BLOCKED = "BLOCKED"  # the qa report's blocked status (agents/qa.md)
 
 TEST_PLAN_KEY = "test_plan"  # the state key holding the test plan path, plans/tests/<topic>.md, relative to the worktree
 FINDINGS_KEY = "message"  # the review findings text: the state key the developer's prompt reads too (minor_fix.promptOf)

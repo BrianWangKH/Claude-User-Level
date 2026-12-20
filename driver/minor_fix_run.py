@@ -1,4 +1,4 @@
-"""The worktree life from the command line: the minor-fix graph of minor_fix.py bound to the production role runner, the real
+"""The worktree life from the command line: the selected topic graph bound to the production role runner, the real
 coverage scanner, the CRAP judge and the git runners. One topic's life, from its worktree's creation to its finish, is one
 run (one LangGraph thread).
 
@@ -272,31 +272,54 @@ def lifeRunnersFor(mainDir):
 	return {}
 
 
+HOT_FIX_KIND = "hot-fix"
 MINOR_FIX_KIND = "minor-fix"
 FEATURE_FLOW_KIND = "feature-flow"
 
 
 def graphKindOf(branch):
-	"""The graph a branch's run runs, by its type (driver_graph_kind_by_branch_type): fix/ the minor-fix graph, feature/ the
-	feature-flow blueprint. A branch type with no graph is refused."""
+	"""The graph a branch's run runs, by its type (driver_graph_kind_by_branch_type): fix/ or hotfix/ for repairs, feature/ the
+	feature-flow parent. A branch type with no graph is refused."""
 	kind = config.driverValue("driver_graph_kind_by_branch_type").get(branch.split("/", 1)[0])
 	if kind is None:
 		raise Refused(f"{config.driverValue('driver_graph_kind_unknown_reason')}: {branch}")
 	return kind
 
 
-def runGraphKind(runDir):
-	"""The graph kind a run was started with (its graph file); a run with no file is an old minor-fix run."""
+HOT_PARENT_VERSION = "hot-fix-v1"
+FEATURE_PARENT_VERSION = "feature-flow-v3"
+MINOR_PARENT_VERSION = "minor-fix-v3"
+PRE_WORKER = {"feature-flow-v2": FEATURE_FLOW_KIND, "minor-fix-v2": MINOR_FIX_KIND}
+
+
+def graphVersion(runDir):
 	path = os.path.join(runDir, config.driverValue("driver_graph_kind_file_name"))
-	if not os.path.isfile(path):
+	try:
+		with open(path, encoding="utf-8") as handle:
+			return handle.read().strip()
+	except FileNotFoundError:
+		return ""
+
+
+def runGraphKind(runDir):
+	"""The v2 parents have the same node names but predate the hot fix budget slot."""
+	kind = graphVersion(runDir)
+	if kind in PRE_WORKER:
+		return PRE_WORKER[kind]
+	if kind == HOT_PARENT_VERSION:
+		return HOT_FIX_KIND
+	if kind == FEATURE_PARENT_VERSION:
+		return FEATURE_FLOW_KIND
+	if kind == MINOR_PARENT_VERSION:
 		return MINOR_FIX_KIND
-	with open(path, encoding="utf-8") as handle:
-		return handle.read().strip() or MINOR_FIX_KIND
+	raise Refused(f"Checkpoint {kind or 'without a version'} uses an older graph or unknown version. "
+		"Resume it with the driver that started it.")
 
 
 def writeRunGraphKind(runDir, kind):
 	with open(os.path.join(runDir, config.driverValue("driver_graph_kind_file_name")), "w", encoding="utf-8") as handle:
-		handle.write(kind + "\n")
+		versions = {HOT_FIX_KIND: HOT_PARENT_VERSION, FEATURE_FLOW_KIND: FEATURE_PARENT_VERSION, MINOR_FIX_KIND: MINOR_PARENT_VERSION}
+		handle.write(versions[kind] + "\n")
 
 
 def budgetsOf(mainDir, topic):
@@ -330,12 +353,19 @@ def writeBudgetSnapshot(runDir, conversation):
 	return resolved
 
 
+def snapshotForRun(run, snapshot):
+	"""Validate the exact role set recorded by the graph that started the run."""
+	if graphVersion(runDirOf(run)) in PRE_WORKER:
+		return validateSnapshot(snapshot, beforeHotFix=True)
+	return validateSnapshot(snapshot)
+
+
 def runBudgets(run, mainDir, topic):
 	"""Read a run's immutable budget snapshot; pre-snapshot runs retain their former config/plan behavior."""
 	path = os.path.join(runDirOf(run), ROLE_BUDGETS_FILE)
 	try:
 		with open(path, encoding="utf-8") as handle:
-			return validateSnapshot(json.load(handle))
+			return snapshotForRun(run, json.load(handle))
 	except FileNotFoundError:
 		return roleBudgets(budgetsOf(mainDir, topic))
 	except (ValueError, config.ConfigError) as error:
@@ -352,7 +382,7 @@ def verifyRunBudgets(run, budgets, checkpointValues):
 			raise Refused(f"{path} is missing for a run with snapshotted checkpoint budgets")
 		return
 	try:
-		checkpointBudgets = validateSnapshot(checkpointBudgets)
+		checkpointBudgets = snapshotForRun(run, checkpointBudgets)
 	except config.ConfigError as error:
 		raise Refused(f"{path}: invalid checkpoint role budgets: {error}") from error
 	if checkpointBudgets != budgets:
@@ -360,22 +390,18 @@ def verifyRunBudgets(run, budgets, checkpointValues):
 
 
 def compileGraph(saver, evidenceDir, judge, mainDir, kind=MINOR_FIX_KIND, budgets=None):
-	"""The graph of a run's kind: the minor-fix graph, or the feature-flow blueprint compiled with the same factories and runners.
+	"""The graph of a run's kind: the selected topic parent compiled with the same factories and runners.
 	budgets: the topic's conversation overrides (budgetsOf), passed to the graph's role budgets."""
-	if kind == FEATURE_FLOW_KIND:
-		from driver import blueprint  # the blueprint compiler: only the commands that run the graph reach this
-
-		return blueprint.compile(blueprint.loadBlueprint(), checkpointer=saver, deps={
-			"adapter": runnerFor(), "evidenceDir": evidenceDir, "mainDir": mainDir, "crapJudge": judge, "budgets": budgets,
-			**lifeRunnersFor(mainDir)})
-	if kind != MINOR_FIX_KIND:
+	if kind not in (FEATURE_FLOW_KIND, MINOR_FIX_KIND, HOT_FIX_KIND):
 		raise Refused(f"{config.driverValue('driver_graph_kind_unknown_reason')}: {kind}")
-	from driver import minor_fix  # the graph library: only the commands that run the graph reach this
+	from driver import feature_flow, hot_fix, minor_fix  # the graph library: only the commands that run the graph reach this
 
 	language = config.driverValue("driver_minor_fix_coverage_language")
 	if language not in config.loadJson("home.json")["toolchains"]["languages"]:
 		raise config.ConfigError(f"driver_minor_fix_coverage_language {language!r} is not a toolchains.languages name")
-	return minor_fix.buildMinorFix(adapter=runnerFor(), evidenceDir=evidenceDir, checkpointer=saver,
+	build = {FEATURE_FLOW_KIND: feature_flow.buildFeatureFlow, MINOR_FIX_KIND: minor_fix.buildMinorFix,
+		HOT_FIX_KIND: hot_fix.buildHotFix}[kind]
+	return build(adapter=runnerFor(), evidenceDir=evidenceDir, checkpointer=saver,
 		coverageScanner=coverageScannerFor(evidenceDir), crapJudge=judge, budgets=budgets, **lifeRunnersFor(mainDir))
 
 
@@ -431,7 +457,13 @@ def statusWriter(graph, cfg, run):
 	nodes). A write that fails is reported and dropped: the run goes on, and the checkpoint keeps the state."""
 	def note(node, event):
 		snapshot = graph.get_state(cfg)
-		document = run_status.snapshotDocument(run, dict(snapshot.values), list(snapshot.next), node, event)
+		waiting = list(snapshot.next)
+		if event == "interrupt":
+			# Status displays the interrupted child. Resume still uses the parent checkpoint.
+			if waiting == ["implementation"] and node:
+				waiting = [node]
+			node = None
+		document = run_status.snapshotDocument(run, dict(snapshot.values), waiting, node, event)
 		document["merge_held"] = mergeHeld(snapshot.values)
 		try:
 			run_status.writeFile(runDirOf(run), document)
@@ -450,22 +482,33 @@ def runGraph(graph, inputValue, cfg, sink, run, writeStatus=None):
 	endEvent = config.driverValue("driver_progress_node_end_event")
 	note(None, "start")
 	event = "end"
+	active = None
+
+	def progress(chunk):
+		nonlocal active
+		kind = chunk.get("type")
+		payload = chunk.get("payload") or {}
+		if kind == "task":
+			active = payload.get("name")
+			emit(sink, run, startEvent, node=active)
+			note(active, startEvent)
+		elif kind == "task_result":
+			emit(sink, run, endEvent, node=payload.get("name"), interrupted=bool(payload.get("interrupts")),
+				error=errorText(payload.get("error")))
+			active = None
+			note(None, endEvent)
+
+	token = run_status.CHILD_PROGRESS.set(progress)
 	try:
-		for chunk in graph.stream(inputValue, cfg, stream_mode="debug"):
-			kind = chunk.get("type")
-			payload = chunk.get("payload") or {}
-			if kind == "task":
-				emit(sink, run, startEvent, node=payload.get("name"))
-				note(payload.get("name"), startEvent)
-			elif kind == "task_result":
-				emit(sink, run, endEvent, node=payload.get("name"), interrupted=bool(payload.get("interrupts")),
-					error=errorText(payload.get("error")))
-				note(None, endEvent)
+		# Nested graphs inherit both the saver and durability. Persist the guard before its role can write.
+		for chunk in graph.stream(inputValue, cfg, stream_mode="debug", durability="sync" if graph.checkpointer else None):
+			progress(chunk)
 	except BaseException as error:
 		event = "interrupt" if isinstance(error, KeyboardInterrupt) else "error"
 		raise
 	finally:
-		note(None, event)
+		run_status.CHILD_PROGRESS.reset(token)
+		note(active if event == "interrupt" else None, event)
 
 
 @contextlib.contextmanager

@@ -1,19 +1,13 @@
 ---
 name: principles-builder
-description: Builder branch of the principles - checklist fix and what to test. Preloaded with skill principles by developer and qa; loaded by route and feature-flow.
+description: Shared engineering practices for implementation and tests.
 user-invocable: false
 ---
 
-# Principles: builder
+# Building and testing
 
-Run and print these like the checklists of skill `principles`.
+Trace the failure to a violated contract. Check the assumption behind repeated failures before changing more code. Fix the cause within scope and inspect related paths in the change. Keep unrelated findings separate.
 
-## fix — before proposing or making a fix to a problem, failure or bug
+Use the project's formatter and linter on changed files. Run focused tests during iteration. Check both allowed and denied outcomes for guards, including relevant malformed inputs, interruptions and races. Keep failures visible. Report what ran, the observed result and any remaining gap. Leave automated gates to the driver.
 
-- F1 The failure is shown by evidence (output, record, reproduction), not inferred.
-- F2 Why it happened, asked past the incident to the design property that allowed it; fixing that property stops the whole class.
-- F3 The fix is the change the best design would contain (the design you would build today from scratch), not a symptom cover (removed or weakened check, tuned number, added floor, filter or special case, retry, wider permission); a temporary measure is labelled with its root cause and the step toward the best design.
-- F4 Two fixes on the same premise failed → the premise is written down and verified before the next fix; report `BLOCKED` only when it can't be verified or proves wrong.
-- F5 The same class was looked for elsewhere.
-- F6 Test what can be tested; test decisions and numbers, not pixels.
-- F7 Before handing back a new guard, gate, classification, retry or skip: list the inputs that make it act in the dangerous direction (a live run or process, a repeated action, an unreadable or unfinished input read as a pass, a `..` or symlink path, a missing or corrupt file, two callers at once) and lock each with a test, or say why it cannot be.
+For test selection, `~/.claude/scripts/bin/related-tests` suggests files by name. Missing matches do not establish coverage. When assigned a full run, use `python3 ~/.claude/scripts/suite-log.py run <new-log> -- <suite-command>` with skip reasons (pytest `-rs`). Share the log for `python3 ~/.claude/scripts/suite-log.py check <log>` in the same checkout. Avoid repeating the full suite for diagnosis.

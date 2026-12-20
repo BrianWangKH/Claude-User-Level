@@ -1,29 +1,75 @@
-# Claude Code Development Framework
+# Claude Home
 
-This tree contains the Claude Code home runtime and its development tools. When installed, its files live under the home root, and paths in the documentation and configuration are relative to that root. Public releases use this same installed-home tree and omit the configured verification-only and private-data paths. The LangGraph driver runs planned topic flows in dedicated Git worktrees; hooks provide event handling, policy guards, state recording, and the `wt` command bridge. Conversation skills help a person and Claude plan and work directly.
+**An engineering harness for Claude Code on a limited inference budget.**
 
-[Traditional Chinese](README.zh-TW.md)
+Why spend tokens asking one agent to check on another when the driver already knows what is running? And when a regression test passes, how do you know it would have caught the original bug?
 
-## Quick start
+Claude Home runs planned changes in separate Git worktrees. A LangGraph driver calls models for engineering decisions and uses code to run checks, record progress, route repairs and control integration. You can also work interactively.
 
-After [installation](#installation), open Claude Code in the main checkout. Use `/repo-plan` and save the agreed plan in `plans/topics/<topic>.md`. Include a line such as `Branch: fix/api/<topic>`. Launch the topic in the same session:
+[Traditional Chinese](README.zh-TW.md) · [First topic](docs/getting-started.md) · [Architecture](ARCHITECTURE.md) · [Design history](docs/evolution.md)
 
-```text
-wt launch <topic>
+```mermaid
+flowchart TD
+    Plan["Agreed plan"] --> Topic["Launch a topic in its own worktree"]
+    Topic --> Split["Fix or feature · QA and developer"]
+    Topic --> Worker["Hot fix · one worker"]
+    Split --> Checks["Security · static analysis · suite · CRAP"]
+    Worker --> Checks
+    Checks --> Review["Mutation and independent review"]
+    Review -->|Repair| Repair["Return to the relevant role"]
+    Repair --> Checks
+    Review -->|Accepted| Finish["Verify and integrate"]
+    Finish --> Local["Local merge or hold"]
+    Finish --> PR["PR handoff"]
 ```
 
-A `fix/` branch selects minor-fix and a `feature/` branch selects feature-flow. The driver creates the branch and worktree. Use `wt status`, `wt resume <topic>`, and `wt stop <topic>` to manage the run. `wt queue <topic>` queues topics in local mode; `wt queue` shows the queue and starts eligible runs. A held local merge can be approved with `wt merge <topic>`.
+The diagram shows the shared stages. [Workflow details](docs/workflows.md) cover test commits, blind review and rechecks when the target moves.
 
-## What runs where
+## Choose a task
 
-- **Conversation skills** support interactive planning and direct development.
-- **LangGraph flows** own the topic lifecycle and role sequence. The minor-fix flow and the feature-flow blueprint run QA, development, review, and configured gates with bounded repair and decision paths.
-- **Hooks** enforce event-level guards, record state and reports, and bridge typed `wt` commands to the driver. They do not orchestrate the topic flow.
-- **Gates** run checks such as static analysis, coverage, mutation, and security checks under their configured process and sandbox limits.
+| What you know | Branch | What happens |
+|---|---|---|
+| You can describe the defect and the repair | `fix/api/empty-response` | QA writes a regression test. A developer fixes the code. The driver commits tests and implementation separately. |
+| You can reproduce the symptom but need a diagnosis | `hotfix/api/empty-response` | One Opus worker investigates, tests and repairs in one context. An independent reviewer still checks the result. |
+| You want new behavior | `feature/api/empty-response` | A planner and reviewer check the test plan. After implementation, a reviewer infers behavior without the plan. A verifier compares that account with what you approved. |
 
-Local mode may merge after the driver's recorded checks and merge conditions pass. PR mode leaves integration to the person.
+Hot fix trades model cost for fewer handoffs. It retains mutation and independent review, but **has no automatic red check**. Ask for evidence that the new test fails on the original code.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for components, state, and trust boundaries, and [hooks/RULES.md](hooks/RULES.md) for active hook contracts.
+## Try it
+
+After [installation](#installation), open Claude Code in the **main checkout of the project you want to change**. Start with a disposable project or branch and check the integration mode. Local mode can merge automatically. PR mode leaves integration to you.
+
+The driver defaults to Python for coverage, mutation and applicable red checks. [Check your language profile](docs/customization.md#check-the-driver-language) before using another language.
+
+In the Claude Code prompt, run `/repo-plan`. Here is a fictional example for a project with an HTTP client. Adapt it to your own code.
+
+> A 204 response has no body. Our client tries to parse it as JSON. Return an empty result for 204, keep malformed 200 responses as errors, and add a regression test. Use topic empty-response with branch fix/api/empty-response.
+
+Review the plan at `plans/topics/empty-response.md`. Once the project is ready and the plan is agreed, enter these commands individually in Claude Code.
+
+```text
+wt launch empty-response
+wt status empty-response
+```
+
+The driver creates the worktree. To follow the run, read the current node and any pending decision in status or use the optional wt pane. [Set up a project](docs/getting-started.md) · [Stop, resume or approve a merge](docs/operations.md)
+
+## What earns a merge?
+
+- **Test the test.** For an applicable red check, run the new case against the unfixed code. An import error cannot prove the regression.
+- **Look beyond a coverage percentage.** Combine function complexity with coverage, then use mutation to ask whether tests notice changed behavior. [Quality checks](docs/quality.md)
+- **Protect the agreement.** Check the plan fingerprint and compare role edits with their permitted scope. [Trust boundaries](docs/security.md)
+- **Check the revision.** Review and test evidence must apply to the revision being integrated. A changed merge result can require another pass.
+
+## Work across several topics
+
+The wt pane shows running graphs separately from planned and queued topics. Select a topic and confirm a guarded action with a second press within five seconds. Two topics can develop in parallel while taking turns at local integration. [Understand the two queues](docs/operations.md#why-a-ready-topic-can-still-be-waiting).
+
+Each parallel test suite can start workers of its own. The [shared reservation ledger](docs/testing-the-harness.md#share-capacity-across-worktrees) accounts for what other suites have already claimed. This is one reason a second suite may start with fewer workers even in a separate worktree.
+
+## Improve the next run
+
+If three agents each spend time finding the same fixture, put the answer where the next QA role will read it. Use [project notes](docs/customization.md) for local knowledge. Keep [shared engineering practices](docs/philosophy.md) reusable. During interactive wrap-up, review cost and friction alongside the code you shipped.
 
 ## Requirements
 
@@ -64,3 +110,9 @@ Read an effective home setting with `python3 ~/.claude/config/homeconfig.py get 
 | A gate cannot start | Check that `bwrap` is installed and that the configured gate toolchain is available. |
 | A role cannot reach a domain | Review the repository sandbox's allowed network domains. |
 | A role cannot find a tool | Configure the tool path in `config/local.json` (not included in the public version) under the relevant toolchain setting. |
+
+## Further reading
+
+- [Design principles](docs/philosophy.md) and [project customization](docs/customization.md)
+- [How the harness is validated](docs/validation.md) and [how we keep the tests practical](docs/testing-the-harness.md)
+- [Architecture and source map](ARCHITECTURE.md) and [hook conventions](hooks/RULES.md)

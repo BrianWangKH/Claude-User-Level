@@ -3,7 +3,7 @@ calls createWorktree in-process, and skills/new-worktree/new-worktree.sh runs ma
 outside the sandbox, with the same checks).
 
 createWorktree makes the branch from the target branch (the configured one, or the argument), at <parent of the main
-checkout>/worktrees/<topic>, records the target and takes the cost-history copy. Origin is fetched first in origin flow mode
+checkout>/worktrees/<topic>, records the target and copies cost history for interactive sessions only. Origin is fetched first in origin flow mode
 (driver.git.fetchBeforeWork; nothing in local mode); a failed fetch stops everything before any change. It refuses, before
 it changes anything: a run from a worktree, a missing worktrees dir, a target that does not exist, an existing path, a
 branch that exists locally or on origin.
@@ -72,7 +72,19 @@ def _mainRootOf(cwd):
 	return os.path.dirname(common)
 
 
-def _createOrRefuse(cwd, branch, target, fetch, flowMode):
+def recordWorktree(mainRoot, path, base, interactive):
+	try:
+		driverGit.homeconfig(mainRoot, "record-target-branch", path, base)
+	except GitError:
+		raise Refused("could not create target branch record")
+	try:
+		if interactive:
+			costSnapshot(mainRoot, path)
+	except GitError:
+		raise Refused("cost history copy failed")
+
+
+def _createOrRefuse(cwd, branch, target, fetch, flowMode, interactive):
 	codes = exitCodes()
 	branchPattern = config.driverValue("driver_create_worktree_branch_pattern")
 	targetPattern = config.driverValue("driver_create_worktree_target_pattern")
@@ -111,26 +123,19 @@ def _createOrRefuse(cwd, branch, target, fetch, flowMode):
 		driverGit.git(mainRoot, "worktree", "add", "--quiet", "--no-track", "-b", branch, path, baseRef)
 	except GitError:
 		raise Refused("git worktree add failed")
-	try:
-		driverGit.homeconfig(mainRoot, "record-target-branch", path, base)
-	except GitError:
-		raise Refused("could not create target branch record")
-	try:
-		costSnapshot(mainRoot, path)
-	except GitError:
-		raise Refused("cost history copy failed")
+	recordWorktree(mainRoot, path, base, interactive)
 	short = driverGit.git(mainRoot, "rev-parse", "--short", baseRef).strip()
 	out = (f"OK: created {branch} from {base} ({short})\nworktree: {path}\nplan:     {path}/plans/{topic}.md\n"
 		f"start:    /feature-flow {topic}\n")
 	return GateRun(codes["created"], out, "")
 
 
-def createWorktree(cwd, branch, target="", fetch=None, flowMode=None):
+def createWorktree(cwd, branch, target="", fetch=None, flowMode=None, *, interactive=True):
 	"""The whole job (module doc): a GateRun with the exit code, the output and the stderr of the run. cwd is the main
 	checkout, or a path in it. fetch(cwd) -> (ok, detail) and flowMode(cwd) -> mode are the seams of origin fetches."""
 	codes = exitCodes()
 	try:
-		return _createOrRefuse(cwd, branch, target, fetch, flowMode)
+		return _createOrRefuse(cwd, branch, target, fetch, flowMode, interactive)
 	except Refused as refusal:
 		return GateRun(codes["refused"], "", f"{refusal.detail}FAIL: {refusal}\n")
 	except GitError as error:
@@ -141,7 +146,7 @@ def inProcessRunner(fetch=None, flowMode=None):
 	"""The default runner: createWorktree in-process, with the given fetch and flow-mode seams."""
 
 	def run(cwd, *args):
-		return createWorktree(cwd, *args, fetch=fetch, flowMode=flowMode)
+		return createWorktree(cwd, *args, fetch=fetch, flowMode=flowMode, interactive=False)
 
 	return run
 

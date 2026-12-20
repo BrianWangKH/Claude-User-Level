@@ -10,9 +10,10 @@ role returns, regardless of which tool made them.
 |-----------------------|----------------------------------------------------------------------------------|
 | contains "reviewer"   | refs and every file                                                              |
 | developer             | refs, "tests" and "qaConfig" paths                                               |
-| qa                    | refs; may change only "tests", "qaConfig", "shared" and the protected project config paths |
+| qa                    | refs, "qaConfig" paths and every path outside "tests" and "shared"                |
+| hot-fix-worker        | refs, "qaConfig" paths and protected project configuration                       |
 
-A change to a protected project config path (driver_role_guard_project_config_paths) by developer or qa is an alert.
+A change to a protected project config path (driver_role_guard_project_config_paths) by any implementation role is an alert.
 "shared" changes are reminders (notice), never findings. Without the guard file at the diff base only refs are
 checked, and a reminder says so.
 
@@ -50,6 +51,7 @@ ERROR = "error"
 REVIEWER = "reviewer"  # internal kinds of role
 DEVELOPER = "developer"
 QA = "qa"
+HOT_FIX = "hot-fix-worker"
 
 DETACHED = "detached"  # the snapshot's branch value for a detached HEAD
 NO_COMMIT = "none"  # the snapshot's head value for an unborn branch
@@ -113,7 +115,9 @@ def matchesAny(path, entries):
 
 
 def roleKind(role):
-	"""REVIEWER, DEVELOPER or QA for a guarded role name (config driver_role_guard_*), else None."""
+	"""The guard kind for a role name (config driver_role_guard_*), else None."""
+	if role == HOT_FIX:
+		return HOT_FIX
 	if config.driverValue("driver_role_guard_reviewer_marker") in role:
 		return REVIEWER
 	if role == config.driverValue("driver_role_guard_developer_role"):
@@ -293,7 +297,7 @@ def changedPaths(before, after):
 
 
 def evaluate(kind, before, after, projectConfig):
-	"""(alerts, reminders), both lists of short findings (module doc). kind is REVIEWER, DEVELOPER or QA."""
+	"""(alerts, reminders), both lists of short findings (module doc). Hot fixes own tests and production code, never qaConfig."""
 	alerts = refFindings(before, after)
 	changed = changedPaths(before, after)
 	if kind == REVIEWER:
@@ -312,16 +316,26 @@ def evaluate(kind, before, after, projectConfig):
 	sharedChanged = [p for p in changed if matchesAny(p, shared) and not matchesAny(p, protected)]
 	if sharedChanged:
 		reminders.append(text("driver_role_guard_shared_text", paths=joined(sharedChanged)))
-	if kind == DEVELOPER:
-		touched = [p for p in changed if matchesAny(p, protected)]
-		if touched:
-			alerts.append(text("driver_role_guard_protected_changed_text", paths=joined(touched)))
-	else:
-		allowed = protected + shared + projectConfig
-		outside = [p for p in changed if not matchesAny(p, allowed)]
-		if outside:
-			alerts.append(text("driver_role_guard_outside_changed_text", paths=joined(outside)))
+	alerts.extend(scopeAlerts(kind, changed, guard, projectConfig))
 	return alerts, reminders
+
+
+def scopeAlerts(kind, changed, guard, projectConfig):
+	"""Test and gate settings (qaConfig) belong to no role: they are set up with the person when the repo is planned."""
+	if kind == DEVELOPER:
+		return pathAlerts("driver_role_guard_protected_changed_text",
+			[p for p in changed if matchesAny(p, guard["tests"] + guard["qaConfig"])])
+	settings = [p for p in changed if matchesAny(p, guard["qaConfig"])]
+	alerts = pathAlerts("driver_role_guard_settings_changed_text", settings)
+	if kind == QA:
+		allowed = guard["tests"] + guard["shared"] + projectConfig
+		alerts += pathAlerts("driver_role_guard_outside_changed_text",
+			[p for p in changed if p not in settings and not matchesAny(p, allowed)])
+	return alerts
+
+
+def pathAlerts(key, paths):
+	return [text(key, paths=joined(paths))] if paths else []
 
 
 def update(status, message="", reminders=()):

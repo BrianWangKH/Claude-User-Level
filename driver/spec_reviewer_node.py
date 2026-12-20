@@ -12,7 +12,7 @@ findings), findings (DONE, CHANGES REQUESTED with findings text; the message is 
 from driver import config
 from driver.adapter import STATUS_DONE
 from driver.agent_report import STATUS_BLOCKED, bodyOf, questionTextOf, statusOf
-from driver.nodes import roleNode, sessionUpdate
+from driver.nodes import personDecisionOf, roleNode, sessionUpdate
 
 APPROVED = "approved"
 QUESTIONS = "questions"
@@ -20,7 +20,7 @@ FINDINGS = "findings"
 BLOCKED = "blocked"
 ERROR = "error"
 
-VERDICT_APPROVE = "APPROVE"  # the spec-reviewer's VERDICT words (agents/spec-reviewer.md, agent-common Report)
+VERDICT_APPROVE = "APPROVE"  # the spec-reviewer's VERDICT words (agents/spec-reviewer.md)
 VERDICT_CHANGES_REQUESTED = "CHANGES REQUESTED"
 
 TEST_PLAN_KEY = "test_plan"  # the state key holding the test plan path, plans/tests/<topic>.md, relative to the worktree
@@ -67,7 +67,7 @@ def specReviewerNode(runner, evidenceDir, budgetUsd):
 	feature plan path is an error and the role does not run.
 	"""
 	def promptOf(state):
-		return buildPrompt(state["run"], state.get("failed_rounds", 0), state[TEST_PLAN_KEY], state[PLAN_KEY])
+		return personDecisionOf(buildPrompt(state["run"], state.get("failed_rounds", 0), state[TEST_PLAN_KEY], state[PLAN_KEY]), state)
 
 	role = roleNode("spec-reviewer", runner, evidenceDir, budgetUsd, promptOf)
 

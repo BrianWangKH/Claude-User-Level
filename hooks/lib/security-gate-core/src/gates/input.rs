@@ -733,6 +733,7 @@ pub fn staging_failed(gate: &str, problems: Vec<String>) -> Report {
         status: Status::Error,
         findings: vec![],
         problems,
+        notes: vec![],
     }
 }
 
@@ -743,6 +744,7 @@ pub fn no_input(gate: &str) -> Report {
         status: Status::Pass,
         findings: vec![],
         problems: vec![],
+        notes: vec![],
     }
 }
 

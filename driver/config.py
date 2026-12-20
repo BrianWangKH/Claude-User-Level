@@ -7,11 +7,11 @@ import copy
 import functools
 import json
 import os
+import sys
+import tomllib
 import pathlib
-import re
 
 CONFIG_DIR = pathlib.Path(__file__).resolve().parents[1] / "config"
-PIN_PATTERN = re.compile(r"^([A-Za-z0-9._-]+)==(.+)$")
 
 
 class ConfigError(Exception):
@@ -34,7 +34,7 @@ def driverValue(key):
 
 
 def homeValue(section, key):
-	"""A value of home.json's top-level section (a copy), for a limit a blueprint names as section.key. A missing
+	"""A value of home.json's top-level section (a copy), for a flow limit named by section and key. A missing
 	section or key is a ConfigError."""
 	try:
 		return copy.deepcopy(_readJson("home.json")[section][key])
@@ -81,16 +81,37 @@ def driverUvCommand():
 	program = _readJson("home.json")["toolchains"]["tools"]["uv"]
 	local = _readJson("local.json") if (CONFIG_DIR / "local.json").exists() else {}
 	program = local.get("toolchains", {}).get("tools", {}).get("uv", program)
-	return [os.path.expanduser(program), *prefix]
+	return [os.path.expanduser(program), *withRequirements(prefix)]
+
+
+def depsDir():
+	return CONFIG_DIR.parent / "deps"
+
+
+def withRequirements(args):
+	"""The arguments with {requirements} replaced by this tree's pinned requirements file and {wheels} by the installed
+	wheels (config/wheels.py fill)."""
+	filled = [arg.replace("{requirements}", str(depsDir() / "requirements.txt")) for arg in args]
+	return _wheels().fill(filled, driverValue("driver_wheels"))
+
+
+def wheelsDir():
+	return _wheels().directory(driverValue("driver_wheels"))
+
+
+def wheelsEnv():
+	return _wheels().environment(driverValue("driver_wheels"))
+
+
+def _wheels():
+	if str(CONFIG_DIR) not in sys.path:
+		sys.path.append(str(CONFIG_DIR))
+	import wheels  # noqa: PLC0415 - config/ is on the path only from here
+	return wheels
 
 
 def driverPins():
-	"""The exact versions pinned by --with NAME==VERSION in driver_uv_args."""
-	args = driverUvArgs()
-	pins = {}
-	for index, arg in enumerate(args[:-1]):
-		if arg == "--with":
-			match = PIN_PATTERN.match(args[index + 1])
-			if match:
-				pins[match.group(1)] = match.group(2)
-	return pins
+	"""The exact versions of the packages src/deps/pyproject.toml lists."""
+	with open(depsDir() / "pyproject.toml", "rb") as handle:
+		dependencies = tomllib.load(handle)["project"]["dependencies"]
+	return dict(spec.split("==") for spec in dependencies)

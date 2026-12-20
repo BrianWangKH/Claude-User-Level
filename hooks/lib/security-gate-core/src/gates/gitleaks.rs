@@ -100,6 +100,7 @@ fn scanned(ctx: &Context, materialise: impl FnOnce(&Path) -> Result<Materialised
             status: Status::Error,
             findings: vec![],
             problems,
+            notes: vec![],
         }
         .into(),
         Err(problem) => Report::error(GATE, problem).into(),

@@ -59,8 +59,10 @@ impl HomeConfig {
         let sandbox = section(&doc, "gate_sandbox")?;
         // The u32 bounds are checked by the shared reader, so the narrowing below cannot truncate.
         let workers = config_values::whole(quality, "quality.coverage_workers_count", 1, Some(u64::from(u32::MAX)))?;
+        let (mut tools, mut sandbox_settings) = (tools(toolchains)?, sandbox_settings(sandbox)?);
+        add_wheels(&doc, &mut tools, &mut sandbox_settings);
         Ok(HomeConfig {
-            tools: tools(toolchains)?,
+            tools,
             profiles: profiles(toolchains)?,
             workers_count: workers as u32,
             reason_max_chars: config_values::whole(quality, "quality.reason_max_chars", 1, None)? as usize,
@@ -68,7 +70,7 @@ impl HomeConfig {
                 as u32,
             env_pass: config_values::strings(sandbox, "gate_sandbox.env_pass")?,
             env_set: string_map(sandbox, "env_set", "gate_sandbox")?,
-            sandbox: sandbox_settings(sandbox)?,
+            sandbox: sandbox_settings,
             hooks: doc.get("hooks").cloned().unwrap_or(Value::Null),
         })
     }
@@ -154,6 +156,16 @@ fn tools(toolchains: &Map<String, Value>) -> Result<BTreeMap<String, String>, St
         }
     }
     Ok(out)
+}
+
+/// The installed wheels' directory (driver.driver_wheels), when the home names one: the `{wheels}` placeholder, and a
+/// read-only mount of the sandbox. The mount is derived here, not listed in gate_sandbox.home_read: a machine's
+/// local.json replaces that list whole, and the commands that name `{wheels}` would lose it (config/wheels.py mounted).
+fn add_wheels(doc: &Value, tools: &mut BTreeMap<String, String>, sandbox: &mut Settings) {
+    if let Some(dir) = doc.get("driver").and_then(|driver| driver.get("driver_wheels")).and_then(Value::as_str) {
+        tools.insert(crate::tools::WHEELS.to_string(), dir.to_string());
+        sandbox.home_read.push(crate::tools::account_path(dir).display().to_string());
+    }
 }
 
 fn profiles(toolchains: &Map<String, Value>) -> Result<BTreeMap<String, Map<String, Value>>, String> {

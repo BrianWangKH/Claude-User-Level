@@ -19,7 +19,7 @@ pub const FRESHNESS: [&str; 3] = ["guarddog_lists", "osv_db", "advisory_db"];
 pub const GATES: [&str; 5] = ["gitleaks", "semgrep", "osv", "cargo-audit", "guarddog"];
 /// The reasons a scan is skipped (keys of `skip_messages`): an engine, the rules or a database is not installed.
 pub const SKIP_KINDS: [&str; 3] = ["engine", "rules", "database"];
-const REQUIRED: [&str; 16] = [
+const REQUIRED: [&str; 18] = [
     "skipped_exit_codes",
     "skip_messages",
     "skip_checks",
@@ -28,6 +28,8 @@ const REQUIRED: [&str; 16] = [
     "semgrep_rule_paths",
     "guarddog_list_files",
     "guarddog_stderr_block_patterns",
+    "guarddog_recorded_rule_prefixes",
+    "guarddog_approved_wheels",
     "freshness_hours",
     "env_allowlist",
     "spawn_busy_retries_count",
@@ -53,6 +55,11 @@ pub struct Config {
     semgrep_rule_paths: Vec<String>,
     guarddog_list_files: BTreeMap<String, String>,
     stderr_block_patterns: Vec<String>,
+    recorded_rule_prefixes: Vec<String>,
+    /// Per approved wheel (its SHA-256), the rules a person accepted for that very file.
+    approved_wheels: BTreeMap<String, Vec<String>>,
+    /// `driver.driver_wheels`, the directory the wheels are installed from (one value for the whole home).
+    wheels: Option<String>,
     env_allowlist: Vec<String>,
     spawn_busy_retries_count: u32,
     gitleaks_config: String,
@@ -123,6 +130,11 @@ impl Config {
         if patterns.iter().any(String::is_empty) {
             return Err("security_gate.guarddog_stderr_block_patterns has an empty pattern".into());
         }
+        let recorded = config_values::strings(map, "security_gate.guarddog_recorded_rule_prefixes")?;
+        if recorded.iter().any(String::is_empty) {
+            return Err("security_gate.guarddog_recorded_rule_prefixes has an empty prefix, which would match every rule".into());
+        }
+        let approved_wheels = approved_wheels(&map["guarddog_approved_wheels"])?;
         let env_allowlist = env_names(map)?;
         // Checked against u32::MAX by the shared reader, so the narrowing cannot truncate.
         let retries = config_values::whole(map, "security_gate.spawn_busy_retries_count", 0, Some(u64::from(u32::MAX)))?
@@ -144,6 +156,9 @@ impl Config {
             semgrep_rule_paths: rules,
             guarddog_list_files: list_files,
             stderr_block_patterns: patterns,
+            recorded_rule_prefixes: recorded,
+            approved_wheels,
+            wheels: None,
             env_allowlist,
             spawn_busy_retries_count: retries,
             gitleaks_config,
@@ -154,6 +169,39 @@ impl Config {
             skip_messages,
             skip_checks,
         })
+    }
+
+    /// This config with the directory of the installed wheels (`driver.driver_wheels`).
+    #[must_use]
+    pub fn with_wheels(mut self, configured: Option<String>) -> Config {
+        self.wheels = configured.filter(|raw| !raw.is_empty());
+        self
+    }
+
+    /// The directory of the installed wheels; not configured, or not a directory, is an error.
+    ///
+    /// # Errors
+    ///
+    /// `driver.driver_wheels` is not set, broken, or names no directory.
+    pub fn wheels(&self) -> Result<PathBuf, String> {
+        let what = "driver.driver_wheels";
+        let raw = self.wheels.as_deref().ok_or_else(|| format!("{what} is not set, so no installed wheel can be scanned"))?;
+        let path = self.resolve_path(raw, what)?;
+        if path.is_dir() {
+            Ok(path)
+        } else {
+            Err(format!("{what} {} is not a directory", path.display()))
+        }
+    }
+
+    /// Whether a guarddog rule only names an ability (read a file, open a connection): recorded, never a block.
+    pub fn is_recorded_rule(&self, rule: &str) -> bool {
+        self.recorded_rule_prefixes.iter().any(|prefix| rule.starts_with(prefix.as_str()))
+    }
+
+    /// Whether a person accepted `rule` for the wheel with this SHA-256.
+    pub fn is_approved(&self, sha256: &str, rule: &str) -> bool {
+        self.approved_wheels.get(sha256).is_some_and(|rules| rules.iter().any(|accepted| accepted == rule))
     }
 
     /// How the scanners run (Sandboxed from the CLI's from_sections).
@@ -620,6 +668,33 @@ fn scan_lockfiles(value: &Value, ecosystems: &BTreeMap<String, String>) -> Resul
         guarddog.insert(eco.clone(), list);
     }
     Ok((osv, cargo_audit, guarddog))
+}
+
+/// `guarddog_approved_wheels`: SHA-256 -> {package, rules, reason}. Each field is needed, so an approval always says what
+/// was accepted and why, and it holds for that file and those rules only.
+fn approved_wheels(value: &Value) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let what = "security_gate.guarddog_approved_wheels";
+    let mut out = BTreeMap::new();
+    for (sha256, entry) in object(value, what)? {
+        if sha256.starts_with('_') {
+            continue;
+        }
+        if sha256.len() != 64 || !sha256.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+            return Err(format!("{what} key {sha256:?} is not a lowercase SHA-256"));
+        }
+        let entry = object(entry, &format!("{what}.{sha256}"))?;
+        for key in ["package", "reason"] {
+            if entry.get(key).and_then(Value::as_str).is_none_or(str::is_empty) {
+                return Err(format!("{what}.{sha256}.{key} must be a non-empty string"));
+            }
+        }
+        let rules = string_list(
+            entry.get("rules").ok_or_else(|| format!("{what}.{sha256}.rules is missing"))?,
+            &format!("{what}.{sha256}.rules"),
+        )?;
+        out.insert(sha256.clone(), rules);
+    }
+    Ok(out)
 }
 
 fn list_files(value: &Value) -> Result<BTreeMap<String, String>, String> {

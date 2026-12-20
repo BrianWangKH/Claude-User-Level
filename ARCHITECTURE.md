@@ -1,10 +1,35 @@
 # Architecture
 
-## Purpose and placement
+A topic is a planned change. A run is one execution of its graph. A worktree holds files, a checkpoint holds progress, and a Git revision identifies the code under review. Keeping these identities separate lets a person close a conversation, reopen it and find out what is actually running.
 
-The installed tree contains the Claude Code home runtime and the development tools available to it. Its files live under the home root, and paths in configuration and documentation are relative to that root. Public releases use the same installed-home tree and omit configured verification-only and private-data paths.
+[First topic](docs/getting-started.md) · [Design rationale](docs/philosophy.md) · [Workflow comparison](docs/workflows.md) · [Trust boundaries](docs/security.md)
 
-LangGraph runs the topic lifecycle. Conversation skills support interactive planning and development.
+## Reuse across workflows
+
+```mermaid
+flowchart TD
+    Feature["Feature · plan and spec review"] --> Shared["Shared QA and development subgraph"]
+    Minor["Minor fix"] --> Shared
+    Hot["Hot fix"] --> Combined["Combined worker subgraph"]
+    Shared -->|Feature| Blind["Blind review and verification"]
+    Shared -->|Minor fix| Request["Review against request"]
+    Combined --> Request
+    Blind --> Integration["Integration"]
+    Request --> Integration
+```
+
+The parent selects the repair scope and review policy. The child owns the checks required to return a completed implementation. This division lets a feature and a minor fix share the same QA boundary without giving their reviewers the same information.
+
+## Trace a request
+
+| Question | Start here | What to follow |
+|---|---|---|
+| How is a plan interpreted? | [Branch parser](driver/plan_branch.py) and [run entry](driver/minor_fix_run.py) | The topic name and branch select a graph. The entry handles all three families. |
+| Who decides the next step? | [Shared parent wiring](driver/minor_fix.py) and [feature routes](driver/feature_flow.py) | Parent decisions, review, interruption and integration |
+| Who can change a file? | [Role limits](driver/role_limits.py) and [guard](driver/role_guard.py) | Restrictions at launch and comparisons after a role returns |
+| What did the checks examine? | [Change sources](driver/change_source.py) and [commit node](driver/commit_node.py) | Test-only inputs, whole-topic inputs and pending edits |
+| How does a role report back? | [Adapter](driver/adapter.py) and [node handling](driver/nodes.py) | CLI events, structured results and validated state |
+| Can this commit merge? | [Merge facts](driver/local_merge_node.py) and [conditions](driver/merge_checks.py) | Reviewed and checked revisions, target, pending changes and holds |
 
 ## Architecture overview
 
@@ -27,7 +52,44 @@ Hook command bridge --------------------------> LangGraph driver
 
 `wt` is a thin control interface. `wt launch` asks the driver to create the branch and worktree from the plan; the driver advances the graph from its checkpoint. `wt status` reads driver run state. `wt resume` resumes or answers a waiting run, and `wt stop` stops the run. Queue operations are helper code around driver launches and merge ordering.
 
-The two active flow definitions are the minor-fix driver and the feature-flow blueprint. They define role order, gate placement, retry and repair routes, and points where a person must decide. The interactive `feature-flow` skill continues to guide conversation-based development outside a driver run.
+The driver defines three parent graphs in Python, [minor fix](driver/minor_fix.py), [hot fix](driver/hot_fix.py) and [feature flow](driver/feature_flow.py). They define role order, gate placement, retry and repair routes, and points where a person must decide. The interactive `feature-flow` skill continues to guide conversation-based development outside a driver run.
+
+Minor fix and feature flow delegate implementation to the [implementation subgraph](driver/implementation.py). A round can request QA, development, or both. QA edits tests. The driver checks and commits those test changes. Every route checks the topic again, including changes already committed. A CRAP block returns to QA with any pending implementation still uncommitted. After the checks pass, the driver commits any remaining implementation. The parent runs mutation on the committed change. The minor-fix reviewer sees the original request. A merge conflict keeps its combined index until the merge commit.
+
+Hot fix runs one Opus worker for diagnosis, regression tests and implementation. Security, static analysis, the test suite with coverage, and CRAP run before the driver commits the combined change. A quality block returns to that worker. Both fix flows run mutation and independent code review against the original request. Hot fix routes test and implementation findings back to the same worker. A decision the graph cannot resolve waits for a person.
+
+Feature flow first has the QA planner write a test plan and the spec reviewer check it against the feature plan. Open questions return to the planner with answers. Feature code review remains blind to the plan. The reviewer infers a specification from the change and the verifier compares it with the approved plan. If a merge changes HEAD, the new commit must pass the merge gates, review, and verification again. Finish existing feature and minor-fix runs with the driver version that started them before upgrading. The driver rejects checkpoints with missing or incompatible graph versions. All parents synchronously checkpoint child steps before the next role starts.
+
+## What survives a restart?
+
+The [worktree lifecycle](driver/worktree_life.py) establishes the copied plan and its fingerprint. The driver records [role budgets](driver/budgets.py) and persists progress through the [state store](driver/store.py). A status report is useful for observation. The checkpoint determines where execution can resume.
+
+When diagnosing a stopped run, first identify the active run, then its pending node and the revision in the worktree. A graph can have completed steps with uncommitted work still present. See [operations](docs/operations.md) before intervening.
+
+## Recovering at a commit boundary
+
+A run can stop after Git records a commit but before the next graph state is durable. Replaying a commit blindly would risk duplicating work. The [commit node](driver/commit_node.py) can identify its own named commit by the run, node and round trailers on HEAD. That check covers a specific side effect. It does not make arbitrary shell commands safe to replay.
+
+| Question | Authoritative evidence |
+|---|---|
+| Where should execution continue? | The graph checkpoint for this run and the compatible graph version |
+| What did the driver last report? | The atomically replaced [status record](driver/run_status.py) |
+| Is that process still alive? | [Process control](driver/run_control.py) checks the PID and process start time to distinguish reuse. |
+| What code is actually present? | Git HEAD, index and worktree, compared with the recorded checks |
+| Who has the next merge turn? | The main checkout's [merge queue](driver/merge_queue.py) |
+
+This division lets a status query stay cheap. It can read a small file and check process identity without importing LangGraph or opening a checkpoint for execution.
+
+## What local integration checks
+
+The [local merge node](driver/local_merge_node.py) collects facts. The [merge checks](driver/merge_checks.py) evaluate them. This split makes it possible to test a missing review or moved branch without building a repository for every combination.
+
+- **Project and target.** Check project policy, the main checkout's branch, target containment and outstanding worktree edits.
+- **Human review.** Configured paths and newly added URLs can require a decision. A hold is distinct from a failed suite.
+- **Revision.** Tests must cover the current HEAD. The review check separately evaluates the recorded verdict and changes since that review. It allows a narrow documentation-only case and recognizes a recorded judge override of findings.
+- **Acceptance.** Planned data and verifier steps require their own successful outcomes when applicable.
+
+See [two topics reaching integration](docs/operations.md#why-a-ready-topic-can-still-be-waiting) for an example.
 
 ## Components
 
@@ -37,7 +99,7 @@ The Python driver in [`driver/`](driver/) builds and runs LangGraph flows. It ow
 
 [`driver/adapter.py`](driver/adapter.py) builds Claude Code arguments and converts stream events into role results. Installing the framework does not require a Claude Code account. Running the included role adapter requires an authenticated Claude Code CLI. To integrate another executor, implement its argument builder and output normalization, wire it into the role runner, and validate its filesystem grants and report handling. A command name alone cannot translate between CLI protocols.
 
-QA, developer, reviewer, flow-judge, and optional verification nodes have distinct prompts and bounded transitions. The graph's definition determines which roles and gates run. A missing, malformed, or unknown role result cannot be treated as approval.
+QA, developer, hot fix worker, reviewer, flow-judge, and optional verification nodes have distinct prompts and bounded transitions. The graph's definition determines which roles and gates run. A missing, malformed, or unknown role result cannot be treated as approval.
 
 ### Hooks and worktree controls
 
@@ -47,15 +109,19 @@ The pane discovers runs through thread markers in the main checkout's Git direct
 
 ### Role-change guard
 
-[`driver/role_guard.py`](driver/role_guard.py) snapshots repository state around QA, developer, and reviewer nodes, then compares the snapshots against role-specific path rules. Reviewer changes are prohibited; QA and developer have separate allowed path classes. It reads protected path policy from the committed project configuration at the applicable base. Findings route through graph state and failure/decision edges.
+[`driver/role_guard.py`](driver/role_guard.py) snapshots repository state around QA, developer, and reviewer nodes, then compares the snapshots against role-specific path rules. Reviewer changes are prohibited; QA and developer have separate allowed path classes. A hot fix worker may edit both tests and production code. Test and gate settings (`qaConfig`), Git refs and protected project settings remain guarded for every role. It reads protected path policy from the committed project configuration at the applicable base. Findings route through graph state and failure/decision edges.
 
 ### Quality and security gates
 
-Both flows check QA changes with security and static gates before development. The lint gate produces static facts. The driver combines those facts with the coverage report to calculate CRAP scores. Mutation scanning applies a separate deadline to each mutant. The graph routes failed checks to repair or a decision point.
+Minor fix and feature check QA changes with security and static gates before development. Hot fix checks the combined change. See [quality evidence](docs/quality.md) for red checks, skipped results and mutation. The lint gate produces static facts. The driver combines those facts with the coverage report to calculate CRAP scores. Mutation scanning applies a separate deadline to each mutant. The graph routes failed checks to repair or a decision point.
 
 The Python driver invokes Rust gate binaries built locally by the installer. Rust gates use `hooks/lib/gate-runner-core/` for sandboxed commands. Python tools use [`hooks/lib/qg_common.py`](hooks/lib/qg_common.py). Bubblewrap isolates files and networking. Optional cgroups limit resource use.
 
 [`hooks/tools/build-gates.py`](hooks/tools/build-gates.py) builds the four gate binaries and the related-tests tool from locked Cargo manifests. The binaries are local build products. See [Installation](README.md#installation) for cache preparation.
+
+### Parallel work on one host
+
+Topic worktrees isolate files. Test processes still compete for the same CPU and memory. The [reservation ledger](docs/testing-the-harness.md#share-capacity-across-worktrees) coordinates participating launchers across topics. Optional cgroups limit actual gate process usage. These controls address different stages of execution.
 
 ### State, events, and reports
 
@@ -65,9 +131,7 @@ The driver validates role reports and records their outputs in graph state. Each
 
 ### Worktree and merge coordination
 
-The driver records the approved plan and run inputs used by the flow. Role processes work in the topic worktree under the configured Claude and gate sandboxes. The role guard detects changes outside each role's allowed paths.
-
-Local mode uses the driver's merge stage and checks recorded graph facts, Git state, and configured hold conditions before merging. A held merge can be resumed or approved through the `wt` controls. PR mode leaves publication and final integration to a person. Hook scripts do not perform automatic topic merges.
+The driver coordinates local integration through the [merge queue](driver/merge_queue.py). See [local checks](#what-local-integration-checks) for eligibility and [operations](docs/operations.md) for holds and PR handoff.
 
 ### Configuration and tools
 
@@ -89,9 +153,9 @@ The driver reads project-specific gate commands and settings from the target rep
 
 ### Role filesystem isolation
 
-Claude Code launches directly. Its native sandbox confines Bash commands. Tool permissions govern built-in file access. The CLI process itself runs with the user's access. Keep the home settings in place. The driver supplies role-specific settings for Git metadata, read-only review, scoped planning edits and topic scratch space. A planning role uses explicit file permissions for its edits and a read-only Bash worktree.
+Claude Code launches directly. Its native sandbox confines Bash commands. Tool permissions govern built-in file access. The CLI process itself runs with the user's access. Keep the home settings in place. The driver supplies role-specific settings for Git metadata, read-only review, scoped planning edits and each role's own scratch space, apart from the temp directory of ordinary sessions. A planning role uses explicit file permissions for its edits and a read-only Bash worktree.
 
-The driver uses its regular uv cache. Sessions and roles read the wheels downloaded by the installer. uv builds its own cache in each session or topic directory. Sandboxed gate commands use their private temporary directory for uv writes. Native lint and red checks use separate temporary directories and Landlock ABI 3 or newer. The driver does not wrap Claude Code in another mount namespace or Landlock domain.
+The driver uses its regular uv cache. Sessions and roles read the wheels downloaded by the installer. uv builds its own cache in each session or role directory. Sandboxed gate commands read the same wheels, mounted read-only, and use their private temporary directory for uv writes. Package versions come from `deps/uv.lock` through `deps/requirements.txt`, with hashes. Native lint and red checks use separate temporary directories and Landlock ABI 3 or newer. The driver does not wrap Claude Code in another mount namespace or Landlock domain.
 
 ## Limitations
 

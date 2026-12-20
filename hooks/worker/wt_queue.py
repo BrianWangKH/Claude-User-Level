@@ -98,7 +98,7 @@ WT_CONTROLS = HERE / "wt_controls.py"  # the driver's status is read through its
 WORKER_CONTROL = HERE / "worker-control.py"
 DRIVER_STATUS_TIMEOUT_SECONDS = 90  # above wt_controls' own driver status timeout (60 s) plus the start of the run
 BUSY_PHASES = ("running", "unknown")
-BRANCH = re.compile(r"^(feature|fix)/[a-z0-9]+/([a-z0-9]+(?:-[a-z0-9]+){1,3})$")
+BRANCH = re.compile(r"^(feature|fix|hotfix)/[a-z0-9]+/([a-z0-9]+(?:-[a-z0-9]+){1,3})$")
 TAG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 
@@ -203,7 +203,7 @@ def spec(mainDir, topic):
 	planned = planBranchOf(mainDir, topic)
 	match = BRANCH.match(str(data.get("branch") or ""))
 	if not match or match.group(2) != topic:
-		raise Refused(f"plans/queue/{topic}.json: branch must be <feature|fix>/<scope>/{topic}")
+		raise Refused(f"plans/queue/{topic}.json: branch must be <feature|fix|hotfix>/<scope>/{topic}")
 	if data["branch"] != planned:
 		raise Refused(f"plans/queue/{topic}.json: branch {data['branch']} is not the Branch line of "
 			f"{plan_branch.topicPlanRelOf(topic)} ({planned})")

@@ -12,8 +12,7 @@ Every scenario gets its own temporary root under <TMPDIR>/<driver_rehearsal_temp
 the scenario unless --keep. The repo's own code and config are read (imported); nothing else is written outside the root.
 
 The graph seam: each run's graph is built by graphSeam(ws, saver, evidenceDir, mainDir, crapJudge, kind), kind being the run's graph
-kind (minor-fix or feature-flow). The default is graphOfKind: minorFixGraph for minor-fix, blueprintGraph (blueprints/feature-flow.json)
-for feature-flow, both with the scripted model and gates.
+kind. The default is graphOfKind: topicGraph for each kind with the scripted model and gates.
 
 A route is the node starts of one invocation (the progress records of the graph's nodes), with each parallel fan-out's members
 collapsed into one sorted tuple. A mismatch of a route or an end fact is printed with its first differing step; the exit code is
@@ -147,7 +146,7 @@ class Scenario:
 	title: str
 	body: object  # body(ws): the scenario's CLI calls, cut and observe
 	topics: tuple = ()  # the topics whose end state is checked
-	branchType: str = "fix"  # the branch type of the scenario's topics: fix (minor-fix graph) or feature (feature-flow blueprint)
+	branchType: str = "fix"  # the branch type of the scenario's topics: fix, hotfix or feature
 	script: dict = field(default_factory=dict)  # role -> headers (FakeAdapter's script: the last one repeats)
 	hooks: dict = field(default_factory=dict)  # role -> hook(ws, cwd, callNumber); True from the hook skips the role's own edit
 	gates: dict = field(default_factory=dict)  # gate -> [(status, message), ...] (the last one repeats)
@@ -203,7 +202,14 @@ class RehearsalModel(FakeAdapter):
 			result = super().runRole(role, promptMd, budgetUsd, cwd)
 		finally:
 			self.write = saved
-		if role == "code-reviewer":  # the reviewer's inferred spec, where the feature flow's deps point (specFileOf)
+		self.roleFiles(role, cwd, number, skipEdit)
+		return result
+
+	def roleFiles(self, role, cwd, number, skipEdit):
+		if role == "qa-planner" and not skipEdit:
+			topic = self.ws.scenario.topics[0]
+			writeText(cwd, os.path.join("plans", "tests", topic + ".md"), "# Test plan\n")
+		if role == "code-reviewer" and self.ws.scenario.branchType == "feature":
 			with open(specFileOf(self.ws), "w", encoding="utf-8") as handle:
 				handle.write("# inferred spec (rehearsal)\n")
 		if role == "qa" and not skipEdit:
@@ -215,7 +221,6 @@ class RehearsalModel(FakeAdapter):
 			path = os.path.join(cwd, "changes", f"{role}-{len(self.calls)}.txt")
 			if os.path.isfile(path):
 				os.remove(path)  # read only: the reviewer changes nothing in the worktree
-		return result
 
 
 class TeeSink:
@@ -383,29 +388,16 @@ def noFetch(cwd):
 	return True, ""
 
 
-def minorFixGraph(ws, saver, evidenceDir, mainDir, crapJudge):
+def topicGraph(ws, saver, evidenceDir, mainDir, crapJudge, feature=False, hot=False):
 	"""The minor-fix graph with the model and the gates scripted; everything else is the real graph."""
-	return minor_fix.buildMinorFix(adapter=ws.model, evidenceDir=evidenceDir, checkpointer=saver,
+	from driver.feature_flow import buildFeatureFlow
+	from driver.hot_fix import buildHotFix
+	build = buildFeatureFlow if feature else buildHotFix if hot else minor_fix.buildMinorFix
+	options = {"inferredSpecPath": lambda state: specFileOf(ws), "verifyScanner": ws.scanner("verify")} if feature else {}
+	return build(**options, adapter=ws.model, evidenceDir=evidenceDir, checkpointer=saver,
 		coverageScanner=ws.scanner("coverage-gate"), crapJudge=crapJudge, staticScanner=ws.scanner("static-gate"),
 		securityScanner=ws.scanner("security-gate"), redScanner=ws.scanner("red-check"), mutationScanner=ws.scanner("mutation"),
 		reviewMutantScanner=ws.scanner("review-mutant"), fetch=noFetch, clock=ws.clock, mergeOriginRunner=ws.mergeOriginRunner)
-
-
-# the blueprint's scanner keys (blueprint.Builder deps "scanners") -> the gate names of the scripted gates
-BLUEPRINT_SCANNERS = {"static": "static-gate", "coverage": "coverage-gate", "red": "red-check", "mutation": "mutation",
-	"security": "security-gate", "review-mutant": "review-mutant"}
-
-
-def blueprintGraph(ws, saver, evidenceDir, mainDir, crapJudge):
-	"""The feature-flow blueprint (blueprints/feature-flow.json, the real compiler) with the same scripted model, gates and clock as
-	the minor-fix graph. Its worktree life is the real one (no lifeRunnersFor override)."""
-	from driver import blueprint  # the blueprint compiler: only the graphs the rehearsal builds reach this
-
-	deps = {"adapter": ws.model, "evidenceDir": evidenceDir, "mainDir": mainDir, "crapJudge": crapJudge,
-		"scanners": {**{key: ws.scanner(gate) for key, gate in BLUEPRINT_SCANNERS.items()}, "verify": ws.scanner("verify")},
-		"fetch": noFetch, "clock": ws.clock,
-		"mergeOriginRunner": ws.mergeOriginRunner, "inferredSpecPath": lambda state: specFileOf(ws)}
-	return blueprint.compile(blueprint.loadBlueprint(), checkpointer=saver, deps=deps)
 
 
 def specFileOf(ws):
@@ -416,8 +408,8 @@ def specFileOf(ws):
 def graphOfKind(ws, saver, evidenceDir, mainDir, crapJudge, kind):
 	"""The graph seam: the graph of the run's kind (minor_fix_run.compileGraph's kind), built with the scripted model and gates."""
 	if kind == minor_fix_run.FEATURE_FLOW_KIND:
-		return blueprintGraph(ws, saver, evidenceDir, mainDir, crapJudge)
-	return minorFixGraph(ws, saver, evidenceDir, mainDir, crapJudge)
+		return topicGraph(ws, saver, evidenceDir, mainDir, crapJudge, feature=True)
+	return topicGraph(ws, saver, evidenceDir, mainDir, crapJudge, hot=kind == minor_fix_run.HOT_FIX_KIND)
 
 
 @contextlib.contextmanager
@@ -667,7 +659,7 @@ def twoTopicsBody(ws):
 
 
 def featureBody(ws):
-	"""A feature/ branch: the run is the feature-flow blueprint, not the minor-fix graph."""
+	"""A feature/ branch: the run is the feature-flow parent, not the minor-fix graph."""
 	topic = ws.scenario.topics[0]
 	ws.start(topic)
 	ws.cut("run", topic)
@@ -771,22 +763,19 @@ def childMain(argv):
 
 # ---- the scenarios -------------------------------------------------------------------------------------------------------------
 
-UPTO_REVIEW = [
-	"create_worktree", "plan_setup", "qa_snapshot", "qa", "qa_guard", "red_cases", "red_check", "qa_start",
-	("security_qa", "static_qa"), "qa_join", "commit_qa", "restore_message", "developer_snapshot", "developer",
-	"developer_guard", "dev_start", ("coverage_gate", "security_dev", "static_dev"), "dev_join", "crap_start",
-	("crap_gate", "mutation_gate"), "gates_join", "commit_round",
-]
+ENTER = ["implementation", "enter"]
+QA_ROUND = ["qa_snapshot", "qa", "qa_guard", "qa_gates", "commit_tests"]
+DEV_WORK = ["developer_snapshot", "developer", "developer_guard", "dev_gates"]
+EXIT = ["commit_impl", "mutation_gate"]
+BOTH = ENTER + QA_ROUND + DEV_WORK + EXIT
+UPTO_REVIEW = ["create_worktree", "plan_setup"] + BOTH
 QA_GROUP = ("security_qa", "static_qa")
 DEV_GROUP = ("coverage_gate", "security_dev", "static_dev")
-CRAP_GROUP = ("crap_gate", "mutation_gate")
 MERGE_DEV_GROUP = ("merge_security", "merge_static", "merge_coverage")
-MERGE_CRAP_GROUP = ("merge_crap", "merge_mutation")
 HAPPY = UPTO_REVIEW + ["code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge",
 	"finish_worktree", "todo_write"]
-DEVELOPER_ROUND = ["developer_snapshot", "developer", "developer_guard", "dev_start", DEV_GROUP, "dev_join", "crap_start",
-	CRAP_GROUP, "gates_join", "commit_round"]
-MERGE_STAGE = ["merge_start", MERGE_DEV_GROUP, "merge_dev_join", "merge_crap_start", MERGE_CRAP_GROUP, "merge_gates_join"]
+DEVELOPER_ROUND = ENTER + DEV_WORK + EXIT
+MERGE_STAGE = ["merge_start", MERGE_DEV_GROUP, "merge_dev_join", "merge_crap", "mutation_gate"]
 MOVED = UPTO_REVIEW + ["code_reviewer", "review_mutant", "merge_origin"] + MERGE_STAGE + ["code_reviewer", "review_mutant",
 	"merge_origin", "mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]  # the target moved before the merge
 LANDED = {"worktree_removed": True, "branch_kept": True, "merged": True, "plan_removed": True, "run_deleted": True}
@@ -832,15 +821,28 @@ def conflictDeveloper(ws, cwd, number):
 	return True
 
 
+FEATURE_START = ["create_worktree", "plan_setup", "qa_planner", "spec_review"]
+ACCEPTANCE = ["code_reviewer", "review_mutant", "verify", "verifier"]
+FEATURE_END = ACCEPTANCE + ["merge_origin", "mode_check", "facts", "local_merge", "finish_worktree", "todo_write"]
+
+HOT_WORK = ["worker_snapshot", "worker", "worker_guard", "worker_gates"]
+HOT_START = ["create_worktree", "plan_setup"] + ENTER
+HOT_END = EXIT + HAPPY[len(UPTO_REVIEW):]
+
 SCENARIOS = [
+	Scenario("hot-fix-repair", "one worker repairs a CRAP block before commit and fix review",
+		namedBody("rehearse-hot"), topics=("rehearse-hot",), branchType="hotfix",
+		script={"hot-fix-worker": [DONE], "code-reviewer": [approve()]},
+		gates={"crap-gate": [(BLOCK, "missing coverage"), (PASS, "")]},
+		expectedRoutes={"run": HOT_START + HOT_WORK * 2 + HOT_END},
+		expectedEnd=landed("rehearse-hot")),
 	Scenario("happy-path", "happy path to finish and cleanup", happyBody, topics=("rehearse-happy",),
 		script=dict(PLAIN, **{"code-reviewer": [approve()]}), expectedRoutes={"run": HAPPY},
 		expectedEnd=landed("rehearse-happy")),
 	Scenario("gate-block-fix", "gate block in the developer round, then the fix", gateBody, topics=("rehearse-gate",),
 		script=dict(PLAIN, **{"code-reviewer": [approve()]}),
 		gates={"static-gate": [(PASS, ""), (BLOCK, "static: finding in the developer's change"), (PASS, "")]},
-		expectedRoutes={"run": UPTO_REVIEW[:18] + ["count_to_developer", "developer_snapshot", "developer", "developer_guard",
-			"dev_start", DEV_GROUP, "dev_join"] + UPTO_REVIEW[18:] + ["code_reviewer", "review_mutant", "merge_origin",
+		expectedRoutes={"run": UPTO_REVIEW[:-2] + DEV_WORK + EXIT + ["code_reviewer", "review_mutant", "merge_origin",
 			"mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-gate"), **{"gate.static-gate.calls": 3})),
 	Scenario("review-must-fix-role", "reviewer must-fix goes to the flow judge, which routes qa, then the developer", reviewBody,
@@ -849,8 +851,7 @@ SCENARIOS = [
 			changes(**{"FIX-DEVELOPER": "F3", "FIX-QA": "none"}), approve()],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: must-fix qa F1 add the case\nDECISION: must-fix developer F2 fix it"},
 				{"STATUS": "DONE", "BODY": "DECISION: must-fix developer F3 rename it"}]}),
-		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "judge_route", "count_to_qa", "qa_snapshot", "qa", "qa_guard",
-			"red_cases", "red_check", "qa_start", QA_GROUP, "qa_join", "commit_qa", "restore_message"] + DEVELOPER_ROUND + ["code_reviewer", "judge_route",
+		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "judge_route", "count_to_qa"] + BOTH + ["code_reviewer", "judge_route",
 			"count_to_developer"] + DEVELOPER_ROUND + ["code_reviewer", "review_mutant", "merge_origin", "mode_check",
 			"verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=landed("rehearse-review")),
@@ -858,8 +859,7 @@ SCENARIOS = [
 		namedBody("rehearse-qaonly"), topics=("rehearse-qaonly",),
 		script=dict(PLAIN, **{"code-reviewer": [changes(**{"FIX-DEVELOPER": "F2", "FIX-QA": "F1"}), approve()],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: must-fix qa F1 add the case"}]}),
-		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "judge_route", "count_to_qa_only", "qa_snapshot", "qa", "qa_guard",
-			"red_cases", "red_check", "qa_start", QA_GROUP, "qa_join", "commit_qa", "dev_start", DEV_GROUP, "dev_join", "crap_start", CRAP_GROUP, "gates_join",
+		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "judge_route", "count_to_qa_only"] + ENTER + QA_ROUND + ["dev_gates"] + EXIT + [
 			"code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge",
 			"finish_worktree", "todo_write"]},
 		expectedEnd=landed("rehearse-qaonly")),
@@ -869,16 +869,15 @@ SCENARIOS = [
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: must-fix qa F1 add the boundary test\nDECISION: must-fix developer F2 "
 				"remove the dead branch"}]}),
 		gates={"mutation": [(BLOCK, "mutation-scan findings: one survivor"), (PASS, "")]},
-		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "review_mutant", "judge_route", "count_to_qa", "qa_snapshot", "qa",
-			"qa_guard", "qa_start", QA_GROUP, "qa_join", "commit_qa", "restore_message"] + DEVELOPER_ROUND + ["code_reviewer",
+		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "review_mutant", "judge_route", "count_to_qa"] + BOTH + ["code_reviewer",
 			"review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-survivors"), **{"gate.mutation.calls": 2})),
-	Scenario("crap-block-recorded", "a CRAP block is recorded: the round goes on to the commit and the reviewer, not the developer",
+	Scenario("crap-repair", "CRAP returns to QA before the implementation commit and mutation",
 		namedBody("rehearse-crap"), topics=("rehearse-crap",),
 		script=dict(PLAIN, **{"code-reviewer": [approve()]}),
-		gates={"crap-gate": [(BLOCK, "crap-gate findings: one function over the limit")]},
-		expectedRoutes={"run": HAPPY},
-		expectedEnd=dict(landed("rehearse-crap"), **{"gate.crap-gate.calls": 1})),
+		gates={"crap-gate": [(BLOCK, "crap-gate findings: one function over the limit"), (PASS, "")]},
+		expectedRoutes={"run": UPTO_REVIEW[:-2] + QA_ROUND + ["dev_gates"] + HAPPY[len(UPTO_REVIEW)-2:]},
+		expectedEnd=dict(landed("rehearse-crap"), **{"gate.crap-gate.calls": 2, "gate.mutation.calls": 1})),
 	Scenario("follow-up-todo", "approval with a follow-up: the flow judge writes plans/todo.md", followUpBody,
 		topics=("rehearse-followup",),
 		script=dict(PLAIN, **{"code-reviewer": [approve(**{"FOLLOW-UP": "F1"})],
@@ -900,7 +899,7 @@ SCENARIOS = [
 			"src/calc.py")},
 		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "review_mutant", "merge_origin", "conflict_route",
 			"conflict_next", "developer_snapshot", "developer", "developer_guard", "conflict_next", "qa_start", QA_GROUP,
-			"qa_join", "dev_start", DEV_GROUP, "dev_join", "crap_start", CRAP_GROUP, "gates_join", "merge_complete"]
+			"qa_join", "dev_start", DEV_GROUP, "dev_join", "crap_gate", "merge_complete"]
 			+ MERGE_STAGE + ["code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge",
 			"finish_worktree", "todo_write"]},
 		expectedEnd=landed("rehearse-conflict")),
@@ -912,8 +911,8 @@ SCENARIOS = [
 			**{"finish order": ["rehearse-head", "rehearse-third", "rehearse-second"]})),
 	Scenario("stop-resume", "stop a held run, then resume it from its checkpoint", stopBody, topics=("rehearse-stop",),
 		script=dict(PLAIN, **{"code-reviewer": [approve()]}),
-		expectedRoutes={"first": ["create_worktree", "plan_setup", "qa_snapshot", "qa"],
-			"resume": HAPPY[3:]},
+		expectedRoutes={"first": UPTO_REVIEW[:6],
+			"resume": ["implementation"] + HAPPY[5:]},
 		expectedEnd=dict(landed("rehearse-stop"), **{"stop said stopped": True, "held child exit": 0,
 			"state after stop": "stopped", "node after stop": "qa"})),
 	Scenario("stop-answer-finish", "a judge stop at the developer, the person's answer, then the run to its end", answerBody,
@@ -921,7 +920,7 @@ SCENARIOS = [
 		script={"qa": [DONE], "developer": [{"STATUS": "BLOCKED"}, DONE], "code-reviewer": [approve()],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: ask-user which fix does the person want?"}]},
 		expectedRoutes={
-			"stop": UPTO_REVIEW[:UPTO_REVIEW.index("developer") + 1] + ["judge", "needs_decision"],
+			"stop": UPTO_REVIEW[:UPTO_REVIEW.index("developer_guard") + 1] + ["judge", "needs_decision"],
 			"answer": ["needs_decision"] + DEVELOPER_ROUND + ["code_reviewer", "review_mutant", "merge_origin", "mode_check",
 				"verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-answer"), **{"answer finished": True, "answer in developer prompt": True})),
@@ -935,8 +934,7 @@ SCENARIOS = [
 		topics=("rehearse-held-moved",), script=dict(PLAIN, **{"code-reviewer": [approve(), approve()]}), hooks={"developer": heldSettings},
 		expectedRoutes={
 			"stop": HAPPY[:HAPPY.index("local_merge") + 1] + ["needs_decision"],
-			"merge": ["needs_decision", "merge_origin", "merge_start", ("merge_coverage", "merge_security", "merge_static"),
-				"merge_dev_join", "merge_crap_start", ("merge_crap", "merge_mutation"), "merge_gates_join", "code_reviewer",
+			"merge": ["needs_decision", "merge_origin"] + MERGE_STAGE + ["code_reviewer",
 				"review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-held-moved"), **{"merge finished": True, "judge calls": 0})),
 	Scenario("feature-flow-spec-revision", "feature-flow revises the plan after a spec review, then completes", featureBody,
@@ -945,12 +943,7 @@ SCENARIOS = [
 			"spec-reviewer": [{"STATUS": "DONE", "VERDICT": "CHANGES REQUESTED", "QUESTIONS": "none", "BODY": "clarify acceptance criteria"},
 				{"STATUS": "DONE", "VERDICT": "APPROVE", "QUESTIONS": "none", "BODY": ""}],
 			"verifier": [{"STATUS": "DONE", "VERDICT": "pass", "BODY": "V1 ok: the flow runs - the scripted verifier"}]}),
-		expectedRoutes={"run": ["create_worktree", "plan_setup", "plan", "route_plan_questions", "spec_review", "route_spec_verdict",
-			"count_spec_revise", "plan_revise", "route_revise_questions", "spec_review", "route_spec_verdict", "route_spec_questions",
-			"qa_tests", "red_cases", "red_check", "qa_tests_security", "qa_tests_static", "commit_tests", "developer", "route_needs_test", ("security_dev", "static_dev"),
-			"coverage_dev", "crap_dev", "mutation_dev", "commit_impl", "count_review", "code_review", "route_review_verdict",
-			"review_followups", "review_mutant", "route_auto_survivors", "verify", "verifier", "route_verdict", "merge", "mode_check",
-			"facts", "local_merge", "finish_worktree", "todo_write"]}, expectedEnd=landed("rehearse-feature-revision")),
+		expectedRoutes={"run": FEATURE_START + ["qa_planner", "spec_review"] + BOTH + FEATURE_END}, expectedEnd=landed("rehearse-feature-revision")),
 	Scenario("feature-flow-verifier-fail", "feature-flow routes a failed verifier result to a decision", featureVerifierFailBody,
 		topics=("rehearse-feature-verifier-fail",), branchType="feature", script=dict(PLAIN, **{"code-reviewer": [approve()],
 			"qa-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
@@ -958,11 +951,7 @@ SCENARIOS = [
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: none"}],
 			"verifier": [{"STATUS": "DONE", "VERDICT": "fail", "BODY": "V1 fail: flow runs - scripted verifier failure"}]}),
 		gates={"verify": [(PASS, "")]},
-		expectedRoutes={"run": ["create_worktree", "plan_setup", "plan", "route_plan_questions", "spec_review", "route_spec_verdict",
-			"route_spec_questions", "qa_tests", "red_cases", "red_check", "qa_tests_security", "qa_tests_static", "commit_tests", "developer", "route_needs_test",
-			("security_dev", "static_dev"), "coverage_dev", "crap_dev", "mutation_dev", "commit_impl", "count_review", "code_review",
-			"route_review_verdict", "review_followups", "review_mutant", "route_auto_survivors", "verify", "verifier", "route_verdict",
-			"judge_verify", "queue_verify_route", "needs_decision"]},
+		expectedRoutes={"run": FEATURE_START + BOTH + ACCEPTANCE + ["judge_verify", "needs_decision"]},
 		expectedEnd={"rehearse-feature-verifier-fail.worktree_removed": False, "rehearse-feature-verifier-fail.branch_kept": True,
 			"rehearse-feature-verifier-fail.merged": False, "rehearse-feature-verifier-fail.plan_removed": False,
 			"rehearse-feature-verifier-fail.run_deleted": False, "gate.verify.calls": 1}),
@@ -973,34 +962,23 @@ SCENARIOS = [
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: none"}],
 			"verifier": [{"STATUS": "DONE", "VERDICT": "pass", "BODY": "V1 ok: scripted verifier"}]}),
 		gates={"security-gate": [(BLOCK, "QA test finding"), (PASS, "")]},
-		expectedRoutes={"run": ["create_worktree", "plan_setup", "plan", "route_plan_questions", "spec_review", "route_spec_verdict",
-			"route_spec_questions", "qa_tests", "red_cases", "red_check", "qa_tests_security", "qa_tests", "red_cases", "red_check",
-			"qa_tests_security", "qa_tests_static", "commit_tests", "developer", "route_needs_test", ("security_dev", "static_dev"),
-			"coverage_dev", "crap_dev", "mutation_dev", "commit_impl", "count_review", "code_review", "route_review_verdict",
-			"review_followups", "review_mutant", "route_auto_survivors", "verify", "verifier", "route_verdict", "merge", "mode_check",
-			"facts", "local_merge", "finish_worktree", "todo_write"]}, expectedEnd=landed("rehearse-feature-qa-block")),
+		expectedRoutes={"run": FEATURE_START + ENTER + QA_ROUND[:-1] + QA_ROUND + DEV_WORK + EXIT + FEATURE_END}, expectedEnd=landed("rehearse-feature-qa-block")),
 	Scenario("feature-flow-qa-gate-error", "feature-flow stops on a QA scanner error before committing or handing off", featureBody,
 		topics=("rehearse-feature-qa-error",), branchType="feature", script=dict(PLAIN, **{
 			"qa-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
 			"spec-reviewer": [{"STATUS": "DONE", "VERDICT": "APPROVE", "QUESTIONS": "none", "BODY": ""}]}),
 		gates={"security-gate": [("error", "scanner unavailable")]},
-		expectedRoutes={"run": ["create_worktree", "plan_setup", "plan", "route_plan_questions", "spec_review", "route_spec_verdict",
-			"route_spec_questions", "qa_tests", "red_cases", "red_check", "qa_tests_security", "needs_decision"]},
+		expectedRoutes={"run": FEATURE_START + ENTER + QA_ROUND[:-1] + ["needs_decision"]},
 		expectedEnd={"rehearse-feature-qa-error.worktree_removed": False, "rehearse-feature-qa-error.branch_kept": True,
 			"rehearse-feature-qa-error.merged": True, "rehearse-feature-qa-error.plan_removed": False,
 			"rehearse-feature-qa-error.run_deleted": False, "gate.security-gate.calls": 1}),
-	Scenario("feature-flow-happy-path", "feature/ branch: the feature-flow blueprint to finish and cleanup", featureBody,
+	Scenario("feature-flow-happy-path", "feature/ branch: the feature-flow parent to finish and cleanup", featureBody,
 		topics=("rehearse-feature",), branchType="feature", script=dict(PLAIN, **{"code-reviewer": [approve()],
 			"qa-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
 			"spec-reviewer": [{"STATUS": "DONE", "VERDICT": "APPROVE", "QUESTIONS": "none", "BODY": ""}],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: none"}],
 			"verifier": [{"STATUS": "DONE", "VERDICT": "pass", "BODY": "V1 ok: the flow runs - the scripted verifier"}]}),
-		expectedRoutes={"run": ["create_worktree", "plan_setup", "plan", "route_plan_questions", "spec_review",
-			"route_spec_verdict", "route_spec_questions", "qa_tests", "red_cases", "red_check", "qa_tests_security", "qa_tests_static", "commit_tests", "developer",
-				"route_needs_test", ("security_dev", "static_dev"), "coverage_dev", "crap_dev", "mutation_dev", "commit_impl",
-				"count_review", "code_review", "route_review_verdict", "review_followups", "review_mutant", "route_auto_survivors",
-				"verify", "verifier", "route_verdict", "merge", "mode_check", "facts", "local_merge", "finish_worktree",
-				"todo_write"]}, expectedEnd=landed("rehearse-feature")),
+		expectedRoutes={"run": FEATURE_START + BOTH + FEATURE_END}, expectedEnd=landed("rehearse-feature")),
 ]
 
 
