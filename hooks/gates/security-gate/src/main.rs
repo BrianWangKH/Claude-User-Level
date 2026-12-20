@@ -26,6 +26,8 @@ const NAME: &str = "security-gate";
 const SECTION: &str = "security_gate";
 /// The sandbox layer's section (gate-runner-core's Settings), read beside SECTION by every scanner run.
 const SANDBOX_SECTION: &str = "gate_sandbox";
+const DRIVER_SECTION: &str = "driver";
+const WHEELS_KEY: &str = "driver_wheels";
 /// The name prefix of every scratch directory this gate makes (stale ones are matched by it).
 const SCRATCH_PREFIX: &str = "security-gate-scratch-";
 /// The lock file inside a scratch directory, held exclusively by the run that owns it.
@@ -88,11 +90,11 @@ fn execute(args: &[String]) -> Outcome {
         Ok(home) => home,
         Err(problem) => return Report::error(sub, problem).into(),
     };
-    let (section, gate_sandbox) = match load_sections(config_file.as_deref(), &home) {
+    let sections = match load_sections(config_file.as_deref(), &home) {
         Ok(sections) => sections,
         Err(problem) => return Report::error(sub, problem).into(),
     };
-    let config = match Config::from_sections(&section, &gate_sandbox, &home) {
+    let config = match sections.config(&home) {
         Ok(config) => config,
         Err(problem) => return Report::error(sub, problem).into(),
     };
@@ -127,7 +129,7 @@ fn execute(args: &[String]) -> Outcome {
     report
 }
 
-/// `resolve --out <file>` writes the live sections (security_gate and gate_sandbox: the home config with the local file
+/// `resolve --out <file>` writes the live settings (security_gate, gate_sandbox and driver.driver_wheels: the home config with the local file
 /// over it) to `<file>` (mode 0600). `check` loads them (`--config <file>`, else the live ones) and verifies every
 /// setting the calls read. Both print one report; their problems are configuration text (paths and names), not findings.
 fn settings(sub: &str, options: &[String], config_file: Option<&str>) -> Report {
@@ -147,11 +149,11 @@ fn settings(sub: &str, options: &[String], config_file: Option<&str>) -> Report 
     if !options.is_empty() {
         return Report::error(sub, format!("check takes no options\n{USAGE}"));
     }
-    let (section, gate_sandbox) = match load_sections(config_file, &home) {
+    let sections = match load_sections(config_file, &home) {
         Ok(sections) => sections,
         Err(problem) => return Report::error(sub, problem),
     };
-    let config = match Config::from_sections(&section, &gate_sandbox, &home) {
+    let config = match sections.config(&home) {
         Ok(config) => config,
         Err(problem) => return Report::error(sub, problem),
     };
@@ -164,6 +166,7 @@ fn settings(sub: &str, options: &[String], config_file: Option<&str>) -> Report 
             status: Status::Error,
             findings: vec![],
             problems,
+            notes: vec![],
         }
     }
 }
@@ -174,12 +177,18 @@ fn pass(gate: &str) -> Report {
         status: Status::Pass,
         findings: vec![],
         problems: vec![],
+        notes: vec![],
     }
 }
 
 fn resolve_into(home: &Path, out: &Path) -> Result<(), String> {
-    let (section, gate_sandbox) = default_sections(home)?;
-    let text = json!({ "security_gate": section, "gate_sandbox": gate_sandbox }).to_string();
+    let sections = default_sections(home)?;
+    let text = json!({
+        SECTION: sections.security_gate,
+        SANDBOX_SECTION: sections.gate_sandbox,
+        DRIVER_SECTION: { WHEELS_KEY: sections.wheels },
+    })
+    .to_string();
     let _ = fs::remove_file(out);
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -299,8 +308,25 @@ fn parse_call(sub: &str, options: &[String]) -> Result<Call, String> {
     }
 }
 
-/// The `security_gate` and `gate_sandbox` sections: from `--config`, else home.json with local.json merged in.
-fn load_sections(config_file: Option<&str>, home: &Path) -> Result<(Value, Value), String> {
+/// The settings the gate reads: two whole sections, and from `driver` only the directory of the installed wheels.
+struct Sections {
+    security_gate: Value,
+    gate_sandbox: Value,
+    wheels: Option<String>,
+}
+
+impl Sections {
+    fn config(&self, home: &Path) -> Result<Config, String> {
+        Ok(Config::from_sections(&self.security_gate, &self.gate_sandbox, home)?.with_wheels(self.wheels.clone()))
+    }
+}
+
+fn wheels_of(driver: Option<&Value>) -> Option<String> {
+    driver?.get(WHEELS_KEY)?.as_str().map(str::to_string)
+}
+
+/// The sections: from `--config`, else home.json with local.json merged in.
+fn load_sections(config_file: Option<&str>, home: &Path) -> Result<Sections, String> {
     match config_file {
         Some(file) => {
             let all = read_json(Path::new(file))?;
@@ -309,14 +335,23 @@ fn load_sections(config_file: Option<&str>, home: &Path) -> Result<(Value, Value
                     .cloned()
                     .ok_or_else(|| format!("{file} has no {name} section"))
             };
-            Ok((section_of(SECTION)?, section_of(SANDBOX_SECTION)?))
+            Ok(Sections {
+                security_gate: section_of(SECTION)?,
+                gate_sandbox: section_of(SANDBOX_SECTION)?,
+                wheels: wheels_of(all.get(DRIVER_SECTION)),
+            })
         }
         None => default_sections(home),
     }
 }
 
-fn default_sections(home: &Path) -> Result<(Value, Value), String> {
-    Ok((config_merge::section(home, SECTION)?, config_merge::section(home, SANDBOX_SECTION)?))
+fn default_sections(home: &Path) -> Result<Sections, String> {
+    let all = config_merge::load(home)?;
+    Ok(Sections {
+        security_gate: config_merge::section(home, SECTION)?,
+        gate_sandbox: config_merge::section(home, SANDBOX_SECTION)?,
+        wheels: wheels_of(all.get(DRIVER_SECTION)),
+    })
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {

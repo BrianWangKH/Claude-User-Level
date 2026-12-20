@@ -135,11 +135,12 @@ def sessionCache():
 	if not envFile:
 		return
 	import homeconfig
+	import wheels
 
-	wheels = pathlib.Path(homeconfig.load("driver")["driver_wheels"]).expanduser()
+	found = wheels.environment(homeconfig.load("driver")["driver_wheels"])
 	with open(envFile, "a", encoding="utf-8") as handle:
 		handle.write(f'export UV_CACHE_DIR="${{TMPDIR:?}}/uv-{uuid.uuid4().hex}"\n')
-		handle.write(f"export UV_FIND_LINKS={shlex.quote(wheels.as_uri())}\n")
+		handle.writelines(f"export {name}={shlex.quote(value)}\n" for name, value in found.items())
 
 
 def main():

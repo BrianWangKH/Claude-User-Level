@@ -72,9 +72,11 @@ def roleBudgets(overrides=None):
 	return result
 
 
-def validateSnapshot(snapshot):
+def validateSnapshot(snapshot, *, beforeHotFix=False):
 	"""Validate a fully resolved run snapshot without consulting budget defaults or per-role config."""
 	roles = config.driverValue("driver_agent_roles")
+	if beforeHotFix:
+		roles = [role for role in roles if role != "hot-fix-worker"]
 	if not isinstance(snapshot, dict) or set(snapshot) != set(roles):
 		raise config.ConfigError("run budget snapshot must contain exactly every driver_agent_roles entry")
 	return {role: _usd(snapshot[role], f"run budget snapshot[{role!r}]") for role in roles}

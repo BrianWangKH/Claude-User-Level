@@ -18,7 +18,7 @@ import pathlib
 import subprocess
 from typing import NamedTuple
 
-from driver import adapter, change_source, config
+from driver import change_source, config, gate_limits
 
 PASS = "pass"
 BLOCK = "block"
@@ -102,20 +102,26 @@ def blockMessage(report):
 	return "\n".join(parts) or "coverage-gate: the tests failed (no reason given)"
 
 
-def runCoverageGate(cwd, language, files, outFile, binary=None):
+def runCoverageGate(cwd, language, files, outFile, binary=None, *, fullSuite=False):
 	"""Runs the binary over files (paths relative to cwd) and returns a CoverageResult.
 
-	No changed files is a skip without a run. A pass needs the report file at outFile.
+	A deletion-only change requests the full suite with no path filters. A pass needs the report file at outFile.
 	"""
-	if not files:
+	if not files and not fullSuite:
 		return CoverageResult(SKIPPED, "no changed files", None)
 	program = binary or binaryPath()
-	codes = config.exitCodeMap("driver_coverage_gate_exit_codes")
-	command = [program, "--repo", str(cwd), "--language", language, "--out", outFile, "--path", *files]
+	command = [program, "--repo", str(cwd), "--language", language, "--out", outFile]
+	for path in files:
+		command.extend(["--path", path])
 	try:
-		done = adapter.runGateProcess(command, cwd=cwd)
+		done = gate_limits.runGateProcess(command, cwd)
 	except (OSError, subprocess.SubprocessError) as error:
 		return errorResult(f"coverage-gate: cannot run {program}: {error}")
+	return coverageOutcome(done, outFile)
+
+
+def coverageOutcome(done, outFile):
+	codes = config.exitCodeMap("driver_coverage_gate_exit_codes")
 	report = parseReport(done.stdout)
 	if report is None:
 		detail = done.stderr.strip() or "stdout is not a JSON object"
@@ -127,15 +133,7 @@ def runCoverageGate(cwd, language, files, outFile, binary=None):
 	except ValueError as error:
 		return errorResult(f"coverage-gate: {error}")
 	if done.returncode == codes["pass"]:
-		if not measured:
-			# the tests passed and the language has no coverage tool: no report, and the reason says so
-			reason = report.get("reason")
-			if not isinstance(reason, str) or not reason.strip():
-				return errorResult("coverage-gate: passed without coverage with no reason")
-			return CoverageResult(PASS, reason, None, seconds, workers, missing, derives, measured=False)
-		if not os.path.isfile(outFile):
-			return errorResult(f"coverage-gate: passed but no report file at {outFile}")
-		return CoverageResult(PASS, "", outFile, seconds, workers, missing, derives, measured=True)
+		return passingCoverage(report, outFile, measured, seconds, workers, missing, derives)
 	if done.returncode == codes["skipped"]:
 		reason = report.get("reason")
 		if not isinstance(reason, str) or not reason.strip():
@@ -147,6 +145,18 @@ def runCoverageGate(cwd, language, files, outFile, binary=None):
 	return errorResult(f"coverage-gate: exit {done.returncode}: {detail}")
 
 
+def passingCoverage(report, outFile, measured, seconds, workers, missing, derives):
+	if not measured:
+		# the tests passed and the language has no coverage tool: no report, and the reason says so
+		reason = report.get("reason")
+		if not isinstance(reason, str) or not reason.strip():
+			return errorResult("coverage-gate: passed without coverage with no reason")
+		return CoverageResult(PASS, reason, None, seconds, workers, missing, derives, measured=False)
+	if not os.path.isfile(outFile):
+		return errorResult(f"coverage-gate: passed but no report file at {outFile}")
+	return CoverageResult(PASS, "", outFile, seconds, workers, missing, derives, measured=True)
+
+
 def scanChanges(cwd, language, outFile, binary=None):
 	"""The gate of the uncommitted change in cwd: the changed paths of git status that still exist, measured by the binary.
 
@@ -155,8 +165,10 @@ def scanChanges(cwd, language, outFile, binary=None):
 	current change source (change_source.current: the worktree, or the committed range after a merge).
 	"""
 	root = pathlib.Path(cwd)
-	files = sorted({change["path"] for change in change_source.current().changes(cwd) if (root / change["path"]).exists()})
-	return runCoverageGate(cwd, language, files, outFile, binary)._replace(commandHint=commandHint(cwd, language))
+	changes = change_source.current().changes(cwd)
+	files = sorted({change["path"] for change in changes if (root / change["path"]).exists()})
+	result = runCoverageGate(cwd, language, files, outFile, binary, fullSuite=bool(changes) and not files)
+	return result._replace(commandHint=commandHint(cwd, language))
 
 
 def repoEntry(cwd, language):

@@ -1,73 +1,33 @@
-"""The minor-fix graph, assembled from the node kinds, one run per topic's worktree life (create to finish):
-create worktree -> plan (copy, verify flags) -> qa (test first) -> qa guard -> red check (first qa rounds only)
--> [security || static over qa's tests] -> script commit
--> developer -> developer guard -> [security || static || coverage] -> [CRAP || mutation, recorded] -> script commit
--> code reviewer -> (approval: review mutants; findings: flow judge route) -> survivors and reviewer mutants: flow judge route
--> qa and/or developer (qa alone skips the developer) -> the gates again
--> merge origin -> (conflict: route -> developer and/or qa -> the gates again -> merge complete)
--> flow mode: local: local merge | pr: wait for the person's "merged" -> finish worktree -> todo write (the recorded
-todo items to <main>/plans/todo.md, then the topic's plan is deleted) -> END.
-An approval with the reviewer's pending follow-up items goes to the follow-up judge first (followUpNode) before the review mutants.
-Every stop (needs_decision) waits for the person. The answer returns the run to the step it stopped at (STOP_RETURN, by last_node):
-a role's step gets the answer in its prompt (person_decision, cleared once that role's node has run), a script step reruns with no
-words (no role works it). The counters that are over their bounds are reset by the answer (boundsReset), so the run can go on;
-every loop stays bounded, and a stop that comes again asks again.
-A merge that moved HEAD (merged, or merge complete) owes the gates and the code reviewer on the merge commit, over the branch's
-committed changes (change_source.CommittedSource: merge-base of the target and HEAD to HEAD):
-merge gates [security || static || coverage] -> [crap || mutation] -> code reviewer -> review mutants -> merge origin (up to
-date) -> flow mode. While that is owed, a round's commit goes to the merge gates before the reviewer. A block goes back to the
-developer; a review finding goes to qa or the developer.
-A merge-conflict round runs the gates (no commit) and completes the merge through merge_complete; the commit nodes are skipped.
-A local-mode run queues (merge_queue.py) before its merge stage: only the queue's head runs merge_origin, the post-merge gates,
-the reviewer and the local merge; a run that leaves the stage (a stop, a return to a round, the finish) leaves the queue.
-Each role runs between a role-guard snapshot and compare: qa may change only tests, the developer may not change tests.
-Every gate runs before the commit it guards, on the uncommitted change (security and static read the worktree's changes).
+"""Minor fix owns the worktree, decisions, mutation, review and merge.
 
-A fan-out is LangGraph's parallel branches joined by a join node. Each branch writes only its own entry of branch_results
-(a dict with a merge reducer), so no two parallel nodes write one state key. The join waits for every branch, merges their
-other keys into the state, and routes by the worst branch: any error (a branch that reported nothing included) goes to the
-flow judge, else any block counts a failed round with all the blocks' messages, else the fan-out passes. The CRAP and
-mutation branches are recorded: their block passes the join (crap_report, mutation_survivors, mutation_results keep the
-text) and never counts a round or reaches the developer.
-
-A findings review (CHANGES REQUESTED) and the survivors of the mutation gate or of the reviewer's mutants go to the flow judge
-(judge_route, kind route): must-fix qa -> qa (count_to_qa_only: the developer is skipped after qa's commit, and the gates
-run again), must-fix qa and developer -> qa then developer, must-fix developer -> developer. Survivors judged none or
-todo only are accepted (the merge goes on). A findings review judged none or todo only goes on, and its overruled finding is kept as a note (the judge never
-passes a review). Gate blocks of the developer's gates (security, static, coverage) and the qa gates still count a round. A blocked stop is judged first (the blocked kind):
-the judge can route a must-fix to qa or developer, or it leaves the stop to the person (ask-user, clear, an error, or the
-judge-call bound reached). A verdict with only todo lines defers its items (deferralOf): the blocked role runs again with them
-deferred and the gates run after its run; a verdict again on a deferred item is the person's. The judge never passes a gate or the review.
-A gate that errors, a role report that is not DONE, a commit that did not commit, a guard alert or error, and a review
-with no clear answer all stop at the judge. An error is never a pass.
-
-The reviewer's follow-up and needs-decision items (FOLLOW-UP and NEEDS-DECISION header lines) are kept as pending items in
-followup_items across rounds, and never route a round. An approval with pending items goes to followUpNode: one flow-judge
-call for all of them (its own bound), each answered todo (recorded, the run goes on), must-fix (to its role) or ask-user (the
-person). A finished topic (finish_worktree removed it) appends its recorded todo items to <main>/plans/todo.md (todo_node).
+The implementation child runs QA and development through classified commits.
+Re-enter it for review fixes and resume its saved stop after a decision.
+An outstanding Git conflict stays in the parent: only merge_complete can commit
+the combined index. A moved HEAD requires fresh gates before mutation and review.
 """
 
 import datetime
+import json
 import os
 from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from driver import (change_source, config, create_worktree_node, finish_worktree_node, git, local_merge_node, merge_checks, merge_git,
-	merge_origin_node, merge_queue, mutation_gate, project_test_command, red_check, role_guard, run_cost, security_gate, static_gate,
+from driver import (change_source, config, create_worktree_node, finish_worktree_node, git, local_merge_node, merge_checks,
+	merge_origin_node, merge_queue, mutation_gate, project_test_command, red_check, role_guard, run_cost, run_status, security_gate, static_gate,
 	todo_node, verify_gate, worktree_life)
 from driver.adapter import STATUS_DONE
+from driver.agent_report import textOf
 from driver.budgets import roleBudgets
-from driver.code_reviewer_node import APPROVED, FINDINGS, codeReviewerNode
-from driver.commit_node import COMMITTED
+from driver.code_reviewer_node import APPROVED, FINDINGS, codeReviewerNode, withFixRequest
 from driver.flow_judge_node import ASK_USER, CLEAR, MUST_FIX, TODO, TODO_ONLY, flowJudgeNode, followUpNode
-from driver.nodes import (coverageGateNode, crapGateNode, interruptNode, mutationGateNode, personDecisionOf, redCheckNode,
-	planGuard, reviewMutantGateNode, roleCompareNode, roleNode, roleSnapshotNode, scriptCommitNode, securityGateNode, staticGateNode)
+from driver.nodes import (coverageGateNode, crapGateNode, interruptNode, mutationGateNode, personDecisionOf,
+	planGuard, reviewMutantGateNode, roleCompareNode, roleNode, roleSnapshotNode, securityGateNode, staticGateNode)
 from driver.qa_node import DONE as QA_DONE, qaNode
-from driver.red_cases import redCasesNode
 
 BLOCKED_KIND = "blocked"  # the escalation of a blocked or failed role (agents/flow-judge.md)
 ROUTE_KIND = "route"  # the review's findings and the survivors: the judge routes them to qa, the developer or both
+VERIFY_KIND = "verify"  # the counter of verify failures; the judge is asked a route decision
 PLAN_OK = worktree_life.PLAN_OK
 LOCAL_MODE = config.driverValue("driver_local_merge_flow_mode")
 PR_MODE = config.driverValue("driver_pr_flow_mode")
@@ -90,9 +50,7 @@ FANOUT_SEVERITY = {FANOUT_PASS: 0, FANOUT_BLOCK: 1, FANOUT_ERROR: 2}
 GATE_FANOUT = {"pass": FANOUT_PASS, "skipped": FANOUT_PASS, "block": FANOUT_BLOCK}  # any other status is an error
 QA_BRANCHES = ("security-qa", "static-qa")
 DEVELOPER_BRANCHES = ("security-dev", "static-dev", "coverage-dev")
-CRAP_BRANCHES = ("crap", "mutation")
 MERGE_DEV_BRANCHES = ("security-merge", "static-merge", "coverage-merge")  # the merge gates, as the developer's round runs them
-MERGE_CRAP_BRANCHES = ("crap-merge", "mutation-merge")
 REVIEW_APPROVAL = config.driverValue("driver_person_review_approval")  # the resume value of the person's approval of a held merge
 
 
@@ -115,6 +73,8 @@ def todayText():
 
 
 class MinorFixState(TypedDict, total=False):
+	implementation_state: dict
+	implementation_head: str
 	run: str
 	role_budgets: dict  # resolved once at start and retained in the LangGraph checkpoint
 	cwd: str
@@ -122,7 +82,6 @@ class MinorFixState(TypedDict, total=False):
 	test_plan: str  # the test plan path the qa node reads (the minor fix's plan file), relative to the worktree
 	failed_rounds: int
 	message: str
-	round_message: str  # the message a qa round carries to the developer (qa's commit and guard clear message)
 	report: dict
 	gate: dict
 	commit: str
@@ -130,17 +89,15 @@ class MinorFixState(TypedDict, total=False):
 	outcome: str
 	decision: str
 	decision_kind: str  # the flow judge's decision kind, always BLOCKED_KIND here
-	judge_calls: int  # flow-judge calls made in this run (bounded by driver_minor_fix_judge_calls_max_count)
+	judge_calls: int  # flow-judge calls made in this run (judgeBound); a feature run counts only blocked stops here
+	route_judge_calls: int  # a feature run's review routing calls (judgeBound)
+	verify_judge_calls: int  # a feature run's verify failure calls (judgeBound)
 	flow_judge_outcome: str  # ask-user, must-fix, clear, error, or JUDGE_LIMIT
 	qa_outcome: str
 	role_snapshot: dict
 	role_guard_outcome: str
 	role_guard_reminders: list
 	developer_ran: bool  # set once the developer role has run: the red check is for the qa rounds before it
-	qa_only: bool  # this round is qa's alone (after the developer ran once): the developer is skipped, the round commits no impl
-	red_check_files: list  # qa's test files of the uncommitted change (red_cases.py)
-	red_check_cases: list  # the pytest node ids of qa's added or changed tests (red_cases.py)
-	red_check_passing: list  # the cases that pass on the base commit (a red-check block only)
 	branch_results: Annotated[dict, mergeSessions]  # branch name -> the update of that parallel gate branch
 	fanout_outcome: str  # the worst branch of the last fan-out: pass, block or error
 	static_facts: str
@@ -161,7 +118,7 @@ class MinorFixState(TypedDict, total=False):
 	coverage_reason: str
 	mutation_survivors: list  # the mutation gate's survivors of the round (recorded; the flow judge routes them after the review)
 	mutation_results: list  # every judged mutant of the mutation gate's round (caught and survived), for the code reviewer
-	crap_report: str  # the CRAP gate's recorded block text (never a developer message; the code reviewer and the judge read it)
+	crap_report: str  # a coverage repair request, cleared on pass
 	route_roles: list  # the roles the round that is entered must run: ["qa"] skips the developer after qa; [] or both runs all
 	review_mutants: list  # the code reviewer's mutants (code_reviewer_node); [] when none
 	review_mutation: dict  # the review-mutant gate's result: status, message, survivors (its own key, never the gate's)
@@ -202,6 +159,7 @@ class MinorFixState(TypedDict, total=False):
 	branch_cleanup_hint: str
 	cost_status: str  # recorded or error: the run's cost record (finish_worktree_node.costUpdate); the finish result is never changed by it
 	cost_message: str  # the recorded totals, or the reason the record failed
+	upgraded: dict  # completed implementation roles, true once sent back for repair
 	sessions: Annotated[dict, mergeSessions]  # role -> the CLI session id its last run printed
 	review_count: int  # the code reviews of the run that gave a clear verdict (their number keys followup_items)
 	followup_items: Annotated[list, mergeItemsByKey]  # the reviewer's FOLLOW-UP and NEEDS-DECISION items of the run (key, review, id, kind, body, decision, text, date); decision "" is pending
@@ -234,7 +192,7 @@ def developerNode(role):
 		status = update.get("report", {}).get("STATUS")
 		if status != STATUS_DONE and "message" not in update:
 			update = {**update, "message": f"developer STATUS: {status or 'missing'}"}
-		return {**update, "developer_ran": True, "qa_only": False}
+		return {**update, "developer_ran": True}
 
 	return node
 
@@ -301,12 +259,10 @@ def branchOf(name, node):
 	return branch
 
 
-def fanOutJoin(names, recorded=()):
+def fanOutJoin(names):
 	"""The join of a fan-out: it waits for every named branch (an edge from all of them), merges the branches' keys except gate
 	and message into the state, takes the coverage gate as the state's gate, and routes by the worst branch (fanout_outcome).
-	The message joins the text of every block and error, so a counted round or the flow judge sees all findings at once.
-	A block of a recorded branch is no block: its text is kept in its own state key (crap_report, mutation_survivors) and the
-	fan-out passes, so the round goes on to the commit and the reviewer. Errors are never recorded."""
+	The message joins the text of every block and error, so a counted round or the flow judge sees all findings at once."""
 	def node(state):
 		results = state.get("branch_results") or {}
 		update, texts, outcome, gate = {}, [], FANOUT_PASS, None
@@ -318,8 +274,6 @@ def fanOutJoin(names, recorded=()):
 				continue
 			branchGate = branch.get("gate") or {}
 			branchOutcome = GATE_FANOUT.get(branchGate.get("status"), FANOUT_ERROR)
-			if name in recorded and branchOutcome == FANOUT_BLOCK:
-				branchOutcome = FANOUT_PASS
 			if branchOutcome != FANOUT_PASS:
 				texts.append(branchGate.get("message") or name)
 			if FANOUT_SEVERITY[branchOutcome] > FANOUT_SEVERITY[outcome]:
@@ -339,17 +293,18 @@ def startNode(state):
 	return {}
 
 
-def restoreMessage(state):
-	"""The qa round's findings text back in message for the developer (qa's commit and guard clear it)."""
-	return {"message": state.get("round_message", "")}
+def repairModels(state, roles):
+	"""Only a role that already delivered work can be sent back for repair."""
+	return {role: active or role in roles for role, active in state.get("upgraded", {}).items()}
 
 
 def countTo(roles):
 	"""One failed round: counts it, keeps the message the next role of that round reads, and sets the roles the round runs
 	(route_roles): the round after qa runs the developer unless the roles are qa alone."""
 	def node(state):
-		return {"failed_rounds": state.get("failed_rounds", 0) + 1, "round_message": state.get("message", ""),
-			"route_roles": list(roles)}
+		message = state.get("message") or state.get("crap_report") or ""
+		return {"failed_rounds": state.get("failed_rounds", 0) + 1, "message": message, "route_roles": list(roles),
+			"upgraded": repairModels(state, roles)}
 
 	return node
 
@@ -358,26 +313,13 @@ def afterQa(state):
 	return "qa_guard" if state.get("qa_outcome") == QA_DONE else "judge"
 
 
-def afterQaGuard(state):
-	"""After qa's guard: the red check runs until the developer has run (its qa rounds are the first ones), and on every qa round
-	that fixes a code bug the review found (review_outcome findings: its tests must fail on the current code). A survivor's or a
-	verifier's test round is not red-checked: its tests pass on the current code by design, and the mutants run again after
-	the commit. In a merge stage the next conflicted role runs instead (conflict_next)."""
-	if state.get("role_guard_outcome") not in GUARD_PASSED:
-		return "judge"
-	if state.get("merge_stage"):
-		return "conflict_next"
-	reviewFix = state.get("review_outcome") == FINDINGS
-	return "red_cases" if reviewFix or not state.get("developer_ran") else "qa_start"
-
-
 def afterCreate(state):
 	"""The worktree is made (created) before anything else; any other create result goes to the judge."""
 	return "plan_setup" if state.get("create_status") == WORKTREE_CREATED else "judge"
 
 
 def afterPlan(state):
-	return "qa_snapshot" if state.get("plan_status") == PLAN_OK else "judge"
+	return "implementation" if state.get("plan_status") == PLAN_OK else "judge"
 
 
 def afterMergedHead(state):
@@ -395,14 +337,6 @@ def afterMergeOrigin(state):
 	if status == merge_origin_node.UP_TO_DATE:
 		return "mode_check"
 	return "conflict_route" if status == merge_origin_node.CONFLICT else "judge"
-
-
-def afterRoundCommit(state):
-	"""After a round's commit: while a merge owes the merge gates they run first, else the code reviewer; no commit is the
-	judge's."""
-	if state.get("commit_status") != COMMITTED or not state.get("commit"):
-		return "judge"
-	return "merge_start" if state.get("merge_rerun_due") else "code_reviewer"
 
 
 def committedNode(source, node):
@@ -477,10 +411,6 @@ def afterFinish(state):
 	return "todo_write" if state.get("finish_status") == finish_worktree_node.REMOVED else "judge"
 
 
-def afterRedCases(state):
-	return "red_check" if state.get("red_check_cases") else "judge"
-
-
 def afterGuard(next_):
 	"""A passed guard goes to next_, or in a merge stage to the next conflicted role."""
 	def route(state):
@@ -495,22 +425,11 @@ def afterDeveloper(state):
 	return "developer_guard" if state.get("report", {}).get("STATUS") == STATUS_DONE else "judge"
 
 
-def afterRedCheck(state):
-	"""The red check's gate: pass or skipped goes on to the qa fan-out, a block goes back to qa (a qa-only round stays qa-only, so
-	the developer still does not run after qa's commit), an error goes to the judge."""
-	outcome = GATE_FANOUT.get((state.get("gate") or {}).get("status"), FANOUT_ERROR)
-	if outcome == FANOUT_BLOCK:
-		return "count_to_qa_only" if (state.get("route_roles") or []) == QA_ONLY else "count_to_qa"
-	return {FANOUT_PASS: "qa_start"}.get(outcome, "judge")
-
-
-def afterFanOut(next_, failed, mergeNext=None):
-	"""The route of a join: pass goes to next_ (to mergeNext in a merge stage, when given), a block to failed (its counted
+def afterFanOut(next_, failed):
+	"""The route of a join: pass goes to next_, a block to failed (its counted
 	round), an error to the judge."""
 	def route(state):
 		outcome = state.get("fanout_outcome")
-		if outcome == FANOUT_PASS and mergeNext is not None and state.get("merge_stage"):
-			return mergeNext
 		return {FANOUT_PASS: next_, FANOUT_BLOCK: failed}.get(outcome, "judge")
 
 	return route
@@ -571,6 +490,8 @@ def afterJudge(state):
 	if state.get("flow_judge_outcome") != MUST_FIX or state.get("create_status") != WORKTREE_CREATED:
 		return "needs_decision"
 	roles = routeRolesOf(state.get("message", ""))
+	if state.get("last_node") == "implementation" and not canReroute(state, roles):
+		return "needs_decision"
 	if "qa" in roles:
 		return "count_to_qa" if "developer" in roles else "count_to_qa_only"
 	return "count_to_developer"
@@ -599,45 +520,91 @@ def afterJudgeRoute(state):
 	return "needs_decision"
 
 
-def afterQaCommit(state):
-	"""After qa's commit: a qa-only round runs the gates again without the developer (dev_start); any other round goes to the
-	developer (restore_message, its round message back in message). No commit is the judge's."""
-	if state.get("commit_status") != COMMITTED or not state.get("commit"):
-		return "judge"
-	return "dev_start" if state.get("qa_only") else "restore_message"
+def canReroute(state, roles):
+	"""A new round cannot discard a guard violation, a script failure or pending QA work."""
+	step = state["implementation_state"]["implementation_stop"]["resume_node"]
+	return step in ("developer_snapshot", "worker_snapshot") or (step == "qa_snapshot" and "qa" in roles)
 
 
-def afterGatesJoin(state):
-	"""The gates of a round after the developer's (CRAP and mutation, recorded): a qa-only round committed its tests alone, so it
-	has no commit of its own and goes straight to the reviewer (or the merge's gates when HEAD moved); every other pass goes to the
-	round's commit (afterFanOut); a merge stage goes to merge_complete."""
-	route = afterFanOut("commit_round", "count_to_developer", mergeNext="merge_complete")(state)
-	if route == "commit_round" and state.get("qa_only"):
-		return "merge_start" if state.get("merge_rerun_due") else "code_reviewer"
-	return route
+def implementationInput(state, previous):
+	roles = state.get("route_roles") or []
+	scope = "dev" if roles == ["developer"] else "qa" if roles == QA_ONLY and state.get("developer_ran") else "both"
+	data = {key: state[key] for key in ("run", "cwd", "topic", "main_dir", "plan", "test_plan", "protected_plan",
+		"plan_fingerprint", "feature_flow", "role_budgets", "sessions", "upgraded", "message", "person_decision", "answers") if key in state}
+	data.update(scope=scope, failed_rounds=previous.get("failed_rounds", -1),
+		red_required=not state.get("developer_ran") or state.get("review_outcome") == FINDINGS)
+	return data
 
 
-def qaRoundOf(node):
-	"""node, qa's commit: qa_only is set when this round sends the change to qa alone (route_roles is qa only) after the developer
-	has run once; the developer is then skipped and the gates run again. The developer's node clears it."""
+def implementationNode(child):
+	"""Keep the child's private continuation separate from parent review and retry counters."""
 	def run(state):
-		update = node(state)
-		qaOnly = update.get("commit_status") == COMMITTED and bool(state.get("developer_ran")) and list(
-			state.get("route_roles") or []) == QA_ONLY
-		return {**update, "qa_only": qaOnly}
-
+		previous = state.get("implementation_state") or {}
+		resume = previous.get("implementation_stop") and state.get("last_node") == "implementation"
+		if resume:
+			data = {**previous, "upgraded": state.get("upgraded", {}), "person_decision": state.get("person_decision") or "retry"}
+		else:
+			data = implementationInput(state, previous)
+		# Stream locally so the parent executes the child on the signal-handling thread.
+		progress = run_status.CHILD_PROGRESS.get()
+		for kind, value in child.stream(data, stream_mode=["debug", "values"]):
+			if kind == "values":
+				result = value
+			elif progress:
+				progress(value)
+		return implementationUpdate(state, data, result, bool(resume))
 	return run
+
+
+def implementationUpdate(state, data, result, resume):
+	stop = result.get("implementation_stop")
+	keys = ("gate", "static_facts", "coverage_report", "coverage_missing", "coverage_derives_targets", "coverage_seconds",
+		"coverage_workers", "coverage_measured", "coverage_reason", "coverage_command_hint", "tests_passed", "checked_head",
+		"crap_report", "commit", "commit_status", "sessions", "upgraded", "report", "implementation_head")
+	update = {key: result[key] for key in keys if key in result}
+	retries = result["failed_rounds"] - data["failed_rounds"] - int(not resume)
+	continuation = result if stop else {"outcome": result["outcome"], "failed_rounds": result["failed_rounds"]}
+	return {**update, "implementation_state": continuation, "person_decision": "", "review_head": None,
+		merge_checks.PERSON_REVIEW_KEY: None, "failed_rounds": state.get("failed_rounds", 0) + retries,
+		"developer_ran": state.get("developer_ran", False) or not stop or result["scope"] == "dev"
+			or bool(stop["evidence"].get("test_request")),
+		"message": stop["reason"] if stop else ""}
+
+
+def afterImplementation(state):
+	if state["implementation_state"]["outcome"] != "success":
+		return "judge"
+	return "merge_start" if owedMerge(state) else "mutation_gate"
+
+
+def afterMutation(state):
+	return "code_reviewer" if state["gate"]["status"] in ("pass", "block", "skipped") else "judge"
+
+
+def afterCrap(state):
+	status = state["gate"]["status"]
+	if status == "block":
+		return "count_to_qa_only"
+	if status not in ("pass", "skipped"):
+		return "judge"
+	return "merge_complete" if inConflict(state) else "mutation_gate"
 
 
 def blockedMaterialOf(state):
 	"""The material of a blocked stop: its message, else its gate's message, else the no-reason text."""
-	return state.get("message") or (state.get("gate") or {}).get("message") or config.driverValue("driver_minor_fix_no_reason_text")
+	reason = state.get("message") or (state.get("gate") or {}).get("message") or config.driverValue("driver_minor_fix_no_reason_text")
+	if state.get("last_node") == "implementation":
+		stop = (state.get("implementation_state") or {}).get("implementation_stop") or {}
+		evidence = stop.get("evidence") or {}
+		if evidence.get("STATUS"):
+			return reason + "\n" + json.dumps(evidence, ensure_ascii=False, sort_keys=True)
+	return reason
 
 
 def routeMaterialOf(state):
 	"""The material of a route verdict: the review's findings text (message), the gate's survivors, the reviewer-added mutants'
 	survivors (review_mutation) and the recorded CRAP report. The flow judge sees every recorded result it routes."""
-	parts = [state.get("message") or ""]
+	parts = [state.get("message") or "", textOf(state.get("report", {}))]
 	if state.get("mutation_survivors"):
 		parts.append(mutation_gate.blockMessage(state["mutation_survivors"]))
 	survivors = (state.get("review_mutation") or {}).get("survivors") or []
@@ -659,20 +626,18 @@ STOP_RETURN = {
 	"plan_setup": ("plan_setup", None),
 	"qa": ("qa_snapshot", ROLE_QA),
 	"qa_guard": ("qa_snapshot", ROLE_QA),
-	"red_cases": ("red_cases", None),
-	"red_check": ("red_check", None),
+	"implementation": ("implementation", None),
 	"qa_join": ("qa_start", None),
-	"commit_qa": ("commit_qa", None),
 	"developer": ("developer_snapshot", ROLE_DEVELOPER),
 	"developer_guard": ("developer_snapshot", ROLE_DEVELOPER),
 	"dev_join": ("dev_start", None),
-	"gates_join": ("crap_start", None),
-	"commit_round": ("commit_round", None),
+	"crap_gate": ("crap_gate", None),
+	"mutation_gate": ("mutation_gate", None),
 	"code_reviewer": ("code_reviewer", ROLE_CODE_REVIEWER),
 	"review_mutant": ("review_mutant", None),
 	"review_followups": ("review_followups", ROLE_FLOW_JUDGE),
 	"merge_dev_join": ("merge_start", None),
-	"merge_gates_join": ("merge_crap_start", None),
+	"merge_crap": ("merge_crap", None),
 	"merge_origin": ("merge_origin", None),
 	"conflict_route": ("conflict_route", None),
 	"merge_complete": ("merge_complete", None),
@@ -682,9 +647,9 @@ STOP_RETURN = {
 	"pr_wait": ("pr_wait", None),
 	"finish_worktree": ("finish_worktree", None),
 	"todo_write": ("todo_write", None),
-	"count_to_qa": ("qa_snapshot", ROLE_QA),
-	"count_to_qa_only": ("qa_snapshot", ROLE_QA),
-	"count_to_developer": ("developer_snapshot", ROLE_DEVELOPER),
+	"count_to_qa": ("implementation", ROLE_QA),
+	"count_to_qa_only": ("implementation", ROLE_QA),
+	"count_to_developer": ("implementation", ROLE_DEVELOPER),
 }
 
 
@@ -698,9 +663,18 @@ def stopReturnOf(state):
 	merge that moved HEAD is the bound on the owed merge gates: the gates run (merge_start), the merge is not repeated. A stop with
 	no row is a defect of the graph and raises."""
 	stuck = state.get(LAST_NODE_KEY)
+	if stuck == "implementation":
+		step = state["implementation_state"]["implementation_stop"]["resume_node"]
+		return "implementation", {"qa_snapshot": ROLE_QA, "developer_snapshot": ROLE_DEVELOPER,
+			"worker_snapshot": "hot-fix-worker"}.get(step)
+	if stuck and stuck.startswith("count_to_") and inConflict(state):
+		return ("developer_snapshot", ROLE_DEVELOPER) if stuck == "count_to_developer" else ("qa_snapshot", ROLE_QA)
 	if stuck in MERGE_MOVE_STEPS and state.get("merge_status") == merge_origin_node.MERGED:
 		return "merge_start", None
 	if stuck not in STOP_RETURN:
+		from driver.feature_flow import RETURNS
+		if stuck in RETURNS:
+			return RETURNS[stuck]
 		raise RuntimeError(f"no return step for a stop at {stuck!r} (STOP_RETURN)")
 	return STOP_RETURN[stuck]
 
@@ -711,8 +685,10 @@ def boundsReset(state):
 	reset = {}
 	if state.get("failed_rounds", 0) >= config.driverValue("driver_minor_fix_rounds_max_count"):
 		reset["failed_rounds"] = 0
-	if state.get("judge_calls", 0) >= config.driverValue("driver_minor_fix_judge_calls_max_count"):
-		reset["judge_calls"] = 0
+	for kind in JUDGE_COUNTERS:
+		counter, maxCalls = judgeBound(state.get("feature_flow"), kind)
+		if state.get(counter, 0) >= maxCalls:
+			reset[counter] = 0
 	if state.get("followup_judge_calls", 0) >= config.driverValue("driver_minor_fix_followup_judge_calls_max_count"):
 		reset["followup_judge_calls"] = 0
 	if state.get("merge_rerun_count", 0) > config.driverValue("driver_minor_fix_merge_moves_max_count"):
@@ -756,17 +732,6 @@ def tracked(name, node):
 	return run
 
 
-def dropsApproval(node):
-	"""node, a role's commit: new content, so the person's approval of a held merge is dropped and the hold asks again."""
-	def run(state):
-		update = node(state)
-		if update.get("commit_status") == COMMITTED:
-			return {**update, merge_checks.PERSON_REVIEW_KEY: None}
-		return update
-
-	return run
-
-
 def consumesDecision(node):
 	"""node, after which the person's answer is used up: the role that works the stopped step gets it once, in its prompt."""
 	def run(state):
@@ -780,29 +745,37 @@ def afterMergeDev(state):
 	the merge. Any other join outcome routes as afterFanOut."""
 	if state.get("fanout_outcome") == FANOUT_PASS and (state.get("gate") or {}).get("status") == STATUS_SKIPPED:
 		return "judge"
-	return afterFanOut("merge_crap_start", "count_to_developer")(state)
+	return afterFanOut("merge_crap", "count_to_developer")(state)
 
 
 def afterCount(target):
 	"""A round over the bound goes to the judge, whose call bound then ends it with the person."""
 	def route(state):
-		return "judge" if state.get("failed_rounds", 0) >= config.driverValue("driver_minor_fix_rounds_max_count") else target
+		if state.get("failed_rounds", 0) >= config.driverValue("driver_minor_fix_rounds_max_count"):
+			return "judge"
+		return target if inConflict(state) else "implementation"
 
 	return route
 
 
-def judgeNode(judge, maxCalls, kind=BLOCKED_KIND, materialOf=blockedMaterialOf, deferrable=True):
+# decision kind -> (state key, budget key) of a feature run's flow judge calls
+JUDGE_COUNTERS = {BLOCKED_KIND: ("judge_calls", "flow_blocked_decisions_max"),
+	ROUTE_KIND: ("route_judge_calls", "flow_route_decisions_max"),
+	VERIFY_KIND: ("verify_judge_calls", "flow_verify_decisions_max")}
+
+
+def judgeNode(judge, maxCalls, kind=BLOCKED_KIND, materialOf=blockedMaterialOf, deferrable=True, counter="judge_calls"):
 	"""The flow judge with its call bound: over the bound the judge is not called and the stop goes to the person. The
 	judge gets its decision kind and materialOf(state) as material. A blocked stop's todo-only verdict may defer (deferralOf);
 	a route verdict never does (its step is not a blocked role's)."""
 	def node(state):
-		calls = state.get("judge_calls", 0)
+		calls = state.get(counter, 0)
 		if calls >= maxCalls:
 			return {"flow_judge_outcome": JUDGE_LIMIT}
 		update = judge({**state, "decision_kind": kind, "message": materialOf(state)})
 		if deferrable:
 			update = deferralOf(state, update)
-		return {**update, "judge_calls": calls + 1}
+		return {**update, counter: calls + 1}
 
 	return node
 
@@ -815,10 +788,10 @@ def overruledNotesOf(state, update, clock):
 	return [todo_node.overruledItemOf(state.get("message") or "", reasons, state.get("review_count", 0), clock())]
 
 
-def judgeRouteNode(judge, maxCalls, clock):
+def judgeRouteNode(judge, maxCalls, clock, counter="judge_calls"):
 	"""The flow judge's route verdict on the review's findings and the survivors (kind route): its must-fix lines name the roles
 	that run (route_roles, qa first); the verdict goes to afterJudgeRoute."""
-	node = judgeNode(judge, maxCalls, kind=ROUTE_KIND, materialOf=routeMaterialOf, deferrable=False)
+	node = judgeNode(judge, maxCalls, kind=ROUTE_KIND, materialOf=routeMaterialOf, deferrable=False, counter=counter)
 
 	def run(state):
 		update = node(state)
@@ -847,7 +820,7 @@ def deferralOf(state, update):
 		return update
 	return {**update, "flow_judge_outcome": DEFERRED, "deferred_items": seen + texts,
 		"answers": state.get("answers", 0) + 1,  # a deferral answers the stop: the run after it is a new attempt (evidenceIdentity)
-		PERSON_DECISION_KEY: config.driverValue("driver_blueprint_deferred_text").format(items="; ".join(texts))}
+		PERSON_DECISION_KEY: config.driverValue("driver_deferred_text").format(items="; ".join(texts))}
 
 
 def redScannerOf(language):
@@ -917,47 +890,32 @@ def leavingQueue(node, queueOf):
 	return run
 
 
-def buildMinorFix(adapter, evidenceDir, checkpointer, coverageScanner, crapJudge, baseRef=None, staticScanner=None,
+def judgeBound(feature, kind):
+	"""(state key, limit) of the flow judge calls of one decision kind. A feature run bounds each kind apart, so review
+	routing never uses up the blocked stops' calls; a fix run has one shared bound."""
+	if not feature:
+		return "judge_calls", config.driverValue("driver_minor_fix_judge_calls_max_count")
+	counter, key = JUDGE_COUNTERS[kind]
+	return counter, config.homeValue("budget", key)
+
+
+def buildMinorFix(*args, **kwargs):
+	return buildTopicGraph(*args, **kwargs)
+
+
+def buildTopicGraph(adapter, evidenceDir, checkpointer, coverageScanner, crapJudge, baseRef=None, staticScanner=None,
 		budgets=None, securityScanner=None, redScanner=None, mutationScanner=None, reviewMutantScanner=None,
 		createRunner=None, mergeOriginRunner=None, mergeRunner=None, factsRunner=None, localRunner=None, finishRunner=None,
-		baseRefOf=None, flowModeOf=None, flowMode=None, fetch=None, committedSource=None, clock=None, mergeQueue=None):
-	"""adapter: a RoleRunner (or any object with runRole). evidenceDir: where the role evidence and the static gate's facts
-	file go. coverageScanner: cwd -> a coverage result (coverage_gate.scanChanges with the language and report file bound).
-	crapJudge: (factsPath, coveragePath, missing, derivesTargets, commandHint) -> a crap result (crap_gate.judgeCrap with the
-	limits bound in). baseRef: the branch the topic was cut from (default: home.json). staticScanner: cwd -> StaticResult
-	(default: static_gate.scanStatic with the facts file). budgets: {role: usd} injected per role (default: budgets.roleBudgets).
-	securityScanner: cwd -> SecurityResult (default: security_gate.scanChanges). redScanner: (cwd, base, files, cases) ->
-	RedResult (default: red_check.scanRed with the minor-fix language). mutationScanner: (cwd, facts, coverage, seconds,
-	workers) -> MutationResult (default: mutation_gate.scanChanges). reviewMutantScanner: (cwd, mutants, seconds, workers)
-	-> MutationResult (default: mutation_gate.scanMutants). All the defaults use the minor-fix language.
-		The worktree life's runners (runner(cwd, *args, stdin=None), git.git by default): createRunner (create_worktree_node),
-		mergeOriginRunner, mergeRunner (merge_complete), factsRunner and localRunner (merge_git), finishRunner
-		(finish_worktree_node). baseRefOf: merge_origin's ref reader. flowModeOf: cwd -> "local", "pr" or None (default
-		git.flowModeOf). flowMode and fetch: the origin fetch of the create, merge and finish steps (git.fetchBeforeWork).
-		committedSource: the change source of the merge stage (change_source.CommittedSource; default: the branch's commits
-		since merge-base(merged target, HEAD), the target read by merge_origin_node.mergedRefOf). The merge gates read the
-		file list and the range from it; the pre-commit gates read the worktree's uncommitted change.
-		clock: () -> the date text stamped on each follow-up decision (default: today's date, YYYY-MM-DD).
-		mergeQueue: the main checkout's merge queue (merge_queue.MergeQueue; default: the queue of the state's main_dir). A
-		local-mode run queues before its merge stage and only the head runs that stage (queuedNode, leavingQueue).
-	"""
+		baseRefOf=None, flowModeOf=None, flowMode=None, fetch=None, committedSource=None, clock=None, mergeQueue=None,
+		*, feature=False, hot=False, inferredSpecPath=None, verifyScanner=None):
+	"""Build one parent with shared worktree lifecycle and explicit flow-specific review routes."""
 	values = roleBudgets(budgets)
 	mergeSource = committedSource or change_source.CommittedSource(lambda cwd: merge_origin_node.mergedRefOf(cwd, baseRefOf))
-	maxJudgeCalls = config.driverValue("driver_minor_fix_judge_calls_max_count")
 	maxFollowUpCalls = config.driverValue("driver_minor_fix_followup_judge_calls_max_count")
 	judgeRunner = flowJudgeNode(adapter, evidenceDir, values["flow-judge"])
 	clock = clock or todayText
 	if coverageScanner is None or crapJudge is None:
 		raise ValueError("buildMinorFix needs coverageScanner and crapJudge")
-	language = config.driverValue("driver_minor_fix_coverage_language")
-	profile = config.loadJson("home.json")["toolchains"]["languages"].get(language, {})
-	factsFile = os.path.join(evidenceDir, config.driverValue("driver_minor_fix_facts_file_name"))
-	if staticScanner is None:
-		staticScanner = lambda cwd: static_gate.scanStatic(cwd, factsFile=factsFile)  # noqa: E731
-	securityScanner = securityScanner or security_gate.scanChanges
-	redScanner = redScanner or redScannerOf(language)
-	mutationScanner = mutationScanner or mutationScannerOf(language)
-	reviewMutantScanner = reviewMutantScanner or reviewMutantScannerOf(language)
 	flowModeOf = flowModeOf or flowModeReader
 	queueOf = (lambda state: mergeQueue) if mergeQueue is not None else (
 		lambda state: merge_queue.queueOfMain(state["main_dir"]))
@@ -968,38 +926,66 @@ def buildMinorFix(adapter, evidenceDir, checkpointer, coverageScanner, crapJudge
 	def leaving(node):
 		return leavingQueue(node, queueOf)
 
-	graph = StateGraph(MinorFixState)
+	from driver import feature_flow
+	graph = StateGraph(feature_flow.FeatureState if feature else MinorFixState)
 
 	def addNode(name, node):
 		graph.add_node(name, node if name in UNTRACKED_NODES else tracked(name, node))
+	addImplementation(addNode, queued, adapter, evidenceDir, values, baseRef, mergeSource,
+		coverageScanner, crapJudge, staticScanner, securityScanner, redScanner, hot)
+	addReview(addNode, queued, adapter, evidenceDir, values, baseRef, inferredSpecPath, mutationScanner, reviewMutantScanner)
+	addWorktree(addNode, queued, leaving, createRunner, mergeOriginRunner, mergeRunner, factsRunner, localRunner,
+		finishRunner, baseRef, baseRefOf, flowModeOf, flowMode, fetch, hot)
+	addDecisions(addNode, leaving, judgeRunner, feature, maxFollowUpCalls, clock)
+	if feature:
+		feature_flow.addFeatureNodes(graph, addNode, adapter, evidenceDir, values, judgeRunner, leaving, verifyScanner)
+	else:
+		addNode("verify_merge", verifyMergeNode(scanVerifyOfState))
+	connectConflict(graph)
+	connectLifecycle(graph, feature)
+	connectParent(graph, feature)
+	return graph.compile(checkpointer=checkpointer)
+
+
+def addImplementation(addNode, queued, adapter, evidenceDir, values, baseRef, mergeSource,
+		coverageScanner, crapJudge, staticScanner, securityScanner, redScanner, hot):
+	from driver import hot_fix
+	from driver.implementation import buildImplementation
+	language = config.driverValue("driver_minor_fix_coverage_language")
+	factsFile = os.path.join(evidenceDir, config.driverValue("driver_minor_fix_facts_file_name"))
+	if staticScanner is None:
+		def staticScanner(cwd):
+			return static_gate.scanStatic(cwd, factsFile=factsFile)
+	securityScanner = securityScanner or security_gate.scanChanges
+	redScanner = redScanner or redScannerOf(language)
+	if hot:
+		checks = [securityGateNode(securityScanner), staticBranchNode(staticScanner, factsFile),
+			coverageGateNode(coverageScanner), crapGateNode(crapJudge)]
+		child = hot_fix.buildWorker(adapter, evidenceDir, values, baseRef, checks)
+		developer = hot_fix.workerNode(adapter, evidenceDir, values[hot_fix.WORKER])
+		qa = hot_fix.conflictQa(developer)
+	else:
+		child = buildImplementation(adapter, evidenceDir, coverageScanner, crapJudge, staticScanner=staticScanner,
+			securityScanner=securityScanner, redScanner=redScanner, baseRef=baseRef, budgets=values)
+		qa = consumesDecision(qaNode(adapter, evidenceDir, values["qa"]))
+		developer = consumesDecision(roleNode("developer", adapter, evidenceDir, values["developer"], developerPromptOf))
 	addNode("qa_snapshot", roleSnapshotNode())
-	addNode("qa", consumesDecision(qaNode(adapter, evidenceDir, values["qa"])))
-	addNode("qa_guard", roleCompareNode("qa"))
-	addNode("red_cases", redCasesNode(profile.get("extensions", [])))
-	addNode("red_check", redCheckNode(redScanner, baseRef=baseRef))
+	addNode("qa", qa)
+	addNode("qa_guard", roleCompareNode(hot_fix.WORKER if hot else "qa"))
+	addNode("implementation", implementationNode(child))
 	addNode("qa_start", startNode)
 	addNode("security_qa", branchOf("security-qa", queued(securityGateNode(securityScanner), inConflict)))
 	addNode("static_qa", branchOf("static-qa", queued(staticBranchNode(staticScanner, factsFile), inConflict)))
 	addNode("qa_join", fanOutJoin(QA_BRANCHES))
-	addNode("commit_qa", qaRoundOf(dropsApproval(scriptCommitNode(node="commit_qa"))))
-	addNode("restore_message", restoreMessage)
 	addNode("developer_snapshot", roleSnapshotNode())
-	addNode("developer", consumesDecision(developerNode(roleNode("developer", adapter, evidenceDir, values["developer"],
-		developerPromptOf))))
-	addNode("developer_guard", roleCompareNode("developer"))
+	addNode("developer", developerNode(developer))
+	addNode("developer_guard", roleCompareNode(hot_fix.WORKER if hot else "developer"))
 	addNode("dev_start", startNode)
 	addNode("security_dev", branchOf("security-dev", queued(securityGateNode(securityScanner), inConflict)))
 	addNode("static_dev", branchOf("static-dev", queued(staticBranchNode(staticScanner, factsFile), inConflict)))
 	addNode("coverage_gate", branchOf("coverage-dev", queued(coverageGateNode(coverageScanner), inConflict)))
 	addNode("dev_join", fanOutJoin(DEVELOPER_BRANCHES))
-	addNode("crap_start", startNode)
-	addNode("crap_gate", branchOf("crap", queued(crapGateNode(crapJudge), inConflict)))
-	addNode("mutation_gate", branchOf("mutation", queued(mutation_gate.skippingJudged(mutationGateNode(mutationScanner)), inConflict)))
-	addNode("gates_join", fanOutJoin(CRAP_BRANCHES, recorded=CRAP_BRANCHES))
-	addNode("commit_round", dropsApproval(scriptCommitNode(node="commit_round")))
-	addNode("code_reviewer", consumesDecision(queued(reviewNode(codeReviewerNode(adapter, evidenceDir, values["code-reviewer"],
-		baseRef=baseRef)), owedMerge)))
-	addNode("review_mutant", queued(reviewMutantRouteNode(mutation_gate.skippingJudged(reviewMutantGateNode(reviewMutantScanner))), owedMerge))
+	addNode("crap_gate", queued(crapGateNode(crapJudge), inConflict))
 	addNode("merge_start", queued(startNode))
 	addNode("merge_security", branchOf("security-merge", queued(committedNode(mergeSource,
 		securityGateNode(securityScanner)))))
@@ -1008,29 +994,37 @@ def buildMinorFix(adapter, evidenceDir, checkpointer, coverageScanner, crapJudge
 	addNode("merge_coverage", branchOf("coverage-merge", queued(committedNode(mergeSource,
 		coverageGateNode(coverageScanner)))))
 	addNode("merge_dev_join", fanOutJoin(MERGE_DEV_BRANCHES))
-	addNode("merge_crap_start", startNode)
-	addNode("merge_crap", branchOf("crap-merge", queued(committedNode(mergeSource, crapGateNode(crapJudge)))))
-	addNode("merge_mutation", branchOf("mutation-merge", queued(committedNode(mergeSource,
-		mutation_gate.skippingJudged(mutationGateNode(mutationScanner))))))
-	addNode("merge_gates_join", fanOutJoin(MERGE_CRAP_BRANCHES, recorded=MERGE_CRAP_BRANCHES))
-	addNode("count_to_qa", leaving(countTo(["qa", "developer"])))
-	addNode("count_to_qa_only", leaving(countTo(["qa"])))
-	addNode("count_to_developer", leaving(countTo(["developer"])))
-	addNode("judge", leaving(judgeNode(judgeRunner, maxJudgeCalls)))
-	addNode("judge_route", leaving(judgeRouteNode(judgeRunner, maxJudgeCalls, clock)))
-	addNode("review_followups", consumesDecision(followUpNode(judgeRunner, maxFollowUpCalls, clock)))
-	addNode("todo_write", todo_node.makeTodoNode())
-	addNode("needs_decision", leaving(decisionNodeOf(interruptNode("needs-decision"))))
+	addNode("merge_crap", queued(crapGateNode(crapJudge)))
+
+
+def addReview(addNode, queued, adapter, evidenceDir, values, baseRef, inferredSpecPath, mutationScanner, reviewMutantScanner):
+	from driver import feature_flow
+	language = config.driverValue("driver_minor_fix_coverage_language")
+	mutationScanner = mutationScanner or mutationScannerOf(language)
+	reviewMutantScanner = reviewMutantScanner or reviewMutantScannerOf(language)
+	addNode("mutation_gate", queued(mutation_gate.skippingJudged(mutationGateNode(mutationScanner)), owedMerge))
+	reviewer = codeReviewerNode(adapter, evidenceDir, values["code-reviewer"], baseRef=baseRef, specPath=inferredSpecPath)
+	review = feature_flow.boundedReview(reviewNode(reviewer)) if inferredSpecPath else reviewNode(withFixRequest(reviewer))
+	addNode("code_reviewer", consumesDecision(queued(review, owedMerge)))
+	addNode("review_mutant", queued(reviewMutantRouteNode(mutation_gate.skippingJudged(reviewMutantGateNode(reviewMutantScanner))), owedMerge))
+
+
+def hotConflictNext(state):
+	"""One worker handles all routed files in a single conflict round."""
+	return {"merge_next": ROLE_DEVELOPER if state.get("merge_pending") else "", "merge_pending": []}
+
+
+def addWorktree(addNode, queued, leaving, createRunner, mergeOriginRunner, mergeRunner, factsRunner, localRunner,
+		finishRunner, baseRef, baseRefOf, flowModeOf, flowMode, fetch, hot):
 	addNode("create_worktree", create_worktree_node.makeCreateWorktreeNode(createRunner, fetch, flowMode))
 	addNode("plan_setup", worktree_life.makePlanNode())
 	addNode("merge_origin", queued(worktree_life.mergedHeadStage(worktree_life.mergeOriginStage(
 		merge_origin_node.makeMergeOriginNode(mergeOriginRunner or git.git, baseRefOf, fetch, flowMode)))))
 	addNode("conflict_route", queued(worktree_life.conflictStage(merge_origin_node.makeConflictRouteNode(baseRef))))
-	addNode("conflict_next", queued(worktree_life.conflictNext))
+	addNode("conflict_next", queued(worktree_life.conflictNext if not hot else hotConflictNext))
 	addNode("merge_complete", queued(worktree_life.mergedHeadStage(worktree_life.mergeCompleteStage(
 		merge_origin_node.makeMergeCompleteNode(mergeRunner or git.git)))))
 	addNode("mode_check", queued(worktree_life.makeModeNode(flowModeOf)))  # not "flow_mode": a state key of the same name
-	addNode("verify_merge", verifyMergeNode(scanVerifyOfState))
 	addNode("facts", queued(local_merge_node.makeFactsNode(factsRunner)))
 	addNode("local_merge", queued(planGuard(local_merge_node.makeMergeNode(localRunner, flowModeOf),
 		"merge_status", local_merge_node.ERROR)))
@@ -1038,21 +1032,15 @@ def buildMinorFix(adapter, evidenceDir, checkpointer, coverageScanner, crapJudge
 	addNode("finish_worktree", leaving(planGuard(finish_worktree_node.makeFinishWorktreeNode(finishRunner, fetch, flowMode,
 		recorder=run_cost.recordRun), "finish_status", finish_worktree_node.ERROR)))
 
-	graph.add_edge(START, "create_worktree")
-	graph.add_conditional_edges("create_worktree", afterCreate, ["plan_setup", "judge"])
-	graph.add_conditional_edges("plan_setup", afterPlan, ["qa_snapshot", "judge"])
+
+def connectConflict(graph):
 	graph.add_edge("qa_snapshot", "qa")
 	graph.add_conditional_edges("qa", afterQa, ["qa_guard", "judge"])
-	graph.add_conditional_edges("qa_guard", afterQaGuard, ["red_cases", "qa_start", "conflict_next", "judge"])
-	graph.add_conditional_edges("red_cases", afterRedCases, ["red_check", "judge"])
-	graph.add_conditional_edges("red_check", afterRedCheck, ["qa_start", "count_to_qa", "count_to_qa_only", "judge"])
+	graph.add_conditional_edges("qa_guard", afterGuard("conflict_next"), ["conflict_next", "judge"])
 	graph.add_edge("qa_start", "security_qa")
 	graph.add_edge("qa_start", "static_qa")
 	graph.add_edge(["security_qa", "static_qa"], "qa_join")
-	graph.add_conditional_edges("qa_join", afterFanOut("commit_qa", "count_to_qa", mergeNext="dev_start"),
-		["commit_qa", "dev_start", "count_to_qa", "judge"])
-	graph.add_conditional_edges("commit_qa", afterQaCommit, ["restore_message", "dev_start", "judge"])
-	graph.add_edge("restore_message", "developer_snapshot")
+	graph.add_conditional_edges("qa_join", afterFanOut("dev_start", "count_to_qa"), ["dev_start", "count_to_qa", "judge"])
 	graph.add_edge("developer_snapshot", "developer")
 	graph.add_conditional_edges("developer", afterDeveloper, ["developer_guard", "judge"])
 	graph.add_conditional_edges("developer_guard", afterGuard("dev_start"), ["dev_start", "conflict_next", "judge"])
@@ -1060,44 +1048,71 @@ def buildMinorFix(adapter, evidenceDir, checkpointer, coverageScanner, crapJudge
 	graph.add_edge("dev_start", "static_dev")
 	graph.add_edge("dev_start", "coverage_gate")
 	graph.add_edge(["security_dev", "static_dev", "coverage_gate"], "dev_join")
-	graph.add_conditional_edges("dev_join", afterFanOut("crap_start", "count_to_developer"),
-		["crap_start", "count_to_developer", "judge"])
-	graph.add_edge("crap_start", "crap_gate")
-	graph.add_edge("crap_start", "mutation_gate")
-	graph.add_edge(["crap_gate", "mutation_gate"], "gates_join")
-	graph.add_conditional_edges("gates_join", afterGatesJoin,
-		["commit_round", "merge_complete", "merge_start", "code_reviewer", "count_to_developer", "judge"])
-	graph.add_conditional_edges("commit_round", afterRoundCommit, ["merge_start", "code_reviewer", "judge"])
+	graph.add_conditional_edges("dev_join", afterFanOut("crap_gate", "count_to_developer"),
+		["crap_gate", "count_to_developer", "judge"])
+	graph.add_conditional_edges("crap_gate", afterCrap, ["merge_complete", "count_to_qa_only", "judge"])
 	graph.add_edge("merge_start", "merge_security")
 	graph.add_edge("merge_start", "merge_static")
 	graph.add_edge("merge_start", "merge_coverage")
 	graph.add_edge(["merge_security", "merge_static", "merge_coverage"], "merge_dev_join")
-	graph.add_conditional_edges("merge_dev_join", afterMergeDev, ["merge_crap_start", "count_to_developer", "judge"])
-	graph.add_edge("merge_crap_start", "merge_crap")
-	graph.add_edge("merge_crap_start", "merge_mutation")
-	graph.add_edge(["merge_crap", "merge_mutation"], "merge_gates_join")
-	graph.add_conditional_edges("merge_gates_join", afterFanOut("code_reviewer", "count_to_developer"),
-		["code_reviewer", "count_to_developer", "judge"])
-	graph.add_conditional_edges("code_reviewer", afterReview, ["review_mutant", "judge_route", "review_followups", "judge"])
-	graph.add_conditional_edges("judge_route", afterJudgeRoute,
-		["count_to_qa", "count_to_qa_only", "count_to_developer", "merge_origin", "needs_decision"])
-	graph.add_conditional_edges("review_followups", afterFollowUps,
-		["review_mutant", "count_to_qa", "count_to_developer", "needs_decision"])
-	graph.add_conditional_edges("review_mutant", afterReviewMutant, ["merge_origin", "judge_route", "judge"])
+	graph.add_conditional_edges("merge_dev_join", afterMergeDev, ["merge_crap", "count_to_developer", "judge"])
+	graph.add_conditional_edges("merge_crap", afterCrap, ["mutation_gate", "count_to_qa_only", "judge"])
+
+
+def connectLifecycle(graph, feature):
 	graph.add_conditional_edges("merge_origin", afterMergeOrigin, ["merge_start", "mode_check", "conflict_route", "judge"])
 	graph.add_conditional_edges("conflict_route", afterConflictRoute, ["conflict_next", "judge"])
 	graph.add_conditional_edges("conflict_next", afterConflictNext, ["developer_snapshot", "qa_snapshot", "qa_start"])
 	graph.add_conditional_edges("merge_complete", afterMergeComplete, ["merge_start", "judge"])
-	graph.add_conditional_edges("mode_check", afterFlowMode, ["verify_merge", "needs_decision"])
-	graph.add_conditional_edges("verify_merge", afterVerifyMerge, ["facts", "pr_wait", "judge"])
+	if not feature:
+		graph.add_conditional_edges("mode_check", afterFlowMode, ["verify_merge", "needs_decision"])
+		graph.add_conditional_edges("verify_merge", afterVerifyMerge, ["facts", "pr_wait", "judge"])
 	graph.add_edge("facts", "local_merge")
 	graph.add_conditional_edges("local_merge", afterLocalMerge, ["finish_worktree", "judge", "needs_decision"])
 	graph.add_conditional_edges("pr_wait", afterPrWait, ["finish_worktree", "judge"])
 	graph.add_conditional_edges("finish_worktree", afterFinish, ["todo_write", "judge"])
 	graph.add_conditional_edges("todo_write", afterTodoWrite, [END, "needs_decision"])
-	graph.add_conditional_edges("count_to_qa", afterCount("qa_snapshot"), ["qa_snapshot", "judge"])
-	graph.add_conditional_edges("count_to_qa_only", afterCount("qa_snapshot"), ["qa_snapshot", "judge"])
-	graph.add_conditional_edges("count_to_developer", afterCount("developer_snapshot"), ["developer_snapshot", "judge"])
-	graph.add_conditional_edges("judge", afterJudge, JUDGE_ROUTE_TARGETS)
-	graph.add_conditional_edges("needs_decision", afterDecision, sorted({target for target, _ in STOP_RETURN.values()}))
-	return graph.compile(checkpointer=checkpointer)
+	graph.add_conditional_edges("count_to_qa", afterCount("qa_snapshot"), ["qa_snapshot", "implementation", "judge"])
+	graph.add_conditional_edges("count_to_qa_only", afterCount("qa_snapshot"), ["qa_snapshot", "implementation", "judge"])
+	graph.add_conditional_edges("count_to_developer", afterCount("developer_snapshot"), ["developer_snapshot", "implementation", "judge"])
+
+
+def connectParent(graph, feature):
+	from driver import feature_flow
+	graph.add_edge(START, "create_worktree")
+	graph.add_conditional_edges("create_worktree", afterCreate, ["plan_setup", "judge"])
+	if feature:
+		feature_flow.connectReview(graph)
+	else:
+		graph.add_conditional_edges("plan_setup", afterPlan, ["implementation", "judge"])
+		graph.add_conditional_edges("implementation", afterImplementation, ["mutation_gate", "merge_start", "judge"])
+		graph.add_conditional_edges("code_reviewer", afterReview, ["review_mutant", "judge_route", "review_followups", "judge"])
+		graph.add_conditional_edges("judge_route", afterJudgeRoute,
+			["count_to_qa", "count_to_qa_only", "count_to_developer", "merge_origin", "needs_decision"])
+		graph.add_conditional_edges("review_mutant", afterReviewMutant, ["merge_origin", "judge_route", "judge"])
+	graph.add_conditional_edges("mutation_gate", afterMutation, ["code_reviewer", "judge"])
+	graph.add_conditional_edges("review_followups", afterFollowUps,
+		["review_mutant", "count_to_qa", "count_to_developer", "needs_decision"])
+	connectDecisions(graph, feature)
+
+
+def connectDecisions(graph, feature):
+	from driver import feature_flow
+	excluded = {"verify_merge"} if feature else set()
+	targets = set(JUDGE_ROUTE_TARGETS) - excluded
+	graph.add_conditional_edges("judge", afterJudge, sorted(targets))
+	returns = STOP_RETURN | feature_flow.RETURNS if feature else STOP_RETURN
+	graph.add_conditional_edges("needs_decision", afterDecision, sorted({target for target, _ in returns.values()} - excluded))
+
+
+def addDecisions(addNode, leaving, judgeRunner, feature, maxFollowUpCalls, clock):
+	maxJudgeCalls = judgeBound(feature, BLOCKED_KIND)[1]
+	routeCounter, maxRouteCalls = judgeBound(feature, ROUTE_KIND)
+	addNode("count_to_qa", leaving(countTo(["qa", "developer"])))
+	addNode("count_to_qa_only", leaving(countTo(["qa"])))
+	addNode("count_to_developer", leaving(countTo(["developer"])))
+	addNode("judge", leaving(judgeNode(judgeRunner, maxJudgeCalls)))
+	addNode("judge_route", leaving(judgeRouteNode(judgeRunner, maxRouteCalls, clock, routeCounter)))
+	addNode("review_followups", consumesDecision(followUpNode(judgeRunner, maxFollowUpCalls, clock)))
+	addNode("todo_write", todo_node.makeTodoNode())
+	addNode("needs_decision", leaving(decisionNodeOf(interruptNode("needs-decision"))))

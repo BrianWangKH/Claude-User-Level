@@ -3,7 +3,7 @@
 
 Stored in <main checkout>/.claude-cost/history.tsv (globally gitignored; Bash can read and
 write it, unlike plans/). add and import run from the main checkout. A worktree session can't read
-the main checkout, so the LangGraph driver copies the file into <worktree>/.claude-cost/ (snapshot) and
+the main checkout, so the interactive worktree launcher copies the file into <worktree>/.claude-cost/ (snapshot) and
 every command run in a worktree reads that copy.
 
   add <date> <topic> <branch> <class> <agent> <round> <estTok> <actTok> <estMin> <actMin> <estUsd> <actUsd> <note>
@@ -391,7 +391,7 @@ def cmdEstimate(path, args):
 
 
 # The second dispatch line; the fixed conversation-side review prompt uses the same text.
-RULE_LINE = ("Follow the budget rules in `agent-common`: aim to finish within the budget, `CHECKPOINT`"
+RULE_LINE = ("Follow the budget rules in `principles`: aim to finish within the budget, `CHECKPOINT`"
 	" when the rest clearly won't fit, `BLOCKED` early.")
 
 

@@ -10,6 +10,7 @@ report JSON Schema the header is the result line's structured_output (checked ag
 header is parsed from the result text. The adapter reads system, assistant, rate-limit and result events.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -68,7 +69,7 @@ class CliAdapter(Protocol):
 	the role's skills, "" for none), and the normalization of its output."""
 
 	def argv(self, role: str, promptMd: str, budgetUsd: float, resumeSession: str = "", addDir: str = "",
-			appendSystemPromptFile: str = "", roleSettings: dict | None = None) -> list: ...
+			appendSystemPromptFile: str = "", roleSettings: dict | None = None, upgraded: bool = False) -> list: ...
 
 	def normalize(self, role: str, returncode, stdout: str, stderr: str) -> RoleResult: ...
 
@@ -101,6 +102,16 @@ def resultEvent(stdout):
 		if isinstance(event, dict) and event.get("type") == "result":
 			found = event
 	return found
+
+
+def failureDetail(stdout, stderr):
+	"""Why a claude process failed: its stderr and the text of its result line (an API error is only there), cut at
+	driver_role_error_max_chars."""
+	text = (resultEvent(stdout) or {}).get("result")
+	parts = [part.strip() for part in (stderr, text) if isinstance(part, str) and part.strip()]
+	detail = "; ".join(parts) or "no reason given"
+	limit = config.driverValue("driver_role_error_max_chars")
+	return detail if len(detail) <= limit else detail[:limit] + "..."
 
 
 class ProcessCleanupError(RuntimeError):
@@ -208,6 +219,26 @@ def readStderr(stream, out):
 		stream.close()
 
 
+@contextlib.contextmanager
+def registeringProcess():
+	"""Coordinate process creation with stop, including in parallel gate branches."""
+	hooks = tuple(PROCESS_STARTED_HOOKS)
+	with contextlib.ExitStack() as stack:
+		for hook in hooks:
+			if hasattr(hook, "starting"):
+				stack.enter_context(hook.starting())
+		yield hooks
+
+
+def registerProcess(process, hooks):
+	try:
+		for hook in hooks:
+			hook(process.pid)
+	except BaseException:
+		killProcessGroup(process)
+		raise
+
+
 def runProcessDefault(argv, cwd, timeoutSeconds, preexec=None, env=None, onLine=None):
 	"""Runs argv in its own session (a process group); env (when given) is added to the inherited environment. A failing
 	preexec (the Landlock limit) is a process that never ran: Completed with no returncode, never a run without the limit.
@@ -217,13 +248,13 @@ def runProcessDefault(argv, cwd, timeoutSeconds, preexec=None, env=None, onLine=
 	wait (an interrupt) kills the group too."""
 	fullEnv = None if env is None else {**os.environ, **env}
 	try:
-		# nosemgrep: dangerous-subprocess-use-audit — launches the configured Claude CLI with argv and shell=False.
-		process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-			stderr=subprocess.PIPE, text=True, preexec_fn=preexec, env=fullEnv, start_new_session=True)
+		with registeringProcess() as hooks:
+			# nosemgrep: dangerous-subprocess-use-audit — launches the configured Claude CLI with argv and shell=False.
+			process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+				stderr=subprocess.PIPE, text=True, preexec_fn=preexec, env=fullEnv, start_new_session=True)
+			registerProcess(process, hooks)
 	except (OSError, subprocess.SubprocessError) as error:
 		return Completed(None, "", f"cannot start {argv[0]}: {error}")
-	for hook in PROCESS_STARTED_HOOKS:
-		hook(process.pid)
 	lines = queue.Queue()
 	errors = []
 	threading.Thread(target=pumpLines, args=(process.stdout, lines), daemon=True).start()
@@ -264,11 +295,11 @@ def runGateProcess(argv, cwd, preexec=None, env=None):
 	failure does (OSError). The group is recorded through PROCESS_STARTED_HOOKS, so a stop of the run reaches it. An
 	interrupt while waiting kills the group and is raised again."""
 	fullEnv = None if env is None else {**os.environ, **env}
-	# nosemgrep: dangerous-subprocess-use-audit — launches the configured gate executable with argv and shell=False.
-	process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-		preexec_fn=preexec, env=fullEnv, start_new_session=True)
-	for hook in PROCESS_STARTED_HOOKS:
-		hook(process.pid)
+	with registeringProcess() as hooks:
+		# nosemgrep: dangerous-subprocess-use-audit — launches the configured gate executable with argv and shell=False.
+		process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+			preexec_fn=preexec, env=fullEnv, start_new_session=True)
+		registerProcess(process, hooks)
 	try:
 		stdout, stderr = process.communicate()
 	except BaseException as primary:
@@ -393,6 +424,16 @@ def progressSinkFor(cwd):
 	return JsonLinesSink(progressPath(cwd))
 
 
+def reportBody(header, text):
+	"""The CLI may return the tool JSON itself as result. Route only validated decisions."""
+	body = header.get(BODY_KEY, text)
+	if "DECISION" not in header or not isinstance(header["DECISION"], list):
+		return body
+	lines = [f"DECISION: {decision}" for decision in header["DECISION"]]
+	notes = [line for line in body.splitlines() if not line.strip().startswith("DECISION:")]
+	return "\n".join(lines + notes) + "\n"
+
+
 class ClaudeCliAdapter:
 	def __init__(self, command=None, permissionMode=None, outputFormat=None, extraArgs=None, jsonSchemaFlag=None,
 			schemaFile=None, resumeFlag=None, headlessFlags=None, verboseFlag=None, addDirFlag=None,
@@ -421,16 +462,16 @@ class ClaudeCliAdapter:
 			else config.headlessClaudeFlags())  # home.json hooks.headless_claude_flags
 		self.extraArgs = list(extraArgs if extraArgs is not None else config.driverValue("driver_claude_extra_args"))
 
-	def argv(self, role, promptMd, budgetUsd, resumeSession="", addDir="", appendSystemPromptFile="", roleSettings=None):
-		"""No --model, --effort or --tools: --agent applies the agent file's frontmatter, and the rules file only adds the
-		skills' texts to the system prompt."""
+	def argv(self, role, promptMd, budgetUsd, resumeSession="", addDir="", appendSystemPromptFile="", roleSettings=None,
+			upgraded=False):
+		"""A repair overrides only the model. Effort and tools stay with the agent."""
 		scoped = roleSettings is not None and role in config.driverValue("driver_write_subdirs_by_role")
 		return [
 			self.command, "-p", promptMd, "--agent", role,
 			"--permission-mode", "dontAsk" if scoped else self.permissionMode, "--max-budget-usd", str(budgetUsd),
 			"--output-format", self.outputFormat, *self.verboseArgs(), *self.headlessFlags, *self.settingsArgs(roleSettings),
 			*self.addDirArgs(addDir), *self.appendPromptArgs(appendSystemPromptFile), *self.schemaArgs(role),
-			*self.resumeArgs(resumeSession), *self.extraArgs,
+			*self.resumeArgs(resumeSession), *self.extraArgs, *repairModelArgs(upgraded),
 		]
 
 	def verboseArgs(self):
@@ -472,24 +513,28 @@ class ClaudeCliAdapter:
 		return report_json_schema.schemaFor(role, self.schemaFile)
 
 	def schemaArgs(self, role):
-		"""[flag, the role's JSON Schema as a string] when headerSchema gives one; [] otherwise."""
+		"""[flag, the role's JSON Schema as a string, in the form the API takes (toolSchema)] when headerSchema gives one; []
+		otherwise."""
 		schema = self.headerSchema(role)
 		if schema is None:
 			return []
-		return [self.jsonSchemaFlag, json.dumps(schema, sort_keys=True)]
+		return [self.jsonSchemaFlag, json.dumps(report_json_schema.toolSchema(schema), sort_keys=True)]
 
 	def normalize(self, role, returncode, stdout, stderr):
 		if returncode is None:
 			return RoleResult(ok=False, message=stderr)
 		if returncode != 0:
-			return RoleResult(ok=False, message=f"exit {returncode}: {stderr.strip()}")
+			return RoleResult(ok=False, message=f"exit {returncode}: {failureDetail(stdout, stderr)}")
 		result = resultEvent(stdout)
 		if result is None:
 			return RoleResult(ok=False, message=f"{role}: output has no result line")
 		if "result" not in result:
 			return RoleResult(ok=False, message=f"{role}: output has no result")
 		if result.get("is_error"):
-			return RoleResult(ok=False, message=f"{role}: error result")
+			return RoleResult(ok=False, message=f"{role}: error result: {failureDetail(stdout, stderr)}")
+		return self.roleReport(role, result)
+
+	def roleReport(self, role, result):
 		text = str(result["result"])
 		schema = self.headerSchema(role)
 		if schema is None:
@@ -500,8 +545,8 @@ class ClaudeCliAdapter:
 			if reason:
 				return RoleResult(ok=False, message=f"{role}: invalid structured output: {reason}")
 			header = dict(structured)
-		if role in config.driverValue("driver_report_body_roles"):
-			header[BODY_KEY] = text  # the lines after the header (findings, DECISION, V lines) are kept whole
+		if role in config.driverValue("driver_report_body_roles") or header.get("STATUS") == "BLOCKED":
+			header[BODY_KEY] = reportBody(header, text)
 		sessionId = result.get("session_id")  # a missing or non-string id is ""
 		return RoleResult(ok=True, header=header, sessionId=sessionId if isinstance(sessionId, str) else "")
 
@@ -595,6 +640,23 @@ def rolePromptFile(role, cwd, tmpDir):
 	return out
 
 
+def repairModelArgs(upgraded):
+	"""The model flag of a role sent back for repair; an empty config value keeps the agent's own model."""
+	model = config.driverValue("driver_repair_model") if upgraded else ""
+	return ["--model", model] if model else []
+
+
+def roleOptions(limits, resumeSession, upgraded):
+	argvExtra = {"upgraded": True} if upgraded else {}
+	if resumeSession:
+		argvExtra["resumeSession"] = resumeSession
+	if limits.env is not None and "TMPDIR" in limits.env:
+		argvExtra["addDir"] = limits.env["TMPDIR"]  # the topic's own temp directory is the one directory added
+	if limits.settings is not None:
+		argvExtra["roleSettings"] = limits.settings
+	return argvExtra
+
+
 class RoleRunner:
 	"""Runs one role: argv from the CLI adapter, the process from the executor, the limits from restrict(cwd).
 
@@ -644,7 +706,7 @@ class RoleRunner:
 			return None
 		return ProgressRecorder(role, sink, config.driverValue("driver_progress_input_max_chars"))
 
-	def runRole(self, role, promptMd, budgetUsd, cwd, resumeSession=""):
+	def runRole(self, role, promptMd, budgetUsd, cwd, resumeSession="", upgraded=False):
 		"""resumeSession: the CLI session to continue ("" = a fresh run). Only a non-empty one is passed to the CLI adapter."""
 		scopes = config.driverValue("driver_write_subdirs_by_role")
 		try:
@@ -660,13 +722,10 @@ class RoleRunner:
 				limits = self.restrictScoped(cwd, scopes[role])
 			else:
 				limits = self.restrict(cwd)
+			limits = role_limits.forRole(limits, role)
 		except Exception as error:  # noqa: BLE001 - any failure to restrict fails the role closed
 			return RoleResult(ok=False, message=f"{role}: cannot restrict the role process: {error}")
-		argvExtra = {}
-		if resumeSession:
-			argvExtra["resumeSession"] = resumeSession
-		if limits.env is not None and "TMPDIR" in limits.env:
-			argvExtra["addDir"] = limits.env["TMPDIR"]  # the topic's own temp directory is the one directory added
+		argvExtra = roleOptions(limits, resumeSession, upgraded)
 		if self.rolePrompt is not None:
 			tmpDir = limits.env.get("TMPDIR", "") if limits.env is not None else ""
 			try:
@@ -675,8 +734,6 @@ class RoleRunner:
 				return RoleResult(ok=False, message=f"{role}: cannot load the role's rules: {error}")
 			if promptFile:
 				argvExtra["appendSystemPromptFile"] = promptFile
-		if limits.settings is not None:
-			argvExtra["roleSettings"] = limits.settings
 		argv = self.cli.argv(role, promptMd, budgetUsd, **argvExtra)
 		executorExtra = {}
 		if limits.env is not None:  # the executor keeps its 4-argument form when there is no environment to set
@@ -690,13 +747,20 @@ class RoleRunner:
 		return self.cli.normalize(role, completed.returncode, completed.stdout, completed.stderr)
 
 
+def productionLimits(executor):
+	"""The three limit arguments of a RoleRunner for executor (a command): a writing role's, a read-only role's and a scoped
+	role's. The flow and the LLM rehearsal both take them from here, so the rehearsal checks the limits the flow has."""
+	return {
+		"restrict": lambda cwd: role_limits.executorLimits(cwd, executor),
+		"restrictReadOnly": lambda cwd: role_limits.executorLimits(cwd, executor, readOnly=True),
+		"restrictScoped": lambda cwd, subdirs: role_limits.executorLimits(cwd, executor, writeSubdirs=subdirs),
+	}
+
+
 def productionRunner():
 	"""The runner the flow uses: the Claude CLI, under role_limits.executorLimits: filesystem limits (the
 	worktree, the topic's own temp directory, the configured paths) and TMPDIR set to the topic's temp directory.
 	A limit that cannot be applied makes the role not ok (a RoleResult the graph routes on), never an unrestricted run.
 	The progress record goes to progressSinkFor (under the common git dir, which the role cannot write)."""
 	cli = ClaudeCliAdapter()
-	executor = cli.command
-	return RoleRunner(cli, restrict=lambda cwd: role_limits.executorLimits(cwd, executor), progressFor=progressSinkFor,
-		rolePrompt=rolePromptFile, restrictReadOnly=lambda cwd: role_limits.executorLimits(cwd, executor, readOnly=True),
-		restrictScoped=lambda cwd, subdirs: role_limits.executorLimits(cwd, executor, writeSubdirs=subdirs))
+	return RoleRunner(cli, progressFor=progressSinkFor, rolePrompt=rolePromptFile, **productionLimits(cli.command))

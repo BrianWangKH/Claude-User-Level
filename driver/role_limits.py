@@ -1,4 +1,4 @@
-"""The limits of one role process: its filesystem sandbox and its environment (TMPDIR = the topic's own temp directory).
+"""The limits of one role process: its filesystem sandbox and its environment (TMPDIR = the role's own temp directory).
 
 executorLimits(cwd, command) is the production restrict of RoleRunner (adapter.py). Any failure raises: the topic cannot be
 read, the temp directory is refused, the executor has no home directory in config, the selected sandbox is unavailable or a git dir
@@ -7,6 +7,7 @@ a shared temp directory.
 """
 
 import contextlib
+import copy
 import json
 import os
 import pathlib
@@ -83,8 +84,24 @@ def uvEnv(tmpDir):
 	target = pathlib.Path(tmpDir) / ".uv-cache"
 	target.mkdir(mode=0o700, exist_ok=True)
 	topic_tmp.ownRealDir(target)
-	wheels = pathlib.Path(config.driverValue("driver_wheels")).expanduser()
-	return {"TMPDIR": tmpDir, "UV_CACHE_DIR": str(target), "UV_FIND_LINKS": wheels.as_uri()}
+	return {"TMPDIR": tmpDir, "UV_CACHE_DIR": str(target), **config.wheelsEnv()}
+
+
+def forRole(limits, role):
+	"""The native-sandbox limits narrowed to the role's own temp directory and uv cache. A role reads another role's
+	directory only when driver_role_tmp_reads names it, and never writes it."""
+	if "sandbox" not in (limits.settings or {}):
+		return limits
+	topicDir = limits.env["TMPDIR"]
+	own = topic_tmp.ownTmpDir(role, topicDir)
+	reads = [topic_tmp.ownTmpDir(other, topicDir) for other in config.driverValue("driver_role_tmp_reads").get(role, [])]
+	settings = copy.deepcopy(limits.settings)
+	filesystem = settings["sandbox"]["filesystem"]
+	filesystem["allowRead"] = [own, *reads]
+	filesystem["denyWrite"] += reads
+	if reads:
+		settings.setdefault("permissions", {})["additionalDirectories"] = reads
+	return RoleLimits(limits.preexec, {**uvEnv(own), "CLAUDE_CODE_TMPDIR": own}, settings)
 
 
 def commonDirOf(gitDir):

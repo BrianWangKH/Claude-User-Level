@@ -45,8 +45,8 @@ import hookio
 
 SCRIPT_AT_HOME = "~/.claude/skills/new-worktree/new-worktree.sh"  # the installed script, the home as `~`
 SCRIPT = os.path.expanduser(SCRIPT_AT_HOME)
-# The branch pattern is new-worktree.sh's own (<feature|fix>/<scope>/<topic>, topic 2-4 kebab-case words).
-BRANCH = r"((?:feature|fix)/[a-z0-9]+/[a-z0-9]+(?:-[a-z0-9]+){1,3})"
+# The branch pattern is new-worktree.sh's own (<feature|fix|hotfix>/<scope>/<topic>, topic 2-4 kebab-case words).
+BRANCH = r"((?:feature|fix|hotfix)/[a-z0-9]+/[a-z0-9]+(?:-[a-z0-9]+){1,3})"
 TARGET = r"([A-Za-z0-9._][A-Za-z0-9._/-]*)"
 COMMAND = re.compile(
 	r"^bash (?:~|%s)/\.claude/skills/new-worktree/new-worktree\.sh %s(?: %s)?$" %
@@ -56,7 +56,7 @@ COMMAND = re.compile(
 SAFE_GIT = {"core.hooksPath": "/dev/null", "core.fsmonitor": "false"}
 TIMEOUT_SECONDS = 120
 SCRIPT_NAME = "new-worktree.sh"
-EXACT_FORM = f"bash {SCRIPT_AT_HOME} <feature|fix>/<scope>/<topic> [<target>]"
+EXACT_FORM = f"bash {SCRIPT_AT_HOME} <feature|fix|hotfix>/<scope>/<topic> [<target>]"
 # Commands that only read or name a file and never run it (module doc); git only with these subcommands, and only
 # `-C <path>` / `--no-pager` before them (`-c` could set a pager or diff program).
 NAMING_COMMANDS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls", "stat", "file", "diff"}

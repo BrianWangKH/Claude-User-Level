@@ -36,6 +36,8 @@ pub struct Report {
     pub status: Status,
     pub findings: Vec<Finding>,
     pub problems: Vec<String>,
+    /// What the run saw and did not count against the result; never part of the decision.
+    pub notes: Vec<String>,
 }
 
 impl Report {
@@ -46,6 +48,7 @@ impl Report {
             status: Status::Error,
             findings: vec![],
             problems: vec![problem],
+            notes: vec![],
         }
     }
 
@@ -60,12 +63,16 @@ impl Report {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "gate": self.gate,
             "status": self.status.as_str(),
             "findings": self.findings.iter().map(finding_json).collect::<Vec<Value>>(),
             "problems": self.problems,
-        })
+        });
+        if !self.notes.is_empty() {
+            value["notes"] = json!(self.notes);
+        }
+        value
     }
 }
 
@@ -112,6 +119,7 @@ pub fn decide(
         status,
         findings,
         problems,
+        notes: vec![],
     }
 }
 
@@ -127,15 +135,18 @@ pub fn combine(gate: &str, reports: Vec<Report>) -> Report {
     };
     let mut findings = Vec::new();
     let mut problems = Vec::new();
+    let mut notes = Vec::new();
     for report in reports {
         findings.extend(report.findings);
         problems.extend(report.problems);
+        notes.extend(report.notes);
     }
     Report {
         gate: gate.to_string(),
         status,
         findings,
         problems,
+        notes,
     }
 }
 

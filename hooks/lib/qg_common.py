@@ -60,7 +60,7 @@ resolutions and edits made while merging included, still is, and so are the line
 target branch doesn't have. The base is then still a commit of the target branch, and the repo config
 files are read from it. A MERGE_HEAD that gives no such base (mergingBase: not a commit, the merge-base fails, or
 its result shares no history with HEAD) counts as none: the base is then the one without a merge. The skill
-scripts skills/agent-common/branch_change.py and scripts/removed-table.py differ from this while a merge
+scripts branch_change.py and scripts/removed-table.py differ from this while a merge
 is in progress: their base (homeconfig.integrationBase) stays the merge-base of HEAD with the target branch.
 Test paths from .claude/guard-paths.json ("tests", "qaConfig") are always excluded, plus the config's "exclude".
 No diff base (diffBase): in local mode a ConfigError, which the gates report (crap-gate refuses the commit,
@@ -124,6 +124,7 @@ from rlimit_within_hard import setWithinHard  # noqa: E402  (scripts/: the one c
 import sandbox_placeholder  # noqa: E402
 import suite_command  # noqa: E402
 import suite_ledger  # noqa: E402
+import wheels  # noqa: E402  (config/)
 from tool_paths import ToolMissing, toolPath, toolPrograms  # noqa: E402,F401  (shared with suite_command)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -427,6 +428,8 @@ def resolveTools(value, tools, where, resolved=None, runtime=RUNTIME_PLACEHOLDER
 		name = match.group(1)
 		if name is None or name in runtime:
 			return match.group(0)
+		if name == "wheels":  # not a program: the installed wheels' directory (config/wheels.py)
+			return wheels.directory(homeconfig.load("driver")["driver_wheels"])
 		if name in tools:
 			if name not in resolved:
 				resolved[name] = toolPath(name, tools[name], where)
@@ -1437,9 +1440,9 @@ def checkSandbox(settings, home):
 
 
 def limitsPreexec(limits):
-	"""The preexec_fn that sets limits {"nproc": processes, "as_kb": virtual memory in KB} on the child before it
-	runs (setWithinHard). RLIMIT_AS counts bytes, so KB are scaled; RLIMIT_NPROC isn't."""
-	wanted = ((resource.RLIMIT_NPROC, limits["nproc"]), (resource.RLIMIT_AS, limits["as_kb"] * 1024))
+	"""The preexec_fn that sets limits {"nproc": processes, "data_kb": private memory in KB} on the child before it
+	runs (setWithinHard). RLIMIT_DATA counts bytes, so KB are scaled; RLIMIT_NPROC isn't."""
+	wanted = ((resource.RLIMIT_NPROC, limits["nproc"]), (resource.RLIMIT_DATA, limits["data_kb"] * 1024))
 
 	def apply():
 		for which, value in wanted:
@@ -1458,7 +1461,7 @@ def startSandboxed(command, cwd, env, argv, limits, passFds=()):
 			stderr=subprocess.STDOUT, start_new_session=True, pass_fds=passFds,
 			preexec_fn=limitsPreexec(limits) if limits else None)
 	except (subprocess.SubprocessError, OSError) as error:
-		what = (f"suite limits (nproc {limits['nproc']}, as {limits['as_kb']} KB) couldn't be set"
+		what = (f"suite limits (nproc {limits['nproc']}, data {limits['data_kb']} KB) couldn't be set"
 			if isinstance(error, subprocess.SubprocessError) else f"{argv[0]!r} can't start")
 		raise NotStarted(f"{what}: {error}") from error
 
@@ -1683,7 +1686,7 @@ def runCommand(argv, cwd, env=None, timeout=None, writable=(), readable=(), prot
 	cwd = os.path.abspath(cwd)
 	writable = [os.path.abspath(p) for p in writable]
 	readable = [os.path.abspath(p) for p in readable if p]
-	settings = homeconfig.load("gate_sandbox")
+	settings = wheels.mounted(homeconfig.load("gate_sandbox"), homeconfig.load("driver")["driver_wheels"])
 	problem = startProblem(argv[0], cwd, env)
 	if problem:
 		raise NotStarted(problem)

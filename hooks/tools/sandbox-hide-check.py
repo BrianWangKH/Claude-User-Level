@@ -181,6 +181,8 @@ def main(argv=None):
 		with open(args.file, encoding="utf-8") as f:
 			settings = json.load(f)
 		gate = homeconfig.load("gate_sandbox")
+		# the sandbox also mounts the wheels (config/wheels.py mounted); as configured, so ~ is the home checked here
+		gate["home_read"] = [*(gate.get("home_read") or []), homeconfig.load("driver")["driver_wheels"]]
 	except (OSError, ValueError, homeconfig.ConfigError) as error:
 		print(f"sandbox-hide-check: can't read the settings ({error})", file=sys.stderr)
 		return 1

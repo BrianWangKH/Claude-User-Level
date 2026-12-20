@@ -23,7 +23,7 @@ import tempfile
 from langgraph.types import interrupt
 
 from driver import commit_node, config, git, merge_origin_node, plan_branch, role_guard
-from driver.adapter import STATUS_DONE
+from driver.adapter import STATUS_DONE, RoleRunner
 from driver.git import GitError, GuardUnreadable
 from driver.run_status import validateRunId
 
@@ -120,7 +120,7 @@ def evidencePath(evidenceDir, state, role, extra=None):
 	return os.path.join(evidenceDir, f"{name}.json")
 
 
-def readEvidence(path, identity):
+def evidenceUpdate(path, identity):
 	"""The recorded report; EvidenceRejected for every file that cannot be trusted."""
 	try:
 		with open(path, encoding="utf-8") as handle:
@@ -137,7 +137,15 @@ def readEvidence(path, identity):
 	report = data.get("report")
 	if not isinstance(report, dict):
 		raise EvidenceRejected(f"{path}: no report object")
-	return report
+	update = {"report": report}
+	session = data.get("session")
+	if isinstance(session, str) and session and report.get("STATUS") == "CHECKPOINT":
+		update["sessions"] = {identity["role"]: session}
+	return update
+
+
+def readEvidence(path, identity):
+	return evidenceUpdate(path, identity)["report"]
 
 
 def loadEvidence(path, identity):
@@ -156,7 +164,7 @@ def syncDirectory(directory):
 		os.close(descriptor)
 
 
-def writeEvidence(path, report, identity):
+def writeEvidence(path, report, identity, session=None):
 	"""Write through a unique temporary file in the same directory: flushed and synced, then renamed into place."""
 	directory = os.path.dirname(path)
 	os.makedirs(directory, exist_ok=True)
@@ -164,7 +172,10 @@ def writeEvidence(path, report, identity):
 	descriptor, temporary = tempfile.mkstemp(dir=directory, suffix=".tmp")
 	try:
 		with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-			json.dump({"schema": schema, **identity, "report": report}, handle)
+			record = {"schema": schema, **identity, "report": report}
+			if session and report.get("STATUS") == "CHECKPOINT":
+				record["session"] = session
+			json.dump(record, handle)
 			handle.flush()
 			os.fsync(handle.fileno())
 		os.replace(temporary, path)
@@ -206,15 +217,30 @@ def sessionOf(state, role):
 	return (state.get("sessions") or {}).get(role, "")
 
 
-def runAttempt(adapter, role, prompt, budgetUsd, cwd, resumeId):
-	"""One run of the role: it continues resumeId when that is set, else it is fresh. A fresh run passes no session
-	argument, so an adapter that predates sessions is called as before."""
-	if resumeId:
-		return adapter.runRole(role, prompt, budgetUsd, cwd, resumeSession=resumeId)
-	return adapter.runRole(role, prompt, budgetUsd, cwd)
+def runAttempt(adapter, role, prompt, budgetUsd, state, resumeId):
+	options = {"resumeSession": resumeId} if resumeId else {}
+	if isinstance(adapter, RoleRunner) and state.get("upgraded", {}).get(role):
+		options["upgraded"] = True
+	return adapter.runRole(role, prompt, budgetUsd, state["cwd"], **options)
 
 
 def roleNode(role, adapter, evidenceDir, budgetUsd, promptOf, effect=None, identityOf=None):
+	attempt = roleAttempt(role, adapter, evidenceDir, budgetUsd, promptOf, effect, identityOf)
+
+	def run(state):
+		update = attempt(state)
+		if role == "flow-judge" or not state.get("feature_flow"):
+			return update
+		for index in range(config.homeValue("budget", "flow_checkpoint_resumes_max")):
+			if update.get("report", {}).get("STATUS") != "CHECKPOINT" or not update.get("sessions"):
+				break
+			view = {**state, "sessions": update["sessions"], "checkpoint_attempt": index + 1}
+			update = attempt(view)
+		return update
+	return run
+
+
+def roleAttempt(role, adapter, evidenceDir, budgetUsd, promptOf, effect=None, identityOf=None):
 	"""identityOf: state -> the extra identity keys of this call, or None. The flow judge passes its decision kind and a digest
 	of its material: the judge is called more than once in a round, and each call keeps its own evidence."""
 	if role not in config.driverValue("driver_agent_roles"):
@@ -222,6 +248,8 @@ def roleNode(role, adapter, evidenceDir, budgetUsd, promptOf, effect=None, ident
 
 	def node(state):
 		extra = identityOf(state) if identityOf is not None else {}
+		if state.get("checkpoint_attempt"):
+			extra = {**extra, "checkpoint_attempt": state["checkpoint_attempt"]}
 		identity = {**evidenceIdentity(state, role), **extra}
 		path = evidencePath(evidenceDir, state, role, extra)
 		try:
@@ -229,46 +257,49 @@ def roleNode(role, adapter, evidenceDir, budgetUsd, promptOf, effect=None, ident
 				planError = planFingerprintError(state)
 				if planError:
 					return {"report": {}, "message": planError}
-				recorded = loadEvidence(path, identity)
-				if recorded is not None:
-					return {"report": recorded}
+				with contextlib.suppress(EvidenceRejected):
+					return evidenceUpdate(path, identity)
 				if effect is not None:
 					found = effect.find(state, role)
 					if found is not None:
 						report = effect.reportFrom(found)
 						writeEvidence(path, report, identity)
 						return {"report": report}
-				before = git.pointerSnapshot(state["cwd"])
-				prompt = promptOf(state)
-				resumeId = sessionOf(state, role)
-				result = runAttempt(adapter, role, prompt, budgetUsd, state["cwd"], resumeId)
-				planError = planFingerprintError(state)
-				if planError:
-					return {"report": {}, "message": planError}
-				notice = ""
-				if resumeId and not result.ok and not git.pointerChanged(before, state["cwd"]):
-					notice = f"{config.driverValue('driver_resume_failed_reason')}: {result.message}"
-					result = runAttempt(adapter, role, prompt, budgetUsd, state["cwd"], "")  # once more, fresh
-					planError = planFingerprintError(state)
-					if planError:
-						return {"report": {}, "message": planError}
-				if git.pointerChanged(before, state["cwd"]):
-					return {"report": {}, "message": config.driverValue("driver_git_pointer_reason")}
-				if not result.ok:
-					return {"report": {}, "message": result.message}  # no evidence: a later attempt may run again
-				writeEvidence(path, result.header, identity)
-				update = {"report": result.header}
-				if notice:
-					update["message"] = notice
-				if result.sessionId:  # a run that printed no id keeps the id the state already has
-					update["sessions"] = {role: result.sessionId}
-				return update
+				return runCheckedRole(state, role, adapter, promptOf, budgetUsd, path, identity)
 		except RunLocked:
 			return {"report": {}, "message": config.driverValue("driver_worktree_lock_reason")}
 		except GitError as error:
 			return {"report": {}, "message": f"{config.driverValue('driver_git_error_reason')}: {error}"}
 
 	return node
+
+
+def runCheckedRole(state, role, adapter, promptOf, budgetUsd, path, identity):
+	before = git.pointerSnapshot(state["cwd"])
+	prompt = promptOf(state)
+	resumeId = sessionOf(state, role)
+	result = runAttempt(adapter, role, prompt, budgetUsd, state, resumeId)
+	planError = planFingerprintError(state)
+	if planError:
+		return {"report": {}, "message": planError}
+	notice = ""
+	if resumeId and not result.ok and not git.pointerChanged(before, state["cwd"]):
+		notice = f"{config.driverValue('driver_resume_failed_reason')}: {result.message}"
+		result = runAttempt(adapter, role, prompt, budgetUsd, state, "")  # once more, fresh
+		planError = planFingerprintError(state)
+		if planError:
+			return {"report": {}, "message": planError}
+	if git.pointerChanged(before, state["cwd"]):
+		return {"report": {}, "message": config.driverValue("driver_git_pointer_reason")}
+	if not result.ok:
+		return {"report": {}, "message": result.message}  # no evidence: a later attempt may run again
+	writeEvidence(path, result.header, identity, result.sessionId)
+	update = {"report": result.header}
+	if notice:
+		update["message"] = notice
+	if result.sessionId:  # a run that printed no id keeps the id the state already has
+		update["sessions"] = {role: result.sessionId}
+	return update
 
 
 def commitNode(role, baseRef=None):

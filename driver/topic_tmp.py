@@ -1,11 +1,10 @@
 """The topic of a worktree and the topic's own temp directory, for a role process.
 
 The topic is the last part of the worktree's branch, <type>/<scope>/<topic> (CLAUDE.md "Git"); the number of parts is
-driver_topic_branch_parts_count. The temp directory is <hooks.headless_tmp_root with the uid>/<topic>: the rule of
-hooks/lib/headless_tmp.ownTmpDir, re-implemented here because the driver never imports hooks. The shared root is
-writable by every sandboxed session of the user, so the directory is refused (TmpDirError, with the reason) unless it
-is this user's own real directory: a symlink, another user's directory or a symlinked root is refused, and nothing
-falls back to the shared root.
+driver_topic_branch_parts_count. The temp directory is <driver_role_tmp_root with the uid>/<topic>, and each role
+gets its own directory below it (role_limits.forRole). The root is apart from the sandbox temp directory of ordinary
+sessions. Each directory is refused (TmpDirError, with the reason) unless it is this user's own real directory: a
+symlink, another user's directory or a symlinked root is refused, and nothing falls back to a shared directory.
 """
 
 import os
@@ -40,8 +39,8 @@ def topicOf(cwd):
 
 
 def tmpRoot():
-	"""The shared root with the uid filled in: home.json hooks.headless_tmp_root (the root the hooks use)."""
-	return config.loadJson("home.json")["hooks"]["headless_tmp_root"].format(uid=os.getuid())
+	"""The driver's temp root with the uid filled in (driver_role_tmp_root)."""
+	return config.driverValue("driver_role_tmp_root").format(uid=os.getuid())
 
 
 def ownTmpDir(topic, root=None):
@@ -59,6 +58,11 @@ def ownTmpDir(topic, root=None):
 			raise TmpDirError(f"temp directory {where}: {error}") from error
 		ownRealDir(where)
 	return path
+
+
+def roleTmpDir(topic, role, root=None):
+	"""<topic directory>/<role>, created and checked like the topic's own directory."""
+	return ownTmpDir(role, ownTmpDir(topic, root))
 
 
 def ownRealDir(path):

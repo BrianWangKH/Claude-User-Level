@@ -9,11 +9,13 @@ record (run_control.isRunning), so a dead process is never reported as running. 
 read from their own files at status time.
 """
 
+import contextvars
 import os
 import re
 
 from driver import config, merge_queue, run_control
 
+CHILD_PROGRESS = contextvars.ContextVar("child_progress", default=None)
 WAITING_NODES = ("needs_decision", "pr_wait")  # the graph's interrupt nodes a person answers
 
 
@@ -45,7 +47,7 @@ def snapshotDocument(run, values, nextNodes, node, event):
 		"started": bool(values),
 		"cwd": values.get("cwd"),
 		"rounds": values.get("failed_rounds", 0),
-		"judge_calls": values.get("judge_calls", 0),
+		"judge_calls": sum(values.get(key, 0) for key in ("judge_calls", "route_judge_calls", "verify_judge_calls")),
 		"outcome": values.get("outcome") or None,
 		"message": values.get("message") or None,
 	}

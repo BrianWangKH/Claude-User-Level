@@ -1,6 +1,7 @@
 {
   "_comment": "Report contracts for LangGraph roles. The driver reads this file to build each role's structured-output JSON Schema and rejects missing or invalid headers before routing the result. Header fields use one value per field; `required`: always; `when_done`: when STATUS is DONE; `when_changes`: when VERDICT is CHANGES REQUESTED, at least one of these fields must differ from `none`.",
   "fields": {
+    "BODY": {"pattern": "^[\\s\\S]+$", "example": "Evidence, findings or questions"},
     "STATUS": {"pattern": "^(DONE|CHECKPOINT|BLOCKED)$", "example": "DONE"},
     "VERDICT": {"pattern": "^(APPROVE|CHANGES REQUESTED)$", "example": "APPROVE"},
     "QUESTIONS": {"pattern": "^(none|Q\\d+(?:[ ,]+Q\\d+)*)$", "example": "none"},
@@ -12,11 +13,12 @@
     "DECISION": {"pattern": "^(answer|ask-user|must-fix|todo|none)\\b.*$", "example": "none", "repeat": true}
   },
   "roles": {
-    "qa-planner": {"required": ["STATUS"], "when_done": ["QUESTIONS"]},
-    "spec-reviewer": {"required": ["STATUS"], "when_done": ["VERDICT", "QUESTIONS"]},
-    "qa": {"required": ["STATUS"]},
-    "developer": {"required": ["STATUS"], "optional": ["NEEDS-TEST"]},
-    "code-reviewer": {"required": ["STATUS"], "when_done": ["VERDICT"], "when_changes": ["FIX-QA", "FIX-DEVELOPER"], "optional": ["FOLLOW-UP", "NEEDS-DECISION"]},
-    "flow-judge": {"required": ["DECISION"]}
+    "qa-planner": {"required": ["STATUS"], "when_done": ["QUESTIONS"], "optional": ["BODY"]},
+    "spec-reviewer": {"required": ["STATUS"], "when_done": ["VERDICT", "QUESTIONS"], "optional": ["BODY"]},
+    "qa": {"required": ["STATUS"], "optional": ["BODY"]},
+    "hot-fix-worker": {"required": ["STATUS"], "optional": ["BODY"]},
+    "developer": {"required": ["STATUS"], "optional": ["NEEDS-TEST", "BODY"]},
+    "code-reviewer": {"required": ["STATUS"], "when_done": ["VERDICT"], "when_changes": ["FIX-QA", "FIX-DEVELOPER"], "optional": ["FOLLOW-UP", "NEEDS-DECISION", "BODY"]},
+    "flow-judge": {"required": ["DECISION"], "optional": ["BODY"]}
   }
 }

@@ -1,29 +1,77 @@
-# Claude Code 開發框架
+# Claude Home
 
-這棵檔案樹包含 Claude Code home runtime 與開發工具。安裝後，檔案位於 home 根目錄；文件與設定使用相對於 home 根目錄的路徑。Public release 使用相同的安裝檔案樹，並排除設定指定的驗證專用與私有資料路徑。LangGraph driver 會在各自的 Git worktree 執行規劃好的 topic flow；hook 負責事件處理、政策 guard、狀態記錄，以及 `wt` 指令橋接。對話 skill 支援使用者與 Claude 一起規劃及直接開發。
+**在有限的推理預算下，讓 Claude Code 持續開發與驗證軟體的工程框架。**
 
-[English](README.md)
+既然 Driver 已經知道每個任務的進度，為什麼還要花 token 讓一個 Agent 去問另一個？看到回歸測試通過時，又怎麼知道它真的抓得到原本的錯誤？
 
-## 快速開始
+Claude Home 把每個定案的任務放在獨立的 Git worktree。LangGraph Driver 把工程判斷交給模型，透過程式執行檢查、記錄進度、分派返工和控制合併。你也可以選擇互動式開發。
 
-完成[安裝](#安裝)後，在主 checkout 開啟 Claude Code。用 `/repo-plan` 討論計畫，將定案內容存入 `plans/topics/<topic>.md`，並寫入分支名稱，例如 `Branch: fix/api/<topic>`。在同一個對話執行下列指令。
+[English](README.md) · [第一個任務](docs/getting-started.md) · [架構](ARCHITECTURE.md) · [設計演進](docs/evolution.md)
 
-```text
-wt launch <topic>
+以下連結的手冊以英文撰寫。
+
+```mermaid
+flowchart TD
+    Plan["定案的計畫"] --> Topic["在獨立 worktree 啟動任務"]
+    Topic --> Split["Fix 或 Feature · QA 與 Developer 分工"]
+    Topic --> Worker["Hot Fix · 單一 Worker"]
+    Split --> Checks["安全 · 靜態分析 · 測試套件 · CRAP"]
+    Worker --> Checks
+    Checks --> Review["Mutation 與獨立審查"]
+    Review -->|需要修正| Repair["交還對應角色"]
+    Repair --> Checks
+    Review -->|接受| Finish["驗證與整合"]
+    Finish --> Local["本機合併或等待核准"]
+    Finish --> PR["交由使用者處理 PR"]
 ```
 
-`fix/` 分支使用 minor-fix，`feature/` 分支使用 feature-flow。driver 會依照計畫建立 branch 和 worktree。使用 `wt status`、`wt resume <topic>` 和 `wt stop <topic>` 管理執行。`wt queue <topic>` 會在本地模式排入 topic；`wt queue` 顯示佇列並啟動符合條件的執行。若本地合併被暫停，可用 `wt merge <topic>` 核准。
+上圖呈現共通階段。[流程詳解](docs/workflows.md)另有測試提交、盲審和目標分支變動後的重新檢查。
 
-## 各部分的職責
+## 如何選擇流程
 
-- **對話 skill** 支援互動式規劃與直接開發。
-- **LangGraph flow** 負責 topic 的完整生命週期與角色順序。minor-fix flow 和 feature-flow blueprint 會執行 QA、開發、審查及設定的 gate，並使用有界的修正與決策路徑。
-- **Hook** 執行事件層級的 guard、記錄狀態和報告，並把輸入的 `wt` 指令交給 driver；hook 不負責編排 topic flow。
-- **Gate** 在設定的程序與 sandbox 限制下執行靜態分析、覆蓋率、mutation 和安全檢查等工作。
+| 你已經知道什麼 | 分支範例 | 執行方式 |
+|---|---|---|
+| 缺陷和修正方向都明確 | `fix/api/empty-response` | QA 寫回歸測試，Developer 修正程式。Driver 將測試與實作分開提交。 |
+| 能重現症狀，還要調查原因 | `hotfix/api/empty-response` | 一位 Opus Worker 在同一份上下文裡調查、寫測試和修正，之後仍有獨立審查。 |
+| 需要新的行為 | `feature/api/empty-response` | 先規劃及審查測試計畫。實作後，Reviewer 在看不到計畫的情況下反推程式行為，Verifier 再與你核准的需求比對。 |
 
-本地模式會在 driver 記錄的檢查與合併條件通過後進行合併；PR 模式則由使用者負責整合。
+Hot Fix 以較高的模型成本減少交接次數。它保留 Mutation 與獨立審查，但**不會自動執行 Red Check**。審查時請確認有證據顯示新測試在原始程式上會失敗。
 
-系統元件、狀態與信任界線請見 [ARCHITECTURE.md](ARCHITECTURE.md)；現役 hook 契約請見 [hooks/RULES.md](hooks/RULES.md)。
+## 試跑一次
+
+[安裝](#安裝)後，在**要修改的專案主 checkout** 開啟 Claude Code。初次使用建議選擇可拋棄的專案或分支，先確認整合模式。Local 模式可能自動合併，PR 模式由你完成整合。
+
+Driver 預設以 Python 執行覆蓋率、Mutation 和適用的 Red Check。使用其他語言前，請先[檢查語言設定](docs/customization.md#check-the-driver-language)。
+
+在 Claude Code 對話框輸入 `/repo-plan`。以下是虛構的 HTTP client 教學範例，請依自己的專案調整。
+
+> 204 回應沒有內容，現在 client 卻會嘗試解析 JSON。請讓 204 回傳空結果，保留 200 回應遇到格式錯誤時的報錯行為，並補上回歸測試。Topic 用 empty-response，分支用 fix/api/empty-response。
+
+閱讀 `plans/topics/empty-response.md`。確認專案已就緒、計畫已定案後，在 Claude Code 逐一輸入以下指令。
+
+```text
+wt launch empty-response
+wt status empty-response
+```
+
+Driver 會建立 worktree。透過狀態查詢或選用的 wt 面板，就能看到目前節點及等待你決定的事項。[設定專案](docs/getting-started.md) · [停止、續跑與核准合併](docs/operations.md)
+
+## 什麼條件下可以合併？
+
+- **驗證測試本身。** 適用 Red Check 時，在尚未修正的程式上執行新案例。匯入失敗不能證明測試抓到了缺陷。
+- **評估覆蓋率背後的意義。** 將函式複雜度和覆蓋率一起考慮，再透過 Mutation 檢查測試能否辨識行為變化。[品質檢查](docs/quality.md)
+- **保護定案內容。** 比對計畫指紋，檢查角色的實際修改是否符合其職責範圍。[信任邊界](docs/security.md)
+- **核對版本。** 審查與測試證據必須適用於要整合的版本。合併結果改變後可能需要重新驗證。
+
+## 同時處理多個任務
+
+wt 面板會把執行中的圖和待辦、排隊中的任務分開顯示。選定任務後，需要確認的按鈕預設在五秒內再按一次才會執行。兩個任務可以同時開發，在本機整合時則輪流處理。[了解兩種佇列](docs/operations.md#why-a-ready-topic-can-still-be-waiting)。
+
+每套平行測試都可能啟動多個測試行程。[共用資源登記表](docs/testing-the-harness.md#share-capacity-across-worktrees)會計入其他套件已預約的資源。因此即使在不同 worktree，第二套測試也可能分到較少的行程。
+
+## 讓下一次開發更順利
+
+若三位 Agent 都花時間尋找同一份測試資料，就把位置記在下一位 QA 會讀到的地方。將專案知識放入[角色筆記](docs/customization.md)，讓[通用工程方法](docs/philosophy.md)能跨專案重用。互動式收尾時，除了檢視交付成果，也回顧成本和過程中耗費時間的環節。
 
 ## 需求
 
@@ -64,3 +112,9 @@ wt launch <topic>
 | Gate 無法啟動 | 確認已安裝 `bwrap`，且設定的 gate 工具鏈可用。 |
 | 角色無法連線到某網域 | 檢查 repository sandbox 的允許網域設定。 |
 | 角色找不到工具 | 在 `config/local.json` 的對應 toolchain 設定工具路徑。 |
+
+## 延伸閱讀
+
+- [設計原則](docs/philosophy.md)與[專案客製化](docs/customization.md)
+- [如何驗證框架](docs/validation.md)與[如何控制測試成本](docs/testing-the-harness.md)
+- [架構與原始碼索引](ARCHITECTURE.md)與[Hook 開發規範](hooks/RULES.md)

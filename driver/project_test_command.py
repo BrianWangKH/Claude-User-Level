@@ -1,5 +1,5 @@
 """The project's test command for the developer and qa prompts: each enabled language's test value from the worktree's quality
-file (driver_quality_config_file), with {uv} replaced by the driver's uv program. The line a prompt carries is never empty:
+file (driver_quality_config_file), with {uv} replaced by the driver's uv program and {wheels} by the installed wheels. The line a prompt carries is never empty:
 when the command cannot be read, testCommandLine says why, and the role is told to report BLOCKED with that reason.
 
 The file is read as the worktree has it now. The gates read it at the diff base (merge_checks, crap_gate), so a branch that
@@ -13,13 +13,14 @@ import sys
 from driver import config
 
 UV_PLACEHOLDER = "uv"  # the tool placeholder: filled with the driver's uv program (qg_common.expand, as the gates do)
+WHEELS_PLACEHOLDER = "wheels"  # the installed wheels' directory
 
 
 class TestCommandError(Exception):
 	"""The project's test command cannot be read: the message names the file, the key or the reason."""
 
 
-def _qgCommon():
+def hookLibrary():
 	"""The hook library that fills a test command's placeholders for the gates (qg_common: placeholderNames, expand), reused
 	as it is. Its own imports (homeconfig) live in config, so both directories go on the path first."""
 	for path in (os.path.join(os.path.dirname(str(config.CONFIG_DIR)), "hooks", "lib"), str(config.CONFIG_DIR)):
@@ -86,9 +87,9 @@ def testCommandsOf(cwd):
 			f"languages.{language}.{keys['agent'] if agent is not None else keys['test']}"))
 	if not found:
 		raise TestCommandError(f"{name} turns every language off")
-	qg = _qgCommon()
+	qg = hookLibrary()
 	uv = _uvProgram()
-	return [(language, _fill(qg, argv, {UV_PLACEHOLDER: uv}, where)) for language, argv, where in found]
+	return [(language, _fill(qg, argv, {UV_PLACEHOLDER: uv, WHEELS_PLACEHOLDER: config.wheelsDir()}, where)) for language, argv, where in found]
 
 
 def _argvOf(value):

@@ -8,10 +8,11 @@ and its leader, when the leader is alive, still has the recorded start time. The
 group with that id exists, so a group that still has members is the group that was recorded.
 """
 
+import contextlib
+import fcntl
 import json
 import os
 import signal
-import sys
 import time
 
 from driver import config
@@ -125,21 +126,51 @@ def recordRunStart(runDir, run, topic, worktree, logPath):
 	own process group (a background run), the group is recorded too: the gate processes it starts share that group."""
 	pid = os.getpid()
 	start = startTimeOf(pid)
-	writeJson(controlPath(runDir), {"run": run, "topic": topic, "worktree": worktree, "log": logPath, "pid": pid,
-		"start": start, "stopped": None})
-	if os.getpgid(0) == pid:
-		appendLine(groupsPath(runDir), {"pgid": pid, "start": start})
+	with groupLock(runDir, fcntl.LOCK_EX):
+		writeJson(controlPath(runDir), {"run": run, "topic": topic, "worktree": worktree, "log": logPath, "pid": pid,
+			"start": start, "stopped": None})
+		if os.getpgid(0) == pid:
+			appendLine(groupsPath(runDir), {"pgid": pid, "start": start})
+
+
+@contextlib.contextmanager
+def groupLock(runDir, mode):
+	"""Open separately on every call so flock also orders threads in one driver."""
+	os.makedirs(runDir, exist_ok=True)
+	with open(groupsPath(runDir), "a", encoding="utf-8") as ledger:
+		if mode == fcntl.LOCK_EX:
+			grace = config.driverValue("driver_stop_grace_seconds")
+			if not waitUntil(lambda: tryExclusive(ledger), grace, config.driverValue("driver_stop_poll_seconds")):
+				raise TimeoutError("process registration still in progress; retry after registration finishes")
+		else:
+			fcntl.flock(ledger, mode)
+		yield
+
+
+def tryExclusive(ledger):
+	try:
+		fcntl.flock(ledger, fcntl.LOCK_EX | fcntl.LOCK_NB)
+		return True
+	except BlockingIOError:
+		return False
+
+
+@contextlib.contextmanager
+def startingGroup(runDir):
+	with groupLock(runDir, fcntl.LOCK_SH):
+		control = readJson(controlPath(runDir)) or {}
+		if control and (control.get("stopping") or control.get("stopped") or control.get("pid") != os.getpid()
+				or not isRunning(control)):
+			raise InterruptedError("run is stopping or has been replaced")
+		yield
 
 
 def groupRecorder(runDir):
-	"""The adapter's process-started hook: records the group of each role process (its leader's pid is the group id). A record
-	that cannot be written is reported, never a failure of the role."""
+	"""The adapter holds a shared lock from before spawn through the flushed record."""
 	def record(pid):
-		try:
-			appendLine(groupsPath(runDir), {"pgid": pid, "start": startTimeOf(pid)})
-		except OSError as error:
-			print(f"warning: process group {pid} not recorded: {error}", file=sys.stderr)
+		appendLine(groupsPath(runDir), {"pgid": pid, "start": startTimeOf(pid)})
 
+	record.starting = lambda: startingGroup(runDir)
 	return record
 
 
@@ -174,19 +205,29 @@ def stopRun(runDir):
 	set only when a run process was signalled: a stop of a run that is not running (ended, waiting, never started) leaves it."""
 	grace = config.driverValue("driver_stop_grace_seconds")
 	poll = config.driverValue("driver_stop_poll_seconds")
-	control = readJson(controlPath(runDir)) or {}
 	summary = {"run_pid": None, "forced": False, "groups": []}
-	if isStoppable(control):
-		summary["run_pid"] = control["pid"]
-		signalRun(control, signal.SIGTERM)
+	# Finish in-flight registrations before signalling the driver. Never
+	# hold this lock while waiting for the driver to finish shutting down.
+	with groupLock(runDir, fcntl.LOCK_EX):
+		control = readJson(controlPath(runDir)) or {}
+		if isStoppable(control):
+			summary["run_pid"] = control["pid"]
+			control["stopping"] = True
+			writeJson(controlPath(runDir), control)
+			signalRun(control, signal.SIGTERM)
+	if summary["run_pid"] is not None:
 		if not waitUntil(lambda: not isStoppable(control), grace, poll):
 			summary["forced"] = True
 			signalRun(control, signal.SIGKILL)
 			waitUntil(lambda: not isStoppable(control), grace, poll)
-	for group in readGroups(runDir):
-		if killGroupIfOurs(group["pgid"], group.get("start")):
-			summary["groups"].append(group["pgid"])
-	if control and summary["run_pid"] is not None:
-		control["stopped"] = time.time()
-		writeJson(controlPath(runDir), control)
+	with groupLock(runDir, fcntl.LOCK_EX):
+		if (readJson(controlPath(runDir)) or {}) != control:
+			return summary  # A new owner has already resumed the run.
+		for group in readGroups(runDir):
+			if killGroupIfOurs(group["pgid"], group.get("start")):
+				summary["groups"].append(group["pgid"])
+		if summary["run_pid"] is not None:
+			control.pop("stopping", None)
+			control["stopped"] = time.time()
+			writeJson(controlPath(runDir), control)
 	return summary

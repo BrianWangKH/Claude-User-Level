@@ -11,6 +11,8 @@
 !/templates/
 !/mods/
 !/driver/
+!/deps/
+!/deps/**
 __pycache__/
 /skills/synced/
 /skills/.trash/
@@ -21,3 +23,6 @@ __pycache__/
 !/README.zh-TW.md
 !/ARCHITECTURE.md
 !/config/
+!/docs/
+/docs/*
+!/docs/*.md

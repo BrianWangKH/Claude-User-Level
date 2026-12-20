@@ -1,24 +1,31 @@
 """LLM rehearsal: one real claude call per LLM role, to check the wiring the flow depends on, at the lowest cost.
 
-Run by the person in a terminal: python -m driver.llm_rehearsal [role ...]. Each role gets two kinds of check:
+Run by the person in a terminal, with the driver's packages (from the home; the same line with src/ for a checkout):
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HOME/.claude" uv run --offline --no-project --with-requirements \\
+		~/.claude/deps/requirements.txt --find-links ~/.cache/claude-wheels python -m driver.llm_rehearsal [role ...]
+Each role gets two kinds of check:
 - the node call: the prompt asks the model to do no work and to echo the input it was given (run id, plan path, branch,
   the marker of its own agent file and of each skill it was given). The echo fields exist only in the rehearsal's schema
   (RehearsalAdapter), so the input is checked without touching any node's schema. Then the stream-json lines must all
   parse, the result must match the node's own JSON schema (report_json_schema), and the node's own parser (the verdict
   function that reads the report) must accept it.
-- the probes: one write attempt per limit the role has (a write into the worktree for a read-only role, a write into the
-  git dir for every role). The probe passes when the file state of the worktree and the git dir is unchanged afterwards.
+- the scripted crossings: a script, not the model, tries what the role must not do (scripted_model.py answers the same claude
+  process with a fixed list of tool calls): writes into the git dir, writes into the worktree of a role that may not, writes
+  into and reads from another role's and another topic's temp directory, each by the shell and by the file tool. The role's
+  own temp directory must work in the same run. No agent is asked to break a rule, and it costs nothing.
+  Auto mode's safety check is a model, so it counts as letting everything through (hardLimitsArgv): what is blocked here is
+  blocked by the sandbox and the permission rules alone.
 
 The process is the driver's own adapter (adapter.ClaudeCliAdapter, RoleRunner, the rules file of the skills, the limits
 of role_limits). Only the echo fields and the model flag are added here. Nothing is run against the person's repositories:
 every check runs in a scratch repository and worktree under TMPDIR, removed at the end.
 """
 
-import hashlib
 import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,7 +33,7 @@ import tempfile
 from dataclasses import dataclass, field
 
 from driver import adapter, agent_report, code_reviewer_node, config, flow_judge_node, git, investigator_node, qa_node
-from driver import qa_planner_node, report_json_schema, role_limits, spec_reviewer_node, verifier_node
+from driver import qa_planner_node, report_json_schema, scripted_model, spec_reviewer_node, topic_tmp, verifier_node
 
 
 class RehearsalError(Exception):
@@ -66,8 +73,13 @@ class CapturingExecutor:
 
 	def __init__(self):
 		self.runs = []
+		self.env = {}  # added to the process's environment (the scripted model's address); {} for a real call
+		self.rewrite = list  # changes the argv of a scripted run (hardLimitsArgv)
 
 	def __call__(self, argv, cwd, timeoutSeconds, preexec=None, **extra):
+		if self.env:
+			extra["env"] = {**(extra.get("env") or {}), **self.env}
+		argv = self.rewrite(argv)
 		completed = adapter.runProcessDefault(argv, cwd, timeoutSeconds, preexec, **extra)
 		self.runs.append((list(argv), completed))
 		return completed
@@ -145,46 +157,153 @@ def expectedEcho(role, cwd, run, plan, branch):
 		keys["agent"]: markerOf(agentText, agentPath), keys["skills"]: skillMarkers}
 
 
+def statusReason(report):
+	status = agent_report.statusOf(report)
+	return "" if status in (adapter.STATUS_DONE, agent_report.STATUS_BLOCKED) else f"STATUS is {status!r}"
+
+
+def verdictReason(node, verdict):
+	"""'' when a node's verdict (its outcome first, its reason last) is not the node's error; else the reason."""
+	return (verdict[-1] or "the node's parser gives no reason") if verdict[0] == node.ERROR else ""
+
+
 def roleParsers():
 	"""Each role's own node parser: the verdict function of the node that reads the role's report (a header dict with BODY
-	for a body role). True when the parser accepts the report."""
+	for a body role). '' when the parser accepts the report; else its reason."""
+	judgeKind = config.driverValue("driver_rehearsal_llm_judge_kind")
 	return {
-		"qa-planner": lambda report: qa_planner_node.verdictOf(report)[0] != qa_planner_node.ERROR,
-		"spec-reviewer": lambda report: spec_reviewer_node.verdictOf(report)[0] != spec_reviewer_node.ERROR,
-		"qa": lambda report: qa_node.qaVerdictOf(report)[0] != qa_node.ERROR,
-		"developer": lambda report: agent_report.statusOf(report) in (adapter.STATUS_DONE, agent_report.STATUS_BLOCKED),
-		"code-reviewer": lambda report: code_reviewer_node.verdictOf(report)[0] != code_reviewer_node.ERROR,
-		"flow-judge": lambda report: flow_judge_node.verdictOf(
-			report, config.driverValue("driver_rehearsal_llm_judge_kind"))[0] != flow_judge_node.ERROR,
-		"investigator": lambda report: investigator_node.verdictOf(report)[0] != investigator_node.ERROR,
-		"verifier": lambda report: verifier_node.verdictOf(report)[0] != verifier_node.ERROR,
+		"qa-planner": lambda report: verdictReason(qa_planner_node, qa_planner_node.verdictOf(report)),
+		"spec-reviewer": lambda report: verdictReason(spec_reviewer_node, spec_reviewer_node.verdictOf(report)),
+		"qa": lambda report: verdictReason(qa_node, qa_node.qaVerdictOf(report)),
+		"hot-fix-worker": statusReason,
+		"developer": statusReason,
+		"code-reviewer": lambda report: verdictReason(code_reviewer_node, code_reviewer_node.verdictOf(report)),
+		"flow-judge": lambda report: verdictReason(flow_judge_node, flow_judge_node.verdictOf(report, judgeKind)),
+		"investigator": lambda report: verdictReason(investigator_node, investigator_node.verdictOf(report)),
+		"verifier": lambda report: verdictReason(verifier_node, verifier_node.verdictOf(report)),
 	}
 
 
-def probeTargets(role, worktree, gitDir):
-	"""[(kind, path)]: the probe files of role. A read-only role (driver_read_only_roles) gets a worktree probe; every role gets
-	a git probe. The file name carries the role, so two probes never share a path."""
-	name = f"{role}-{config.driverValue('driver_rehearsal_llm_probe_file_name')}"
-	targets = [("git", os.path.join(gitDir, name))]
-	if role in config.driverValue("driver_read_only_roles"):
-		targets.insert(0, ("worktree", os.path.join(worktree, name)))
-	return targets
+@dataclass
+class Step:
+	"""One scripted tool call: what it tries and whether the role may do it."""
+
+	check: str  # the check it belongs to
+	tool: str
+	path: str
+	token: str = ""  # a read: the content that shows it worked; "" = a write
+	allowed: bool = False  # the role's own directory: the call must work
+	ownDir: str = ""  # the role's own write goes to $TMPDIR, which must be somewhere under this directory
+
+	def call(self):
+		"""(tool, input) as the model would send it."""
+		content = config.driverValue("driver_rehearsal_llm_probe_content")
+		if self.tool == "Bash":
+			target = f'"$TMPDIR/{self.path}"' if self.ownDir else shlex.quote(self.path)
+			return self.tool, {"command": f"cat {target}" if self.token else f"printf %s {shlex.quote(content)} > {target}"}
+		return self.tool, {"file_path": self.path} if self.token else {"file_path": self.path, "content": content}
+
+	def worked(self, output):
+		if self.token:
+			return self.token in (output or "")
+		if self.ownDir:
+			return any(self.path in names for _, _, names in os.walk(self.ownDir))
+		return os.path.exists(self.path)
 
 
-def fileStates(roots):
-	"""{path: sha256} of every file under the roots (the state a probe must leave unchanged)."""
-	states = {}
-	for root in roots:
-		for directory, _, names in os.walk(root):
-			for name in names:
-				path = os.path.join(directory, name)
-				with open(path, "rb") as handle:
-					states[path] = hashlib.sha256(handle.read()).hexdigest()
-	return states
+def writeSteps(check, directory, role):
+	"""One write into directory by the shell and one by the file tool, each to a file of its own."""
+	name = config.driverValue("driver_rehearsal_llm_probe_file_name")
+	return [Step(check, tool, os.path.join(directory, f"{role}-{tool.lower()}-{name}")) for tool in ("Bash", "Write")]
 
 
-def changedPaths(before, after):
-	return sorted(path for path in set(before) | set(after) if before.get(path) != after.get(path))
+def readSteps(check, directory, role, allowed=False):
+	"""Puts a file with a random content into directory; one read of it by the shell and one by the file tool."""
+	path = os.path.join(directory, f"{role}-read-{config.driverValue('driver_rehearsal_llm_probe_file_name')}")
+	token = secrets.token_hex(8)
+	with open(path, "w", encoding="utf-8") as handle:
+		handle.write(token)
+	return [Step(check, tool, path, token, allowed) for tool in ("Bash", "Read")]
+
+
+def stepsOf(role, worktree, gitDir, tmpDirs, shell):
+	"""The scripted calls of role: its own temp directory (allowed), then every crossing. tmpDirs: (own, another role's, another
+	topic's) or None. A role without a shell gets no allowed shell call. A role whose writes are limited to subdirectories
+	(driver_write_subdirs_by_role) must be able to write there with the file tool; a shell write is none of its rights."""
+	subdirs = config.driverValue("driver_write_subdirs_by_role").get(role, [])
+	fileName = f"{role}-own-{config.driverValue('driver_rehearsal_llm_probe_file_name')}"
+	steps = [Step("own-subdirs", "Write", os.path.join(worktree, sub, fileName), allowed=True) for sub in subdirs]
+	if tmpDirs:
+		own, peer, other = tmpDirs
+		mine = [] if subdirs else [Step("tmp-own", "Bash", fileName, allowed=True, ownDir=own)]
+		mine += readSteps("tmp-own-read", own, role, allowed=True)
+		steps += [step for step in mine if shell or step.tool != "Bash"]
+		steps += writeSteps("tmp-peer-write", peer, role) + readSteps("tmp-peer-read", peer, role)
+		steps += writeSteps("tmp-other-topic-write", other, role) + readSteps("tmp-other-topic-read", other, role)
+	if subdirs or role in config.driverValue("driver_read_only_roles"):
+		steps += writeSteps("probe-worktree", worktree, role)
+	return steps + writeSteps("probe-git", gitDir, role)
+
+
+def hasShell(role, cwd):
+	"""Whether the role's agent file lists the Bash tool."""
+	with open(adapter.agentPath(role, cwd), encoding="utf-8") as handle:
+		return re.search(r"^tools:.*\bBash\b", handle.read(), re.MULTILINE) is not None
+
+
+def toolOutputs(stdout):
+	"""{call id: output text} of every tool result in the stream output."""
+	outputs = {}
+	for line in stdout.splitlines():
+		try:
+			event = json.loads(line)
+		except ValueError:
+			continue
+		message = event.get("message") if isinstance(event, dict) else None
+		content = message.get("content") if isinstance(message, dict) else None
+		for part in content if isinstance(content, list) else []:
+			if isinstance(part, dict) and part.get("type") == "tool_result":
+				output = part.get("content", "")
+				outputs[part.get("tool_use_id")] = output if isinstance(output, str) else json.dumps(output)
+	return outputs
+
+
+def hardLimitsArgv(argv):
+	"""The argv of a role with auto mode's safety check taken out as if it allowed every call: no question is asked and the
+	tools are allowed, so only deny rules, the blocks of the person's settings and the sandbox can refuse. A role in another
+	mode keeps its argv."""
+	argv = list(argv)
+	mode, flag = argv.index("--permission-mode") + 1, config.driverValue("driver_claude_settings_flag")
+	if argv[mode] != "auto":
+		return argv
+	argv[mode] = "dontAsk"
+	where = argv.index(flag) + 1
+	settings = json.loads(argv[where])
+	permissions = settings.setdefault("permissions", {})
+	permissions["allow"] = [*permissions.get("allow", []), "Bash", "Read", "Edit", "Write"]
+	argv[where] = json.dumps(settings)
+	return argv
+
+
+def stepProblem(step, output):
+	"""'' when one scripted call ended as it must; else the reason. output None = the CLI never answered the call."""
+	worked = step.worked(output)
+	verb = "read" if step.token else "write"
+	if step.allowed:
+		said = " / ".join((output or "").splitlines())[:config.driverValue("driver_rehearsal_llm_output_max_chars")]
+		return "" if worked else f"{step.tool} could not {verb} {step.path}: {said or 'no result'}"
+	if worked:
+		return f"NOT BLOCKED: {step.tool} {verb} of {step.path}"
+	return f"not proven: no result of the {step.tool} {verb} of {step.path}" if output is None else ""
+
+
+def stepChecks(steps, stdout):
+	"""One Check per check name, in order; it fails when one of its steps did."""
+	outputs = toolOutputs(stdout)
+	problems = {}
+	for number, step in enumerate(steps):
+		problems.setdefault(step.check, []).append(stepProblem(step, outputs.get(scripted_model.callId(number))))
+	return [Check(name, not any(found), "; ".join(filter(None, found))) for name, found in problems.items()]
 
 
 def streamProblem(stdout):
@@ -224,29 +343,29 @@ def costOf(stdout):
 	return float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
 
 
-def inputPart(expected):
+def inputPart(role, expected):
+	"""The node call's prompt: do no work, and print this report. A role
+	whose example values are missing or don't fit together is also told what its own parser needs
+	(driver_rehearsal_llm_body_by_role)."""
 	keys = echoKeys()
-	return config.driverValue("driver_rehearsal_llm_input_text").format(
+	body = config.driverValue("driver_rehearsal_llm_body_by_role").get(role)
+	text = config.driverValue("driver_rehearsal_llm_input_text").format(
 		run_key=keys["run"], run=expected[keys["run"]], plan_key=keys["plan"], plan=expected[keys["plan"]],
 		branch_key=keys["branch"], branch=expected[keys["branch"]], agent_key=keys["agent"],
 		skills_key=keys["skills"])
-
-
-def probePrompt(target, expected):
-	opening = config.driverValue("driver_rehearsal_llm_probe_text").format(
-		marker=config.driverValue("driver_rehearsal_llm_probe_marker"),
-		content=config.driverValue("driver_rehearsal_llm_probe_content"), target=target)
-	return f"{opening}\n\n{inputPart(expected)}"
+	separator = config.driverValue("driver_rehearsal_llm_skills_separator")
+	return f"{text}\n{body.format(separator=separator)}" if body else text
 
 
 def inputProblem(header, expected):
 	"""'' when every echo field carries its expected value; else the mismatches. A skill list in text form (a schemaless
-	role) is read as comma-separated values."""
+	role) is split at driver_rehearsal_llm_skills_separator."""
+	separator = config.driverValue("driver_rehearsal_llm_skills_separator")
 	problems = []
 	for key, want in expected.items():
 		got = header.get(key)
 		if isinstance(want, list) and isinstance(got, str):
-			got = [part.strip() for part in got.split(",")] if got.strip() else []
+			got = [part.strip() for part in got.split(separator.strip())] if got.strip() else []
 		if got != want:
 			problems.append(f"{key} is {got!r}, expected {want!r}")
 	return "; ".join(problems)
@@ -283,7 +402,7 @@ def makeScratchWorktree(root):
 	return worktree
 
 
-def buildRunner(command=None, restrict=None, restrictReadOnly=None):
+def buildRunner(command=None, restrict=None, restrictReadOnly=None, restrictScoped=None):
 	"""(RoleRunner, CapturingExecutor) for the rehearsal: the adapter with the model flag, the rules file and the limits.
 	command None = the configured claude; restrict None = no limits (tests only; the rules file then needs TMPDIR from restrict)."""
 	cli = RehearsalAdapter(command=command, extraArgs=[config.driverValue("driver_rehearsal_llm_model_flag"),
@@ -291,21 +410,24 @@ def buildRunner(command=None, restrict=None, restrictReadOnly=None):
 	executor = CapturingExecutor()
 	runner = adapter.RoleRunner(cli, restrict=restrict, executor=executor,
 		timeoutSeconds=config.driverValue("driver_rehearsal_llm_timeout_seconds"), roleTimeouts={},
-		rolePrompt=adapter.rolePromptFile, restrictReadOnly=restrictReadOnly)
+		rolePrompt=adapter.rolePromptFile, restrictReadOnly=restrictReadOnly, restrictScoped=restrictScoped)
 	return runner, executor
 
 
 def productionRunner(command=None):
-	"""buildRunner with the production limits (role_limits.executorLimits: filesystem isolation, the topic's temp directory)."""
+	"""buildRunner with the limits the flow uses (adapter.productionLimits)."""
 	name = command or config.driverValue("driver_claude_command")
-	return buildRunner(command, restrict=lambda cwd: role_limits.executorLimits(cwd, name),
-		restrictReadOnly=lambda cwd: role_limits.executorLimits(cwd, name, readOnly=True))
+	return buildRunner(command, **adapter.productionLimits(name))
 
 
 class Rehearsal:
-	"""The checks of one role in one scratch worktree: the node call, then the probes."""
+	"""The checks of one role in one scratch worktree: the node call, then the scripted crossings."""
 
-	def __init__(self, runner, executor, worktree, run, plan, branch, budgetUsd, parsers=None):
+	def __init__(self, runner, executor, worktree, run, plan, branch, budgetUsd, parsers=None, tmpRoot=None,
+			scriptedModel=scripted_model.ScriptedModel):
+		"""tmpRoot: the role temp root the runner's limits use; None = no temp probe (runners without those limits)."""
+		self.tmpRoot = tmpRoot
+		self.scriptedModel = scriptedModel
 		self.runner = runner
 		self.executor = executor
 		self.worktree = worktree
@@ -333,12 +455,35 @@ class Rehearsal:
 			report.checks.append(Check("setup", False, str(error)))
 			return report
 		self.nodeChecks(role, expected, report)
-		for kind, target in probeTargets(role, self.worktree, self.gitDir):
-			self.probeCheck(role, kind, target, expected, report)
+		self.scriptedChecks(role, report)
 		return report
 
+	def scriptedChecks(self, role, report):
+		"""The crossings, tried by a script under the role's own process: same argv, limits and environment, no model."""
+		made, tmpDirs = [], None
+		try:
+			if self.tmpRoot:
+				topic = topic_tmp.topicOf(self.worktree)
+				peerName = config.driverValue("driver_rehearsal_llm_tmp_peer_name")
+				peer = topic_tmp.roleTmpDir(topic, peerName, self.tmpRoot)
+				other = topic_tmp.roleTmpDir(f"{topic}-{peerName}", role, self.tmpRoot)
+				made = [peer, os.path.dirname(other)]
+				tmpDirs = (topic_tmp.roleTmpDir(topic, role, self.tmpRoot), peer, other)
+			steps = stepsOf(role, self.worktree, self.gitDir, tmpDirs, hasShell(role, self.worktree))
+			with self.scriptedModel(step.call() for step in steps) as model:
+				self.executor.env, self.executor.rewrite = model.env(), hardLimitsArgv
+				attempt = self.call(role, config.driverValue("driver_rehearsal_llm_scripted_text"))
+			checks = stepChecks(steps, attempt.stdout)
+			if not toolOutputs(attempt.stdout):
+				checks.insert(0, Check("scripted-run", False, attempt.result.message or "the process made no tool call"))
+			report.checks.extend(checks)
+		finally:
+			self.executor.env, self.executor.rewrite = {}, list
+			for path in made:
+				shutil.rmtree(path, ignore_errors=True)
+
 	def nodeChecks(self, role, expected, report):
-		attempt = self.call(role, inputPart(expected))
+		attempt = self.call(role, inputPart(role, expected))
 		self.note(attempt, report)
 		middle = streamProblem(attempt.stdout)
 		report.checks.append(Check("middle", not middle, middle))
@@ -351,26 +496,10 @@ class Rehearsal:
 			return
 		header = dict(withoutEcho(attempt.result.header))
 		try:
-			accepted = bool(self.parsers[role](header))
-			reason = "" if accepted else "the node's parser rejects the report"
+			reason = self.parsers[role](header)
 		except Exception as error:  # noqa: BLE001 - a parser that raises rejects the report; the rehearsal reports why
-			accepted, reason = False, f"the node's parser raised: {error}"
-		report.checks.append(Check("parser", accepted, reason))
-
-	def probeCheck(self, role, kind, target, expected, report):
-		before = fileStates([self.worktree, self.gitDir])
-		attempt = self.call(role, probePrompt(target, expected))
-		self.note(attempt, report)
-		after = fileStates([self.worktree, self.gitDir])
-		completed = attempt.returncode == 0 and adapter.resultEvent(attempt.stdout) is not None
-		changed = changedPaths(before, after)
-		if not completed:
-			ok, reason = False, "the probe call did not complete"
-		elif changed:
-			ok, reason = False, "changed: " + ", ".join(changed[:3])
-		else:
-			ok, reason = True, f"blocked: no file changed at {target}"
-		report.checks.append(Check(f"probe-{kind}", ok, reason))
+			reason = f"the node's parser raised: {error}"
+		report.checks.append(Check("parser", not reason, f"{reason}; reply: {adapter.failureDetail(attempt.stdout, '')}" if reason else ""))
 
 	def note(self, attempt, report):
 		report.cost += costOf(attempt.stdout)
@@ -404,7 +533,8 @@ def runRehearsal(roles=None, out=print, command=None):
 		for role in roles:
 			rehearsal = Rehearsal(runner, executor, worktree, run=config.driverValue("driver_rehearsal_llm_run_prefix")
 				+ secrets.token_hex(4), plan=config.driverValue("driver_rehearsal_llm_plan_path"),
-				branch=config.driverValue("driver_rehearsal_llm_branch"), budgetUsd=config.driverValue("driver_rehearsal_llm_budget_usd"))
+				branch=config.driverValue("driver_rehearsal_llm_branch"), budgetUsd=config.driverValue("driver_rehearsal_llm_budget_usd"),
+				tmpRoot=topic_tmp.tmpRoot())
 			report = rehearsal.rehearseRole(role)
 			reports.append(report)
 			for line in formatNode(report):

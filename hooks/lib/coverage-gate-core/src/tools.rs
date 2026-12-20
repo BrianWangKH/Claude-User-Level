@@ -11,6 +11,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+/// The one placeholder that is a directory and no program: the installed wheels (config/wheels.py).
+pub const WHEELS: &str = "wheels";
+
 /// Why a tool placeholder can't be resolved; the message is the text the gate reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolError {
@@ -64,6 +67,7 @@ fn resolve_text(text: &str, tools: &BTreeMap<String, String>, runtime: &[&str], 
                 out.push('}');
             }
             Seg::Field(name) => match tools.get(&name) {
+                Some(dir) if name == WHEELS => out.push_str(&escape(&account_path(dir).display().to_string())),
                 Some(program) => out.push_str(&escape(&resolve_program(&name, program, where_)?)),
                 None => {
                     let known: Vec<&str> = tools.keys().map(String::as_str).collect();
@@ -120,6 +124,24 @@ fn expand_home(program: &str) -> PathBuf {
         }
         _ => PathBuf::from(program),
     }
+}
+
+/// Like expand_home, but `~` is the account's home (/etc/passwd) even when HOME is replaced, as config/wheels.py does.
+pub(crate) fn account_path(path: &str) -> PathBuf {
+    let home = path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    match (home, account_home()) {
+        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+        _ => expand_home(path),
+    }
+}
+
+fn account_home() -> Option<PathBuf> {
+    let uid = crate::config::current_uid().to_string();
+    let passwd = fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        (fields.len() == 7 && fields[2] == uid).then(|| PathBuf::from(fields[5]))
+    })
 }
 
 fn find_on_path(name: &str) -> Option<PathBuf> {

@@ -67,7 +67,8 @@ pub fn scanner_settings(settings: &Settings) -> Settings {
 /// - semgrep: each rule path of semgrep_rule_paths (its --config entries).
 /// - osv_scanner: the offline store osv_db (the OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY the gate passes contains it).
 /// - cargo_audit: the advisory database checkout (advisory_db, passed with --db).
-/// - guarddog: the top-packages lists store (guarddog_lists, GUARDDOG_TOP_PACKAGES_CACHE_LOCATION).
+/// - guarddog: the top-packages lists store (guarddog_lists, GUARDDOG_TOP_PACKAGES_CACHE_LOCATION), when installed. The
+///   wheels it scans are copies in scratch.
 pub fn scanner_policy(config: &Config, tool: &str, scratch: &Path) -> Result<Policy, String> {
     let mut readable = tool_paths(&config.tool(tool)?)?;
     match tool {
@@ -75,6 +76,8 @@ pub fn scanner_policy(config: &Config, tool: &str, scratch: &Path) -> Result<Pol
         "semgrep" => readable.extend(config.semgrep_rules()?.into_iter().map(PathBuf::from)),
         "osv_scanner" => readable.push(config.store("osv_db")?),
         "cargo_audit" => readable.push(config.store("advisory_db")?),
+        // A wheel's scan doesn't use the lists; a registry scan is skipped before it gets here when they are missing.
+        "guarddog" if config.store_absent("guarddog_lists")? => {}
         "guarddog" => readable.push(config.store("guarddog_lists")?),
         other => return Err(format!("no sandbox policy for {other}: it is not a scanner")),
     }

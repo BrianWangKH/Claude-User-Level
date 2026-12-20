@@ -76,12 +76,12 @@ Principle: test decisions and numbers, not pixels. The project `CLAUDE.md` gives
 
 Flexibility is the point: values and lists always come from config, never hard-coded. First principle: **the temporary state must carry no risk**. Risk means, most serious first: a security risk (leaked secrets or credentials, widened permissions or access, a new exposed surface); lost, corrupted or unrecoverable data; anything sent or published outside that can't be taken back; wrong results someone would trust; a forced rewrite later; and breaking any hard rule in the project `CLAUDE.md`.
 
-For any design choice, run checklist `decide` (skills `principles` and `principles-manager`), in this order:
+For any design choice, apply the decision guidance (skills `principles` and `principles-manager`), in this order:
 
-1. Aim for the long-term best approach, split into stages (D3).
+1. Aim for the long-term best approach, split into stages.
 2. It feels like a hassle → it isn't split finely enough; it can't be split → the design isn't flexible enough. Redesign and split finer; neither is a question.
 3. Doing only the first stage now carries no risk → decide: build that stage with the extension point and put the later stages in TODO with how they plug in. Don't interrupt the user; record it (below).
-4. **Ask the user** only when risk-free and long-term best can't both hold (D9):
+4. **Ask the user** only when risk-free and long-term best can't both hold:
    - the best approach, even split, carries risk if only its first stage is done now; or
    - the best approach is risky now and the risk-free option isn't the long-term best.
    State the concrete risk and consequence of each option.
@@ -122,7 +122,7 @@ Each `MISSING` item from repo-check becomes part of one docs topic (e.g. `featur
 
 1. Propose next topics that aren't in progress, don't overlap an active scope, and don't depend on unmerged work.
 2. Discuss until scope, out-of-scope and every `to be discussed` item are settled. Decide the class (see Classes). Settle each input's bounds and which data each state depends on; every value and list comes from config. When a rule fixes what an output holds (a report, a file, a table, an API response), the plan names its fields with their types and units, so the interface is the plan's decision, not the tests'. When a rule changes later, update the whole plan.
-3. Never plan on a guess (checklist `decide` D6). Every external fact the plan relies on (a data source's field meaning, units, cumulative vs per-period, limits, deadlines, API behaviour, and the API of every test tool and package manager the tests will use, e.g. a UI test harness's element accessors or a dependency-group default) is checked now in the official docs and cited in the plan (link + quote). Never defer verification to a later topic run. If the docs don't answer it, it is a `to be discussed` item for the user.
+3. Never plan on a guess. Every external fact the plan relies on (a data source's field meaning, units, cumulative vs per-period, limits, deadlines, API behaviour, and the API of every test tool and package manager the tests will use, e.g. a UI test harness's element accessors or a dependency-group default) is checked now in the official docs and cited in the plan (link + quote). Never defer verification to a later topic run. If the docs don't answer it, it is a `to be discussed` item for the user.
 
 ## Hand off and topic runs
 

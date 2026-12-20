@@ -31,6 +31,7 @@ pub fn run(repo: &str, facts: Option<&str>, home: fn() -> Result<PathBuf, String
                 status,
                 findings,
                 problems: Vec::new(),
+                notes: Vec::new(),
             }
         }
         Err(problem) => Report::error(GATE, problem),

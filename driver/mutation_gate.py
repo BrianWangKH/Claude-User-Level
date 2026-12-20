@@ -20,7 +20,7 @@ import subprocess
 import tempfile
 from typing import NamedTuple
 
-from driver import adapter, config
+from driver import config, gate_limits
 from driver.coverage_gate import parseReport
 from driver.report_json_schema import mutantSchemaFields
 
@@ -44,7 +44,7 @@ def binaryPath():
 
 def runProcess(argv, cwd):
 	"""The default runner: runs argv in cwd (no time limit) and returns its Completed result. A start failure raises."""
-	return adapter.runGateProcess(argv, cwd=cwd)
+	return gate_limits.runGateProcess(argv, cwd)
 
 
 def planArgv(program, repo, facts, coverage, out):

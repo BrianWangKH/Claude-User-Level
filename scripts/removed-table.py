@@ -5,7 +5,7 @@ removes or replaces, so no removed stretch is left out of the table by oversight
 lines did, and the rest of the row, is the author's to write.
 
 Imports only the standard library, config/ (homeconfig) and the home's scripts/ (branch_change.py: the branch's
-diff base, untracked files and test paths, the one copy agent-common's tools use too), never hooks/ (a sandboxed
+diff base, untracked files and test paths, the one copy the session tools use too), never hooks/ (a sandboxed
 session can't read it) nor another skill's files. branch_change.py says which of its rules mirror
 hooks/lib/qg_common.py; a test (not included in the public version) runs this tool's and the gates' on the same repos and
 patterns, so a mirror can't drift silently.
@@ -43,7 +43,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "config"))
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # branch_change
 import homeconfig  # noqa: E402
-from branch_change import (  # noqa: E402,F401  (the branch's change, as agent-common's tools read it)
+from branch_change import (  # noqa: E402,F401  (the branch's change, as the session tools read it)
 	Unusable, checkoutRoot, diffBase, git, globRegex, matchesAny, pathMatches, repoPath, testPatterns, untracked,
 )
 

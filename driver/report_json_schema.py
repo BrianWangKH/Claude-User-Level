@@ -5,7 +5,8 @@ pattern is copied into Python; all of it comes from the file. schemaFor(role) re
 driver_report_schema_file. A role outside the file's roles has no schema (None), and the adapter passes none.
 
 The schema is handed to the claude process by adapter.ClaudeCliAdapter through the flag named by driver_json_schema_flag.
-The flag is in claude --help; the structured_output field is not yet seen in real output. The adapter takes the header from the result's
+The CLI accepts draft 7, but the API refuses a schema with allOf, anyOf or oneOf at its top level, so the process gets
+toolSchema(): the same schema with its conditions as a description. The full schema stays the check: the adapter takes the header from the result's
 structured_output and checks it with violation() (this module, the keywords build() emits): a missing or invalid one is
 an error of the role, never a pass.
 """
@@ -16,12 +17,13 @@ import re
 
 from driver import config
 
-SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
+SCHEMA_DRAFT = "http://json-schema.org/draft-07/schema#"
 STATUS = "STATUS"
 VERDICT = "VERDICT"
 STATUS_DONE = "DONE"
 VERDICT_CHANGES_REQUESTED = "CHANGES REQUESTED"
 NONE_VALUE = "none"
+API_REFUSED_TOP_LEVEL = ("allOf", "anyOf", "oneOf")  # the API answers 400 to a tool's input_schema that has one
 
 
 def loadSchema(path):
@@ -75,6 +77,26 @@ def build(schema, role):
 	if conditions:
 		out["allOf"] = conditions
 	return out
+
+
+def toolSchema(schema):
+	"""The schema the claude process is given: schema without the keywords the API refuses at the top level. The conditions
+	they held are said in the description, so the model still knows them; violation() with the full schema enforces them."""
+	out = {name: value for name, value in schema.items() if name not in API_REFUSED_TOP_LEVEL}
+	sentences = [conditionText(condition) for condition in schema.get("allOf", [])]
+	if sentences:
+		out["description"] = " ".join(sentences)
+	return out
+
+
+def conditionText(condition):
+	"""One if/then condition of build() as a sentence."""
+	when = " and ".join(f"{name} is {sub['const']}" for name, sub in condition["if"]["properties"].items())
+	then = condition["then"]
+	if "anyOf" in then:
+		names = ", ".join(name for branch in then["anyOf"] for name in branch["required"])
+		return f"When {when}, at least one of these fields is required and not {NONE_VALUE}: {names}."
+	return f"When {when}, these fields are required: {', '.join(then['required'])}."
 
 
 def mutantSchemaFields():

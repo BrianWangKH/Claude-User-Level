@@ -71,12 +71,12 @@ jkey() { python3 -c 'import json, sys; v = json.loads(sys.argv[1])[sys.argv[2]];
 resolve() { python3 -c "$RESOLVE_PY" "$1" "$SRC" 2>/dev/null || true; }
 isExe() { [[ -n $1 && -f $1 && -x $1 ]]; }
 probe() { timeout 10 "$@" 2>&1 | sed -n '1p' || true; }
-withSpecs() { python3 -c 'import json, sys; a = json.loads(sys.argv[1]); print("\n".join(a[i + 1] for i, t in enumerate(a[:-1]) if t == "--with"))' "$1"; }
+depSpecs() { python3 -c 'import sys, tomllib; print("\n".join(tomllib.load(open(sys.argv[1], "rb"))["project"]["dependencies"]))' "$SRC/deps/pyproject.toml"; }
 
-# The "NAME==VERSION" (or bare NAME) of a uv --with pin: driver_uv_args first, then the hooks suite's suite_uv_args.
+# The "NAME==VERSION" (or bare NAME) of a package deps/pyproject.toml lists.
 pinSpec() {
   local line
-  line="$({ withSpecs "$(cfg driver driver_uv_args)"; withSpecs "$(cfg hooks suite_uv_args)"; } | grep -E "^$1(==.+)?$" | sed -n '1p' || true)"
+  line="$(depSpecs | grep -E "^$1(==.+)?$" | sed -n '1p' || true)"
   printf '%s' "${line:-$1}"
 }
 
@@ -150,42 +150,37 @@ check_uv() {
   if isExe "$exe"; then ST=present; DETAIL="$exe, $(probe "$exe" --version)"; else ST=missing; DETAIL="no executable at ${exe:-<unresolved>}"; fi
 }
 
-# Resolve the same pins from local wheel files with a cold cache.
+# Resolve the locked requirements from local wheel files with a cold cache.
 check_wheels() {
   LEVEL=REQUIRED; ITEM=offline-wheels; AUTO=install_wheels
   FIX="install Python venv support and run install.sh --install with network access"
   WHEELS="$(resolve "$(cfg driver driver_wheels)")"
-  local spec
-  WHEEL_SPECS=()
-  local args=()
-  while IFS= read -r spec; do
-    WHEEL_SPECS+=("$spec")
-    args+=(--with "$spec")
-  done < <({ withSpecs "$(cfg driver driver_uv_args)"; withSpecs "$(cfg hooks suite_uv_args)"; } | sort -u)
-  if [[ -d $WHEELS && -n $UV && ${#args[@]} -gt 0 ]] &&
-    UV_FIND_LINKS="$WHEELS" "$UV" run --offline --no-cache --no-index --no-project "${args[@]}" python -c pass >/dev/null 2>&1; then
+  REQUIREMENTS="$SRC/deps/requirements.txt"
+  if [[ -d $WHEELS && -n $UV && -f $REQUIREMENTS ]] &&
+    "$UV" run --offline --no-cache --no-index --no-project --find-links "$WHEELS" --with-requirements "$REQUIREMENTS" python -c pass >/dev/null 2>&1; then
     ST=present; DETAIL="$WHEELS"
   else
     ST=missing; DETAIL="offline wheels unavailable at $WHEELS"
   fi
 }
 
+# Wheels only, and every download must match a hash of the lock.
 install_wheels() (
-  [[ -n $WHEELS && ${#WHEEL_SPECS[@]} -gt 0 ]] || exit 1
+  [[ -n $WHEELS && -f $REQUIREMENTS ]] || exit 1
   work="$(mktemp -d)" || exit 1
   trap 'rm -rf -- "$work"' EXIT
   python3 -m venv "$work/venv" &&
-    "$work/venv/bin/python" -m pip download --only-binary=:all: --dest "$WHEELS" "${WHEEL_SPECS[@]}"
+    "$work/venv/bin/python" -m pip download --only-binary=:all: --require-hashes --dest "$WHEELS" -r "$REQUIREMENTS"
 )
 
-# A pinned package of driver_uv_args / suite_uv_args, checked in the uv cache only (offline).
+# A package of deps/pyproject.toml, checked in the uv cache only (offline).
 check_pin() {
   local name=$1 spec ver want
   PIN=$name
   spec="$(pinSpec "$name")"
   ITEM="pin:$name"
   LEVEL=OPTIONAL
-  # driverUvCommand uses every --with pin before python, including pytest, for offline launches.
+  # The driver's offline launches need these.
   case $name in
     langgraph|langgraph-checkpoint-sqlite|pytest) LEVEL=REQUIRED ;;
   esac
