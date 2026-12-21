@@ -179,7 +179,7 @@ def promptOf(state):
 
 
 def planLines(state):
-	"""Where the developer reads the feature plan and, when it is a second file, the reviewed test plan."""
+	"""Where the developer reads the feature plan and, when it is a second file, the test plan."""
 	plan, testPlan = state.get("plan"), state.get("test_plan")
 	if not plan:
 		return ""
@@ -915,11 +915,16 @@ def buildMinorFix(*args, **kwargs):
 	return buildTopicGraph(*args, **kwargs)
 
 
+def buildPlannedFix(*args, **kwargs):
+	"""Plan the test cases once, then use the ordinary fix implementation and review routes."""
+	return buildTopicGraph(*args, planned=True, **kwargs)
+
+
 def buildTopicGraph(adapter, evidenceDir, checkpointer, coverageScanner, crapJudge, baseRef=None, staticScanner=None,
 		budgets=None, securityScanner=None, redScanner=None, mutationScanner=None, reviewMutantScanner=None,
 		createRunner=None, mergeOriginRunner=None, mergeRunner=None, factsRunner=None, localRunner=None, finishRunner=None,
 		baseRefOf=None, flowModeOf=None, flowMode=None, fetch=None, committedSource=None, clock=None, mergeQueue=None,
-		*, feature=False, hot=False, inferredSpecPath=None, verifyScanner=None):
+		*, feature=False, hot=False, planned=False, inferredSpecPath=None, verifyScanner=None):
 	"""Build one parent with shared worktree lifecycle and explicit flow-specific review routes."""
 	values = roleBudgets(budgets)
 	mergeSource = committedSource or change_source.CommittedSource(lambda cwd: merge_origin_node.mergedRefOf(cwd, baseRefOf))
@@ -939,7 +944,7 @@ def buildTopicGraph(adapter, evidenceDir, checkpointer, coverageScanner, crapJud
 		return leavingQueue(node, queueOf)
 
 	from driver import feature_flow
-	graph = StateGraph(feature_flow.FeatureState if feature else MinorFixState)
+	graph = StateGraph(feature_flow.FeatureState if feature or planned else MinorFixState)
 
 	def addNode(name, node):
 		graph.add_node(name, node if name in UNTRACKED_NODES else tracked(name, node))
@@ -949,13 +954,15 @@ def buildTopicGraph(adapter, evidenceDir, checkpointer, coverageScanner, crapJud
 	addWorktree(addNode, queued, leaving, createRunner, mergeOriginRunner, mergeRunner, factsRunner, localRunner,
 		finishRunner, baseRef, baseRefOf, flowModeOf, flowMode, fetch, hot)
 	addDecisions(addNode, leaving, judgeRunner, feature, maxFollowUpCalls, clock)
+	if feature or planned:
+		feature_flow.addPlanning(graph, addNode, adapter, evidenceDir, values, judgeRunner, feature)
 	if feature:
 		feature_flow.addFeatureNodes(graph, addNode, adapter, evidenceDir, values, judgeRunner, leaving, verifyScanner)
 	else:
 		addNode("verify_merge", verifyMergeNode(scanVerifyOfState))
 	connectConflict(graph)
 	connectLifecycle(graph, feature)
-	connectParent(graph, feature)
+	connectParent(graph, feature, planned)
 	return graph.compile(checkpointer=checkpointer)
 
 
@@ -1089,14 +1096,15 @@ def connectLifecycle(graph, feature):
 	graph.add_conditional_edges("count_to_developer", afterCount("developer_snapshot"), ["developer_snapshot", "implementation", "judge"])
 
 
-def connectParent(graph, feature):
+def connectParent(graph, feature, planned):
 	from driver import feature_flow
 	graph.add_edge(START, "create_worktree")
 	graph.add_conditional_edges("create_worktree", afterCreate, ["plan_setup", "judge"])
 	if feature:
 		feature_flow.connectReview(graph)
 	else:
-		graph.add_conditional_edges("plan_setup", afterPlan, ["implementation", "judge"])
+		if not planned:
+			graph.add_conditional_edges("plan_setup", afterPlan, ["implementation", "judge"])
 		graph.add_conditional_edges("implementation", afterImplementation, ["mutation_gate", "merge_start", "judge"])
 		graph.add_conditional_edges("code_reviewer", afterReview, ["review_mutant", "judge_route", "review_followups", "judge"])
 		graph.add_conditional_edges("judge_route", afterJudgeRoute,
@@ -1105,15 +1113,17 @@ def connectParent(graph, feature):
 	graph.add_conditional_edges("mutation_gate", afterMutation, ["code_reviewer", "judge"])
 	graph.add_conditional_edges("review_followups", afterFollowUps,
 		["review_mutant", "count_to_qa", "count_to_developer", "needs_decision"])
-	connectDecisions(graph, feature)
+	connectDecisions(graph, feature, planned)
 
 
-def connectDecisions(graph, feature):
+def connectDecisions(graph, feature, planned):
 	from driver import feature_flow
 	excluded = {"verify_merge"} if feature else set()
 	targets = set(JUDGE_ROUTE_TARGETS) - excluded
 	graph.add_conditional_edges("judge", afterJudge, sorted(targets))
 	returns = STOP_RETURN | feature_flow.RETURNS if feature else STOP_RETURN
+	if planned:
+		returns = returns | feature_flow.PLANNING_RETURNS
 	graph.add_conditional_edges("needs_decision", afterDecision, sorted({target for target, _ in returns.values()} - excluded))
 
 

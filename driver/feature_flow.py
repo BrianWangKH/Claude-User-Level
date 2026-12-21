@@ -22,8 +22,9 @@ class FeatureState(minor_fix.MinorFixState, total=False):
 	approved_once: bool
 
 
-RETURNS = {"spec_planner": ("spec_planner", "spec-planner"), "spec_review": ("spec_review", "spec-reviewer"),
-	"judge_questions": ("spec_planner", "spec-planner"), "verify": ("verify", None), "verifier": ("verifier", "verifier")}
+PLANNING_RETURNS = {"spec_planner": ("spec_planner", "spec-planner"),
+	"judge_questions": ("spec_planner", "spec-planner")}
+RETURNS = PLANNING_RETURNS | {"spec_review": ("spec_review", "spec-reviewer"), "verify": ("verify", None), "verifier": ("verifier", "verifier")}
 
 
 def inferredSpecPathOf(state):
@@ -31,7 +32,7 @@ def inferredSpecPathOf(state):
 	return os.path.join(topic_tmp.roleTmpDir(state["topic"], "code-reviewer"), config.driverValue("driver_inferred_spec_name"))
 
 
-def planningNode(planner):
+def planningNode(planner, feature=True):
 	def run(state):
 		count = state.get("planning_rounds", 0)
 		if count >= config.homeValue("budget", "flow_review_rounds_max"):
@@ -40,7 +41,7 @@ def planningNode(planner):
 		update = planner({**state, "failed_rounds": count, "test_plan": path, "feature_flow": True})
 		if update["spec_planner_outcome"] == "done" and not os.path.isfile(os.path.join(state["cwd"], path)):
 			update.update(spec_planner_outcome="error", message=f"missing test plan: {path}")
-		return {**update, "feature_flow": True, "test_plan": path, "planning_rounds": count + 1,
+		return {**update, "feature_flow": feature, "test_plan": path, "planning_rounds": count + 1,
 			"judge_answers": "", "spec_findings": ""}
 	return run
 
@@ -134,8 +135,6 @@ def afterReview(state):
 
 
 def connectReview(graph):
-	graph.add_conditional_edges("plan_setup", minor_fix.afterPlan,
-		{"implementation": "spec_planner", "judge": "needs_decision"})
 	graph.add_conditional_edges("implementation", afterImplementation,
 		["mutation_gate", "merge_start", "judge", "needs_decision", "judge_test_request"])
 	graph.add_conditional_edges("code_reviewer", afterReview,
@@ -161,24 +160,31 @@ def verifyJudge(judge):
 	return run
 
 
+def addPlanning(graph, add, adapter, evidence, values, judge, feature):
+	planner = specPlannerNode(adapter, evidence, values["spec-planner"])
+	add("spec_planner", minor_fix.consumesDecision(planningNode(planner, feature)))
+	add("judge_questions", questionsNode(judge))
+	ready = "spec_review" if feature else "implementation"
+	graph.add_conditional_edges("plan_setup", minor_fix.afterPlan,
+		{"implementation": "spec_planner", "judge": "needs_decision"})
+	graph.add_conditional_edges("spec_planner", lambda s: {"done": ready, "questions": "judge_questions"}.get(
+		s["spec_planner_outcome"], "needs_decision"), [ready, "judge_questions", "needs_decision"])
+	graph.add_conditional_edges("judge_questions", lambda s: "spec_planner" if s["flow_judge_outcome"] == "clear"
+		else "needs_decision", ["spec_planner", "needs_decision"])
+
+
 def addFeatureNodes(graph, add, adapter, evidence, values, judge, leaving, scan):
 	consume = minor_fix.consumesDecision
-	add("spec_planner", consume(planningNode(specPlannerNode(adapter, evidence, values["spec-planner"]))))
 	add("spec_review", consume(specNode(specReviewerNode(adapter, evidence, values["spec-reviewer"]))))
-	add("judge_questions", questionsNode(judge))
 	add("verify", verify_gate.verifyGateNode(scan))
 	add("verifier", consume(verifierNode(adapter, evidence, values["verifier"])))
 	graph.add_node("judge_test_request", leaving(requestJudge(judge)))
 	graph.add_conditional_edges("judge_test_request", afterRequest,
 		["count_to_qa", "count_to_qa_only", "count_to_developer", "needs_decision"])
 	graph.add_node("judge_verify", leaving(verifyJudge(judge)))
-	graph.add_conditional_edges("spec_planner", lambda s: {"done": "spec_review", "questions": "judge_questions"}.get(
-		s["spec_planner_outcome"], "needs_decision"), ["spec_review", "judge_questions", "needs_decision"])
 	graph.add_conditional_edges("spec_review", lambda s: {"approved": "implementation", "questions": "judge_questions",
 		"findings": "spec_planner"}.get(s["spec_review_outcome"], "needs_decision"),
 		["implementation", "judge_questions", "spec_planner", "needs_decision"])
-	graph.add_conditional_edges("judge_questions", lambda s: "spec_planner" if s["flow_judge_outcome"] == "clear"
-		else "needs_decision", ["spec_planner", "needs_decision"])
 	graph.add_conditional_edges("verify", afterVerification, ["verifier", "judge_verify", "needs_decision"])
 	graph.add_conditional_edges("verifier", afterVerifier, ["merge_origin", "judge_verify", "needs_decision"])
 	graph.add_conditional_edges("judge_verify", minor_fix.afterJudge,

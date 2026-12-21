@@ -2,20 +2,24 @@
 
 A plan answers what should change. Its branch prefix selects the graph. A planning class such as logic or wiring describes the work. The class alone cannot select a graph.
 
-| Decision | Minor fix | Hot fix | Feature |
-|---|---|---|---|
-| Branch prefix | fix | hotfix | feature |
-| Starting information | Defined repair | Reproducible symptom | Agreed new behavior |
-| Test design | QA | Worker | Spec planner and spec reviewer, then QA |
-| Implementation | Developer | Same worker | Developer |
-| Automatic red check | When required for QA cases | None | When required for QA cases |
-| Normal commits | Tests, then implementation | Combined | Tests, then implementation |
-| Reviewer sees | Original request | Original request | Change without the plan |
-| Final comparison | Review against request | Review against request | Verifier compares inferred behavior with plan |
+| Decision | Minor fix | Planned fix | Hot fix | Feature |
+|---|---|---|---|---|
+| Branch prefix | fix | plannedfix | hotfix | feature |
+| Starting information | Defined repair | Defined repair with several cases | Reproducible symptom | Agreed new behavior |
+| Test design | QA | Spec planner, then QA | Worker | Spec planner and spec reviewer, then QA |
+| Implementation | Developer | Developer | Same worker | Developer |
+| Automatic red check | When required for QA cases | When required for QA cases | None | When required for QA cases |
+| Normal commits | Tests, then implementation | Tests, then implementation | Combined | Tests, then implementation |
+| Reviewer sees | Original request | Original request | Original request | Change without the plan |
+| Final comparison | Review against request | Review against request | Review against request | Verifier compares inferred behavior with plan |
 
 ## When handoffs pay for themselves
 
 For a known repair, give QA and development separate scopes. They can use smaller models with narrower instructions. Each handoff costs time, and both roles may have to understand the same code. Hot fix spends more per model call to keep diagnosis, test design and repair in one context. Actual cost and latency depend on the task.
+
+Choose `plannedfix/api/empty-response` when the expected behavior is clear but several cases interact. The spec planner identifies cases, behavior to preserve and existing helpers. It routes unresolved questions through the flow judge before QA starts. The developer receives both the request and the test plan. A repair goes back to the relevant builder without repeating planning. The code reviewer checks the original request independently.
+
+To use a local model, [assign QA and developer to OpenCode](customization.md#route-qa-and-development-through-opencode-v2). The branch selects the workflow. Runtime profiles select the builders across workflows. Without an override, Claude remains the default. For a comparison with hot fix, use independent disposable checkouts at the same revision. Both workflows follow the normal integration policy and can merge automatically in local mode.
 
 For a feature, a spec planner first turns requirements into testable cases. It also leaves developer notes: the behaviour that must not change, where each rule lands and the code to reuse. A spec reviewer checks that plan, and the developer is given both the feature plan and the test plan. Questions can return to planning before code is written.
 

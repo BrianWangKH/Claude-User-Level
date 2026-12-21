@@ -12,7 +12,7 @@ Every scenario gets its own temporary root under <TMPDIR>/<driver_rehearsal_temp
 the scenario unless --keep. The repo's own code and config are read (imported); nothing else is written outside the root.
 
 The graph seam: each run's graph is built by graphSeam(ws, saver, evidenceDir, mainDir, crapJudge, kind), kind being the run's graph
-kind. The default is graphOfKind: topicGraph for each kind with the scripted model and gates.
+kind. The default is graphOfKind: the production parent for each kind with the scripted model and gates.
 
 A route is the node starts of one invocation (the progress records of the graph's nodes), with each parallel fan-out's members
 collapsed into one sorted tuple. A mismatch of a route or an end fact is printed with its first differing step; the exit code is
@@ -36,7 +36,7 @@ import traceback
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from driver import config, git, merge_queue, minor_fix, minor_fix_run, static_gate, todo_node
+from driver import config, git, merge_queue, minor_fix_run, static_gate, todo_node
 from driver.fakes import FakeAdapter
 
 SRC_DIR = pathlib.Path(config.CONFIG_DIR).parent
@@ -146,7 +146,7 @@ class Scenario:
 	title: str
 	body: object  # body(ws): the scenario's CLI calls, cut and observe
 	topics: tuple = ()  # the topics whose end state is checked
-	branchType: str = "fix"  # the branch type of the scenario's topics: fix, hotfix or feature
+	branchType: str = "fix"  # the branch type of the scenario's topics: fix, plannedfix, hotfix or feature
 	script: dict = field(default_factory=dict)  # role -> headers (FakeAdapter's script: the last one repeats)
 	hooks: dict = field(default_factory=dict)  # role -> hook(ws, cwd, callNumber); True from the hook skips the role's own edit
 	gates: dict = field(default_factory=dict)  # gate -> [(status, message), ...] (the last one repeats)
@@ -388,11 +388,10 @@ def noFetch(cwd):
 	return True, ""
 
 
-def topicGraph(ws, saver, evidenceDir, mainDir, crapJudge, feature=False, hot=False):
-	"""The minor-fix graph with the model and the gates scripted; everything else is the real graph."""
-	from driver.feature_flow import buildFeatureFlow
-	from driver.hot_fix import buildHotFix
-	build = buildFeatureFlow if feature else buildHotFix if hot else minor_fix.buildMinorFix
+def graphOfKind(ws, saver, evidenceDir, mainDir, crapJudge, kind):
+	"""Use production graph selection with the scenario's model and gates."""
+	build = minor_fix_run.graphBuilder(kind)
+	feature = kind == minor_fix_run.FEATURE_FLOW_KIND
 	options = {"inferredSpecPath": lambda state: specFileOf(ws), "verifyScanner": ws.scanner("verify")} if feature else {}
 	return build(**options, adapter=ws.model, evidenceDir=evidenceDir, checkpointer=saver,
 		coverageScanner=ws.scanner("coverage-gate"), crapJudge=crapJudge, staticScanner=ws.scanner("static-gate"),
@@ -403,13 +402,6 @@ def topicGraph(ws, saver, evidenceDir, mainDir, crapJudge, feature=False, hot=Fa
 def specFileOf(ws):
 	"""The file the scripted code reviewer writes its inferred spec to (the feature flow's inferredSpecPath dep)."""
 	return os.path.join(ws.root, config.driverValue("driver_inferred_spec_name"))
-
-
-def graphOfKind(ws, saver, evidenceDir, mainDir, crapJudge, kind):
-	"""The graph seam: the graph of the run's kind (minor_fix_run.compileGraph's kind), built with the scripted model and gates."""
-	if kind == minor_fix_run.FEATURE_FLOW_KIND:
-		return topicGraph(ws, saver, evidenceDir, mainDir, crapJudge, feature=True)
-	return topicGraph(ws, saver, evidenceDir, mainDir, crapJudge, hot=kind == minor_fix_run.HOT_FIX_KIND)
 
 
 @contextlib.contextmanager
@@ -830,6 +822,10 @@ HOT_START = ["create_worktree", "plan_setup"] + ENTER
 HOT_END = EXIT + HAPPY[len(UPTO_REVIEW):]
 
 SCENARIOS = [
+	Scenario("planned-fix-happy-path", "spec planning before split implementation and ordinary fix review",
+		namedBody("rehearse-planned"), topics=("rehearse-planned",), branchType="plannedfix",
+		script=dict(PLAIN, **{"spec-planner": [{"STATUS": "DONE", "QUESTIONS": "none"}], "code-reviewer": [approve()]}),
+		expectedRoutes={"run": HAPPY[:2] + ["spec_planner"] + HAPPY[2:]}, expectedEnd=landed("rehearse-planned")),
 	Scenario("hot-fix-repair", "one worker repairs a CRAP block before commit and fix review",
 		namedBody("rehearse-hot"), topics=("rehearse-hot",), branchType="hotfix",
 		script={"hot-fix-worker": [DONE], "code-reviewer": [approve()]},

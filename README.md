@@ -12,6 +12,7 @@ Claude Home runs planned changes in separate Git worktrees. A LangGraph driver c
 flowchart TD
     Plan["Agreed plan"] --> Topic["Launch a topic in its own worktree"]
     Topic --> Split["Fix or feature · QA and developer"]
+    Topic --> Planner["Planned fix · spec planner"] --> Split
     Topic --> Worker["Hot fix · one worker"]
     Split --> Checks["Security · static analysis · suite · CRAP"]
     Worker --> Checks
@@ -30,6 +31,7 @@ The diagram shows the shared stages. [Workflow details](docs/workflows.md) cover
 | What you know | Branch | What happens |
 |---|---|---|
 | You can describe the defect and the repair | `fix/api/empty-response` | QA writes a regression test. A developer fixes the code. The driver commits tests and implementation separately. |
+| The repair is clear but spans several cases | `plannedfix/api/empty-response` | A spec planner maps cases and behavior to preserve. QA and development work separately. Review checks the original request. |
 | You can reproduce the symptom but need a diagnosis | `hotfix/api/empty-response` | One Opus worker investigates, tests and repairs in one context. An independent reviewer still checks the result. |
 | You want new behavior | `feature/api/empty-response` | A planner and reviewer check the test plan. After implementation, a reviewer infers behavior without the plan. A verifier compares that account with what you approved. |
 

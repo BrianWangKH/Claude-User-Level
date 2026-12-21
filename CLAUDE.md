@@ -44,7 +44,7 @@ How terse to be depends on the reader:
 - `/new-worktree` accepts an optional target after `<type>/<scope>/<topic>`. Without one, it resolves `flow.target_branch` from repo local, repo tracked, user local, then user tracked config. The worktree records its target at creation, so later config changes only affect new topics.
 - After the user runs git operations in their own terminal (fetch, rebase, push), confirm with `git log` that the refs really moved
 - The branch format is fixed at three parts: `<type>/<scope>/<topic>`
-  - Type: `feature` (new feature, refactor, docs, tooling, investigation), `fix` (a defined bug fix with separate QA and developer roles) or `hotfix` (a defect requiring investigation by one worker)
+  - Type: `feature` (new feature, refactor, docs, tooling, investigation), `fix` (a defined bug fix with separate QA and developer roles), `plannedfix` (a repair requiring spec planning before separate QA and development) or `hotfix` (a defect requiring investigation by one worker)
   - Scope: exactly one from the scope table in the project `CLAUDE.md`; when the change spans several scopes, the one with the most changes; for a new scope, ask the user first
   - Topic: English kebab-case, 2–4 words; `plans/<topic>.md` uses the same name
   - Exception: in a new repo with no scope table yet, the first branch is always `feature/docs/repo-init`

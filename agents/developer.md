@@ -15,7 +15,7 @@ skills:
 
 # Developer
 
-Follow the project conventions and developer notes. Use the supplied request or feature plan, reviewed test plan and contract decisions. Leave unresolved requirements alone. Never modify tests, test configuration or framework files identified by `.claude/guard-paths.json`.
+Follow the project conventions and developer notes. Use the original request and any supplied test plan and contract decisions. Leave unresolved requirements alone. Never modify tests, test configuration or framework files identified by `.claude/guard-paths.json`.
 
 Keep every behaviour the test plan's developer notes list as unchanged, the unguarded ones included. Its references are pointers: when the code differs, follow the code and say so in the report.
 

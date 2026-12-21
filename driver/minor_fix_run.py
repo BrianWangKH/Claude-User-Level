@@ -272,13 +272,14 @@ def lifeRunnersFor(mainDir):
 	return {}
 
 
+PLANNED_FIX_KIND = "planned-fix"
 HOT_FIX_KIND = "hot-fix"
 MINOR_FIX_KIND = "minor-fix"
 FEATURE_FLOW_KIND = "feature-flow"
 
 
 def graphKindOf(branch):
-	"""The graph a branch's run runs, by its type (driver_graph_kind_by_branch_type): fix/ or hotfix/ for repairs, feature/ the
+	"""The graph a branch's run runs, by its type (driver_graph_kind_by_branch_type): fix/, plannedfix/ or hotfix/ for repairs, feature/ the
 	feature-flow parent. A branch type with no graph is refused."""
 	kind = config.driverValue("driver_graph_kind_by_branch_type").get(branch.split("/", 1)[0])
 	if kind is None:
@@ -286,6 +287,7 @@ def graphKindOf(branch):
 	return kind
 
 
+PLANNED_PARENT_VERSION = "planned-fix-v1"
 HOT_PARENT_VERSION = "hot-fix-v1"
 FEATURE_PARENT_VERSION = "feature-flow-v3"
 MINOR_PARENT_VERSION = "minor-fix-v3"
@@ -306,6 +308,8 @@ def runGraphKind(runDir):
 	kind = graphVersion(runDir)
 	if kind in PRE_WORKER:
 		return PRE_WORKER[kind]
+	if kind == PLANNED_PARENT_VERSION:
+		return PLANNED_FIX_KIND
 	if kind == HOT_PARENT_VERSION:
 		return HOT_FIX_KIND
 	if kind == FEATURE_PARENT_VERSION:
@@ -318,7 +322,7 @@ def runGraphKind(runDir):
 
 def writeRunGraphKind(runDir, kind):
 	with open(os.path.join(runDir, config.driverValue("driver_graph_kind_file_name")), "w", encoding="utf-8") as handle:
-		versions = {HOT_FIX_KIND: HOT_PARENT_VERSION, FEATURE_FLOW_KIND: FEATURE_PARENT_VERSION, MINOR_FIX_KIND: MINOR_PARENT_VERSION}
+		versions = {PLANNED_FIX_KIND: PLANNED_PARENT_VERSION, HOT_FIX_KIND: HOT_PARENT_VERSION, FEATURE_FLOW_KIND: FEATURE_PARENT_VERSION, MINOR_FIX_KIND: MINOR_PARENT_VERSION}
 		handle.write(versions[kind] + "\n")
 
 
@@ -389,18 +393,22 @@ def verifyRunBudgets(run, budgets, checkpointValues):
 		raise Refused(f"{path} disagrees with the run checkpoint budgets")
 
 
-def compileGraph(saver, evidenceDir, judge, mainDir, kind=MINOR_FIX_KIND, budgets=None):
-	"""The graph of a run's kind: the selected topic parent compiled with the same factories and runners.
-	budgets: the topic's conversation overrides (budgetsOf), passed to the graph's role budgets."""
-	if kind not in (FEATURE_FLOW_KIND, MINOR_FIX_KIND, HOT_FIX_KIND):
+def graphBuilder(kind):
+	if kind not in (FEATURE_FLOW_KIND, MINOR_FIX_KIND, HOT_FIX_KIND, PLANNED_FIX_KIND):
 		raise Refused(f"{config.driverValue('driver_graph_kind_unknown_reason')}: {kind}")
 	from driver import feature_flow, hot_fix, minor_fix  # the graph library: only the commands that run the graph reach this
 
+	return {FEATURE_FLOW_KIND: feature_flow.buildFeatureFlow, MINOR_FIX_KIND: minor_fix.buildMinorFix,
+		HOT_FIX_KIND: hot_fix.buildHotFix, PLANNED_FIX_KIND: minor_fix.buildPlannedFix}[kind]
+
+
+def compileGraph(saver, evidenceDir, judge, mainDir, kind=MINOR_FIX_KIND, budgets=None):
+	"""The graph of a run's kind: the selected topic parent compiled with the same factories and runners.
+	budgets: the topic's conversation overrides (budgetsOf), passed to the graph's role budgets."""
+	build = graphBuilder(kind)
 	language = config.driverValue("driver_minor_fix_coverage_language")
 	if language not in config.loadJson("home.json")["toolchains"]["languages"]:
 		raise config.ConfigError(f"driver_minor_fix_coverage_language {language!r} is not a toolchains.languages name")
-	build = {FEATURE_FLOW_KIND: feature_flow.buildFeatureFlow, MINOR_FIX_KIND: minor_fix.buildMinorFix,
-		HOT_FIX_KIND: hot_fix.buildHotFix}[kind]
 	return build(adapter=runnerFor(), evidenceDir=evidenceDir, checkpointer=saver,
 		coverageScanner=coverageScannerFor(evidenceDir), crapJudge=judge, budgets=budgets, **lifeRunnersFor(mainDir))
 
