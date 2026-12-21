@@ -55,7 +55,7 @@ How terse to be depends on the reader:
 - **Entry**: the main session always loads skill `route` first (its "Interacting with the user" applies for the whole session): when the first message is a `/` command or a `wt` command, load it and then run that command as typed; for any other message, judge the situation from `route`'s table and load the matching playbook; when switching to another kind of work, go back to `route`'s table. Driver-started role processes do not use it to orchestrate the flow
 - **Planning session**: the main interactive session; `/repo-plan` agrees on the plan and prepares the topic handoff; `/finish-worktree` supports interactive wrap-up
 - **LangGraph driver**: creates and advances the topic worktree flow, dispatches role processes, records checkpoints and status, runs configured gates, and owns the merge stage
-- **Role process**: qa-planner, spec-reviewer, qa, developer, hot-fix-worker, code-reviewer, flow-judge, or optional verifier, as selected by the graph. Each does only its assigned node work and returns a structured report
+- **Role process**: spec-planner, spec-reviewer, qa, developer, hot-fix-worker, code-reviewer, flow-judge, or optional verifier, as selected by the graph. Each does only its assigned node work and returns a structured report
 - **Conversation development**: skills such as `feature-flow` also guide interactive development; they are not a persistent orchestration session
 
 ## Principles
@@ -73,7 +73,7 @@ Use `principles` for shared conduct. Apply the relevant role guidance and report
 
 | Content | Location |
 |---|---|
-| Working principles | skill `principles` (shared root, every role) plus one role branch: `principles-manager` and `principles-builder` (route, feature-flow), `principles-manager` (flow-judge), `principles-builder` (developer, qa, hot-fix-worker), `principles-reviewer` (spec-reviewer, code-reviewer, verifier), `principles-qa-planner` (qa-planner) |
+| Working principles | skill `principles` (shared root, every role) plus one role branch: `principles-manager` and `principles-builder` (route, feature-flow), `principles-manager` (flow-judge), `principles-builder` (developer, qa, hot-fix-worker), `principles-reviewer` (spec-reviewer, code-reviewer, verifier), `principles-spec-planner` (spec-planner) |
 | Situation routing: the entry, each situation's playbook (questions, debugging, verification, research, home changes, direct changes), shared operations; the rules for how the main session works with the user | skill `route` ("Interacting with the user", `playbooks/`, `ops/`) |
 | Planning: classes, plan format, discussion record, kickoff, worktree hand-off, planning pitfalls | skill `repo-plan` |
 | Interactive development: each class's steps, dispatch and budgets, must-fix vs TODO, cost table and pitfall log | skill `feature-flow` |

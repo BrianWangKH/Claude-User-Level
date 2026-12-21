@@ -1,5 +1,5 @@
 ---
-name: principles-qa-planner
+name: principles-spec-planner
 description: Map requirements to observable test cases.
 user-invocable: false
 ---

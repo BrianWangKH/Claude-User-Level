@@ -6,7 +6,7 @@ A plan answers what should change. Its branch prefix selects the graph. A planni
 |---|---|---|---|
 | Branch prefix | fix | hotfix | feature |
 | Starting information | Defined repair | Reproducible symptom | Agreed new behavior |
-| Test design | QA | Worker | QA planner and spec reviewer, then QA |
+| Test design | QA | Worker | Spec planner and spec reviewer, then QA |
 | Implementation | Developer | Same worker | Developer |
 | Automatic red check | When required for QA cases | None | When required for QA cases |
 | Normal commits | Tests, then implementation | Combined | Tests, then implementation |
@@ -17,7 +17,7 @@ A plan answers what should change. Its branch prefix selects the graph. A planni
 
 For a known repair, give QA and development separate scopes. They can use smaller models with narrower instructions. Each handoff costs time, and both roles may have to understand the same code. Hot fix spends more per model call to keep diagnosis, test design and repair in one context. Actual cost and latency depend on the task.
 
-For a feature, a QA planner first turns requirements into testable cases. A spec reviewer checks that plan. Questions can return to planning before code is written.
+For a feature, a spec planner first turns requirements into testable cases. It also leaves developer notes: the behaviour that must not change, where each rule lands and the code to reuse. A spec reviewer checks that plan, and the developer is given both the feature plan and the test plan. Questions can return to planning before code is written.
 
 ## Inside a split implementation round
 

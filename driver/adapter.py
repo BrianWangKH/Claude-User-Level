@@ -61,6 +61,7 @@ class RoleResult:
 	header: dict = field(default_factory=dict)
 	message: str = ""
 	sessionId: str = ""
+	retryFresh: bool = True
 
 
 class CliAdapter(Protocol):
@@ -559,8 +560,14 @@ def findIn(cwd, dirsKey, relPath):
 	"""The first existing file <dir>/<relPath> of the directories driverValue(dirsKey) names, in order (a relative one is
 	under cwd, ~ is expanded), or None."""
 	for base in config.driverValue(dirsKey):
-		path = os.path.join(cwd, os.path.expanduser(base), relPath)
+		directory = os.path.join(cwd, os.path.expanduser(base))
+		path = os.path.join(directory, relPath)
 		if os.path.isfile(path):
+			root = os.path.realpath(directory)
+			if not os.path.isabs(os.path.expanduser(base)) and not root.startswith(os.path.realpath(cwd) + os.sep):
+				raise RolePromptError("role instruction directory escapes the worktree")
+			if not os.path.realpath(path).startswith(root + os.sep):
+				raise RolePromptError("role instruction file escapes its configured directory")
 			return path
 	return None
 
@@ -758,9 +765,16 @@ def productionLimits(executor):
 
 
 def productionRunner():
-	"""The runner the flow uses: the Claude CLI, under role_limits.executorLimits: filesystem limits (the
-	worktree, the topic's own temp directory, the configured paths) and TMPDIR set to the topic's temp directory.
+	"""The default CLI uses role_limits.executorLimits. A local builder uses a private OpenCode sandbox.
 	A limit that cannot be applied makes the role not ok (a RoleResult the graph routes on), never an unrestricted run.
 	The progress record goes to progressSinkFor (under the common git dir, which the role cannot write)."""
+	from driver.opencode import OpenCodeRunner, RuntimeRunner
 	cli = ClaudeCliAdapter()
-	return RoleRunner(cli, progressFor=progressSinkFor, rolePrompt=rolePromptFile, **productionLimits(cli.command))
+	runner = RuntimeRunner(cli,progressFor=progressSinkFor, rolePrompt=rolePromptFile, **productionLimits(cli.command))
+	for role, profile in config.runtimeProfiles().items():
+		if profile["runtime"] == "opencode":
+			if (role not in ("qa", "developer") or role in config.driverValue("driver_read_only_roles")
+					or role in config.driverValue("driver_write_subdirs_by_role")):
+				raise config.ConfigError("OpenCode supports only qa and developer")
+			runner.roleRuntimes[role] = OpenCodeRunner(profile)
+	return runner

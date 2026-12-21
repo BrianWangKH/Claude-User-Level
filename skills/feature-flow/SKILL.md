@@ -1,6 +1,6 @@
 ---
 name: feature-flow
-description: Develop a planned topic in its git worktree (never in the main checkout) - run the test-first agents (qa-planner, spec-reviewer, qa, developer, code-reviewer) from the plan to the PR description, or carry out a small fix, presentation, docs or investigation branch. Planning happens in the main checkout with skill repo-plan.
+description: Develop a planned topic in its git worktree (never in the main checkout) - run the test-first agents (spec-planner, spec-reviewer, qa, developer, code-reviewer) from the plan to the PR description, or carry out a small fix, presentation, docs or investigation branch. Planning happens in the main checkout with skill repo-plan.
 when_to_use: In a worktree with its topic to develop it; whenever unsure which agent or reviewer runs next.
 argument-hint: "<topic> [merge]"
 disable-model-invocation: true
@@ -36,7 +36,7 @@ The step files sit next to this file, outside the working directory, where the R
 
 ## Rules that come first
 
-- **Round cap**: the review loops counted are spec-reviewer ↔ qa-planner and code-reviewer ↔ qa/developer, each up to `home.json` budget `flow_review_rounds_max` rounds without APPROVE. Rounds caused by a rule the user changed mid-way count from that change.
+- **Round cap**: the review loops counted are spec-reviewer ↔ spec-planner and code-reviewer ↔ qa/developer, each up to `home.json` budget `flow_review_rounds_max` rounds without APPROVE. Rounds caused by a rule the user changed mid-way count from that change.
 - **Never guess open questions:** spec conflicts and `to be discussed` items go to the user. `to be discussed` parts are never implemented or tested.
 - **Models** are fixed in each agent's frontmatter. The only override: if `developer` is stuck on the same tests for 2 rounds, or the change is architectural, spawn a new `developer` with `model: opus` and hand it the previous report. Tell the user when you do.
 

@@ -72,6 +72,8 @@ class ImplementationState(TypedDict, total=False):
 	implementation_head: str
 	implementation_stop: dict
 	retries: int
+	qa_rounds: int  # profile limits are per role, even with a shared profile
+	developer_rounds: int
 	next_step: str
 	verified_tree: dict
 
@@ -110,7 +112,7 @@ def enter(state, first=None):
 		return {"next_step": END}
 	first = first or ("developer_snapshot" if state["scope"] == "dev" else "qa_snapshot")
 	update = {"next_step": pending["resume_node"] if pending else first, "outcome": "running",
-		"implementation_stop": {}, "implementation_head": "", "retries": 0}
+		"implementation_stop": {}, "implementation_head": "", "retries": 0, "qa_rounds": 0, "developer_rounds": 0}
 	if pending:
 		if pending["resume_node"].endswith("_snapshot"):
 			return {**update, "answers": state.get("answers", 0) + 1,
@@ -120,16 +122,26 @@ def enter(state, first=None):
 		"round_message": state.get("message", ""), "red_required": state.get("red_required", state["scope"] == "both")}
 
 
+def roundLimit(state, role, evidence):
+	"""(state counter, limit) of one return to role: its profile's max_rounds, else the shared limit."""
+	own = config.runtimeProfiles().get(role, {}).get("max_rounds")
+	if own:
+		return role + "_rounds", own
+	if not state.get("feature_flow"):
+		return "retries", config.driverValue("driver_minor_fix_rounds_max_count")
+	if "commit_status" in evidence:
+		return "retries", config.homeValue("budget", "flow_refused_commits_max")
+	return "retries", config.homeValue("quality", "developer_blocks_max")
+
+
 def retry(state, scope, reason, evidence, step=None):
-	count = state["retries"] + 1
+	role = "developer" if scope == "dev" else "qa"
+	counter, limit = roundLimit(state, role, evidence)
+	count = state.get(counter, 0) + 1
 	step = step or ("developer_snapshot" if scope == "dev" else "qa_snapshot")
 	update = {"scope": scope, "message": reason, "failed_rounds": state["failed_rounds"] + 1,
-		"retries": count, "next_step": step,
-		"upgraded": minor_fix.repairModels(state, ["developer" if scope == "dev" else "qa"])}
-	limit = config.driverValue("driver_minor_fix_rounds_max_count")
-	if state.get("feature_flow"):
-		limit = (config.homeValue("budget", "flow_refused_commits_max") if "commit_status" in evidence
-			else config.homeValue("quality", "developer_blocks_max"))
+		counter: count, "next_step": step,
+		"upgraded": minor_fix.repairModels(state, [role])}
 	if count >= limit:
 		update.update(stop(step, reason, evidence))
 	return update

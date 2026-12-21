@@ -115,3 +115,16 @@ def driverPins():
 	with open(depsDir() / "pyproject.toml", "rb") as handle:
 		dependencies = tomllib.load(handle)["project"]["dependencies"]
 	return dict(spec.split("==") for spec in dependencies)
+
+
+def runtimeValue(key):
+	"""Read a runtime key from local.json when configured. The catalog is one atomic override."""
+	local = loadJson("local.json").get("driver", {}) if (CONFIG_DIR / "local.json").is_file() else {}
+	if not isinstance(local, dict):
+		raise ConfigError("invalid local driver settings")
+	return local.get(key, driverValue(key))
+
+
+def runtimeProfiles():
+	from driver.runtime_profiles import resolve
+	return resolve(runtimeValue("driver_runtime_profiles"), driverValue("driver_agent_roles"))

@@ -180,7 +180,7 @@ class ScriptedGate:
 		return self.queue.pop(0) if len(self.queue) > 1 else self.queue[0]
 
 
-READ_ONLY_ROLES = ("qa-planner", "spec-reviewer", "code-reviewer", "flow-judge", "verifier")  # their change files are removed
+READ_ONLY_ROLES = ("spec-planner", "spec-reviewer", "code-reviewer", "flow-judge", "verifier")  # their change files are removed
 
 
 class RehearsalModel(FakeAdapter):
@@ -206,7 +206,7 @@ class RehearsalModel(FakeAdapter):
 		return result
 
 	def roleFiles(self, role, cwd, number, skipEdit):
-		if role == "qa-planner" and not skipEdit:
+		if role == "spec-planner" and not skipEdit:
 			topic = self.ws.scenario.topics[0]
 			writeText(cwd, os.path.join("plans", "tests", topic + ".md"), "# Test plan\n")
 		if role == "code-reviewer" and self.ws.scenario.branchType == "feature":
@@ -821,7 +821,7 @@ def conflictDeveloper(ws, cwd, number):
 	return True
 
 
-FEATURE_START = ["create_worktree", "plan_setup", "qa_planner", "spec_review"]
+FEATURE_START = ["create_worktree", "plan_setup", "spec_planner", "spec_review"]
 ACCEPTANCE = ["code_reviewer", "review_mutant", "verify", "verifier"]
 FEATURE_END = ACCEPTANCE + ["merge_origin", "mode_check", "facts", "local_merge", "finish_worktree", "todo_write"]
 
@@ -939,14 +939,14 @@ SCENARIOS = [
 		expectedEnd=dict(landed("rehearse-held-moved"), **{"merge finished": True, "judge calls": 0})),
 	Scenario("feature-flow-spec-revision", "feature-flow revises the plan after a spec review, then completes", featureBody,
 		topics=("rehearse-feature-revision",), branchType="feature", script=dict(PLAIN, **{"code-reviewer": [approve()],
-			"qa-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
+			"spec-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
 			"spec-reviewer": [{"STATUS": "DONE", "VERDICT": "CHANGES REQUESTED", "QUESTIONS": "none", "BODY": "clarify acceptance criteria"},
 				{"STATUS": "DONE", "VERDICT": "APPROVE", "QUESTIONS": "none", "BODY": ""}],
 			"verifier": [{"STATUS": "DONE", "VERDICT": "pass", "BODY": "V1 ok: the flow runs - the scripted verifier"}]}),
-		expectedRoutes={"run": FEATURE_START + ["qa_planner", "spec_review"] + BOTH + FEATURE_END}, expectedEnd=landed("rehearse-feature-revision")),
+		expectedRoutes={"run": FEATURE_START + ["spec_planner", "spec_review"] + BOTH + FEATURE_END}, expectedEnd=landed("rehearse-feature-revision")),
 	Scenario("feature-flow-verifier-fail", "feature-flow routes a failed verifier result to a decision", featureVerifierFailBody,
 		topics=("rehearse-feature-verifier-fail",), branchType="feature", script=dict(PLAIN, **{"code-reviewer": [approve()],
-			"qa-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
+			"spec-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
 			"spec-reviewer": [{"STATUS": "DONE", "VERDICT": "APPROVE", "QUESTIONS": "none", "BODY": ""}],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: none"}],
 			"verifier": [{"STATUS": "DONE", "VERDICT": "fail", "BODY": "V1 fail: flow runs - scripted verifier failure"}]}),
@@ -957,7 +957,7 @@ SCENARIOS = [
 			"rehearse-feature-verifier-fail.run_deleted": False, "gate.verify.calls": 1}),
 	Scenario("feature-flow-qa-gate-block", "feature-flow retries QA after a blocked scanner before committing tests", featureBody,
 		topics=("rehearse-feature-qa-block",), branchType="feature", script=dict(PLAIN, **{"code-reviewer": [approve()],
-			"qa-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
+			"spec-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
 			"spec-reviewer": [{"STATUS": "DONE", "VERDICT": "APPROVE", "QUESTIONS": "none", "BODY": ""}],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: none"}],
 			"verifier": [{"STATUS": "DONE", "VERDICT": "pass", "BODY": "V1 ok: scripted verifier"}]}),
@@ -965,7 +965,7 @@ SCENARIOS = [
 		expectedRoutes={"run": FEATURE_START + ENTER + QA_ROUND[:-1] + QA_ROUND + DEV_WORK + EXIT + FEATURE_END}, expectedEnd=landed("rehearse-feature-qa-block")),
 	Scenario("feature-flow-qa-gate-error", "feature-flow stops on a QA scanner error before committing or handing off", featureBody,
 		topics=("rehearse-feature-qa-error",), branchType="feature", script=dict(PLAIN, **{
-			"qa-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
+			"spec-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
 			"spec-reviewer": [{"STATUS": "DONE", "VERDICT": "APPROVE", "QUESTIONS": "none", "BODY": ""}]}),
 		gates={"security-gate": [("error", "scanner unavailable")]},
 		expectedRoutes={"run": FEATURE_START + ENTER + QA_ROUND[:-1] + ["needs_decision"]},
@@ -974,7 +974,7 @@ SCENARIOS = [
 			"rehearse-feature-qa-error.run_deleted": False, "gate.security-gate.calls": 1}),
 	Scenario("feature-flow-happy-path", "feature/ branch: the feature-flow parent to finish and cleanup", featureBody,
 		topics=("rehearse-feature",), branchType="feature", script=dict(PLAIN, **{"code-reviewer": [approve()],
-			"qa-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
+			"spec-planner": [{"STATUS": "DONE", "QUESTIONS": "none", "BODY": ""}],
 			"spec-reviewer": [{"STATUS": "DONE", "VERDICT": "APPROVE", "QUESTIONS": "none", "BODY": ""}],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: none"}],
 			"verifier": [{"STATUS": "DONE", "VERDICT": "pass", "BODY": "V1 ok: the flow runs - the scripted verifier"}]}),

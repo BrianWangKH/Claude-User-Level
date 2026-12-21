@@ -1,4 +1,4 @@
-"""The report parts shared by the agents whose report has lines after its header: qa-planner, spec-reviewer,
+"""The report parts shared by the agents whose report has lines after its header: spec-planner, spec-reviewer,
 flow-judge, investigator and verifier.
 
 A report is read in two parts. The header (KEY: value lines, adapter.parseHeader) carries STATUS, QUESTIONS and VERDICT.
@@ -14,7 +14,7 @@ from driver.adapter import BODY_KEY, HEADER_LINE, parseHeader
 STATUS_DONE = "DONE"
 STATUS_BLOCKED = "BLOCKED"
 
-NO_QUESTIONS = "none"  # the QUESTIONS value of a report with no open question (agents/qa-planner.md, spec-reviewer.md)
+NO_QUESTIONS = "none"  # the QUESTIONS value of a report with no open question (agents/spec-planner.md, spec-reviewer.md)
 QUESTION_ID = re.compile(r"Q[0-9]+")
 QUESTION_LINE = re.compile(r"^(Q[0-9]+):\s*(.+)$")
 

@@ -219,6 +219,8 @@ def sessionOf(state, role):
 
 def runAttempt(adapter, role, prompt, budgetUsd, state, resumeId):
 	options = {"resumeSession": resumeId} if resumeId else {}
+	if role in getattr(adapter, "roleRuntimes", {}):
+		options["runId"] = state["run"]
 	if isinstance(adapter, RoleRunner) and state.get("upgraded", {}).get(role):
 		options["upgraded"] = True
 	return adapter.runRole(role, prompt, budgetUsd, state["cwd"], **options)
@@ -274,6 +276,10 @@ def roleAttempt(role, adapter, evidenceDir, budgetUsd, promptOf, effect=None, id
 	return node
 
 
+def shouldRetryFresh(resumeId, result, before, cwd):
+	return bool(resumeId) and not result.ok and result.retryFresh and not git.pointerChanged(before, cwd)
+
+
 def runCheckedRole(state, role, adapter, promptOf, budgetUsd, path, identity):
 	before = git.pointerSnapshot(state["cwd"])
 	prompt = promptOf(state)
@@ -283,7 +289,7 @@ def runCheckedRole(state, role, adapter, promptOf, budgetUsd, path, identity):
 	if planError:
 		return {"report": {}, "message": planError}
 	notice = ""
-	if resumeId and not result.ok and not git.pointerChanged(before, state["cwd"]):
+	if shouldRetryFresh(resumeId, result, before, state["cwd"]):
 		notice = f"{config.driverValue('driver_resume_failed_reason')}: {result.message}"
 		result = runAttempt(adapter, role, prompt, budgetUsd, state, "")  # once more, fresh
 		planError = planFingerprintError(state)

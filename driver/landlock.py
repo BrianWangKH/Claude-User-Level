@@ -184,7 +184,7 @@ def restrictionFor(cwd, tmpDir, extraWrite=(), extraRead=(), writeCwd=True, writ
 	roots on top of the configured ones (role_limits: the worktree's git dir and the main common git dir; tests: the
 	interpreter that runs a test child). writeCwd=False makes the worktree read-only for the role (a reviewer or verifier:
 	only the topic's temp dir and session state stay writable). writeSubdirs (with writeCwd=False) adds worktree-
-	relative directories the role may write (qa-planner: plans/tests). Refuses (LandlockUnavailable) when the kernel has no
+	relative directories the role may write (spec-planner: plans/tests). Refuses (LandlockUnavailable) when the kernel has no
 	Landlock, and (GitDirWritable) when a git dir lies under a writable root: a role never runs unrestricted. Before the
 	lists are made, the configured files that are missing are created empty (ensureFiles).
 	"""
