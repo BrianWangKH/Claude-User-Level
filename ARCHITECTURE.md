@@ -10,9 +10,10 @@ A topic is a planned change. A run is one execution of its graph. A worktree hol
 flowchart TD
     Feature["Feature · plan and spec review"] --> Shared["Shared QA and development subgraph"]
     Minor["Minor fix"] --> Shared
+    Planned["Planned fix · spec planner"] --> Shared
     Hot["Hot fix"] --> Combined["Combined worker subgraph"]
     Shared -->|Feature| Blind["Blind review and verification"]
-    Shared -->|Minor fix| Request["Review against request"]
+    Shared -->|Minor or planned fix| Request["Review against request"]
     Combined --> Request
     Blind --> Integration["Integration"]
     Request --> Integration
@@ -24,7 +25,7 @@ The parent selects the repair scope and review policy. The child owns the checks
 
 | Question | Start here | What to follow |
 |---|---|---|
-| How is a plan interpreted? | [Branch parser](driver/plan_branch.py) and [run entry](driver/minor_fix_run.py) | The topic name and branch select a graph. The entry handles all three families. |
+| How is a plan interpreted? | [Branch parser](driver/plan_branch.py) and [run entry](driver/minor_fix_run.py) | The topic name and branch select a graph. The entry handles all four workflows. |
 | Who decides the next step? | [Shared parent wiring](driver/minor_fix.py) and [feature routes](driver/feature_flow.py) | Parent decisions, review, interruption and integration |
 | Who can change a file? | [Role limits](driver/role_limits.py) and [guard](driver/role_guard.py) | Restrictions at launch and comparisons after a role returns |
 | What did the checks examine? | [Change sources](driver/change_source.py) and [commit node](driver/commit_node.py) | Test-only inputs, whole-topic inputs and pending edits |
@@ -52,11 +53,13 @@ Hook command bridge --------------------------> LangGraph driver
 
 `wt` is a thin control interface. `wt launch` asks the driver to create the branch and worktree from the plan; the driver advances the graph from its checkpoint. `wt status` reads driver run state. `wt resume` resumes or answers a waiting run, and `wt stop` stops the run. Queue operations are helper code around driver launches and merge ordering.
 
-The driver defines three parent graphs in Python, [minor fix](driver/minor_fix.py), [hot fix](driver/hot_fix.py) and [feature flow](driver/feature_flow.py). They define role order, gate placement, retry and repair routes, and points where a person must decide. The interactive `feature-flow` skill continues to guide conversation-based development outside a driver run.
+The driver defines four workflows in Python, [minor and planned fixes](driver/minor_fix.py), [hot fix](driver/hot_fix.py) and [feature flow](driver/feature_flow.py). They define role order, gate placement, retry and repair routes, and points where a person must decide. The interactive `feature-flow` skill continues to guide conversation-based development outside a driver run.
 
-Minor fix and feature flow delegate implementation to the [implementation subgraph](driver/implementation.py). A round can request QA, development, or both. QA edits tests. The driver checks and commits those test changes. Every route checks the topic again, including changes already committed. A CRAP block returns to QA with any pending implementation still uncommitted. After the checks pass, the driver commits any remaining implementation. The parent runs mutation on the committed change. The minor-fix reviewer sees the original request. A merge conflict keeps its combined index until the merge commit.
+Minor fix, planned fix and feature flow delegate implementation to the [implementation subgraph](driver/implementation.py). A round can request QA, development, or both. QA edits tests. The driver checks and commits those test changes. Every route checks the topic again, including changes already committed. A CRAP block returns to QA with any pending implementation still uncommitted. After the checks pass, the driver commits any remaining implementation. The parent runs mutation on the committed change. The minor-fix reviewer sees the original request. A merge conflict keeps its combined index until the merge commit.
 
-Hot fix runs one Opus worker for diagnosis, regression tests and implementation. Security, static analysis, the test suite with coverage, and CRAP run before the driver commits the combined change. A quality block returns to that worker. Both fix flows run mutation and independent code review against the original request. Hot fix routes test and implementation findings back to the same worker. A decision the graph cannot resolve waits for a person.
+Planned fix shares the feature planner and question routing. After planning, it follows the minor fix implementation and review path. The reviewer receives the original request. Spec review, blind review and the verifier belong to feature flow.
+
+Hot fix runs one Opus worker for diagnosis, regression tests and implementation. Security, static analysis, the test suite with coverage, and CRAP run before the driver commits the combined change. A quality block returns to that worker. All three fix flows run mutation and independent code review against the original request. Hot fix routes test and implementation findings back to the same worker. A decision the graph cannot resolve waits for a person.
 
 Feature flow first has the spec planner write a test plan and the spec reviewer check it against the feature plan. Open questions return to the planner with answers. Feature code review remains blind to the plan. The reviewer infers a specification from the change and the verifier compares it with the approved plan. If a merge changes HEAD, the new commit must pass the merge gates, review, and verification again. Finish existing feature and minor-fix runs with the driver version that started them before upgrading. The driver rejects checkpoints with missing or incompatible graph versions. All parents synchronously checkpoint child steps before the next role starts.
 
@@ -113,7 +116,7 @@ The pane discovers runs through thread markers in the main checkout's Git direct
 
 ### Quality and security gates
 
-Minor fix and feature check QA changes with security and static gates before development. Hot fix checks the combined change. See [quality evidence](docs/quality.md) for red checks, skipped results and mutation. The lint gate produces static facts. The driver combines those facts with the coverage report to calculate CRAP scores. Mutation scanning applies a separate deadline to each mutant. The graph routes failed checks to repair or a decision point.
+Minor fix, planned fix and feature check QA changes with security and static gates before development. Hot fix checks the combined change. See [quality evidence](docs/quality.md) for red checks, skipped results and mutation. The lint gate produces static facts. The driver combines those facts with the coverage report to calculate CRAP scores. Mutation scanning applies a separate deadline to each mutant. The graph routes failed checks to repair or a decision point.
 
 The Python driver invokes Rust gate binaries built locally by the installer. Rust gates use `hooks/lib/gate-runner-core/` for sandboxed commands. Python tools use [`hooks/lib/qg_common.py`](hooks/lib/qg_common.py). Bubblewrap isolates files and networking. Optional cgroups limit resource use.
 

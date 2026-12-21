@@ -14,6 +14,7 @@ Claude Home 把每個定案的任務放在獨立的 Git worktree。LangGraph Dri
 flowchart TD
     Plan["定案的計畫"] --> Topic["在獨立 worktree 啟動任務"]
     Topic --> Split["Fix 或 Feature · QA 與 Developer 分工"]
+    Topic --> Planner["Planned Fix · Spec Planner"] --> Split
     Topic --> Worker["Hot Fix · 單一 Worker"]
     Split --> Checks["安全 · 靜態分析 · 測試套件 · CRAP"]
     Worker --> Checks
@@ -32,6 +33,7 @@ flowchart TD
 | 你已經知道什麼 | 分支範例 | 執行方式 |
 |---|---|---|
 | 缺陷和修正方向都明確 | `fix/api/empty-response` | QA 寫回歸測試，Developer 修正程式。Driver 將測試與實作分開提交。 |
+| 修正目標明確，涉及多個案例 | `plannedfix/api/empty-response` | Spec Planner 整理測試案例和必須維持的行為，再由 QA 與 Developer 分工。Reviewer 對照原始需求審查。 |
 | 能重現症狀，還要調查原因 | `hotfix/api/empty-response` | 一位 Opus Worker 在同一份上下文裡調查、寫測試和修正，之後仍有獨立審查。 |
 | 需要新的行為 | `feature/api/empty-response` | 先規劃及審查測試計畫。實作後，Reviewer 在看不到計畫的情況下反推程式行為，Verifier 再與你核准的需求比對。 |
 
