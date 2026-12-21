@@ -178,12 +178,23 @@ def promptOf(state):
 	return personDecisionOf(f"Run {state['run']}, round {state.get('failed_rounds', 0)}.\n{state.get('message', '')}".rstrip(), state)
 
 
+def planLines(state):
+	"""Where the developer reads the feature plan and, when it is a second file, the reviewed test plan."""
+	plan, testPlan = state.get("plan"), state.get("test_plan")
+	if not plan:
+		return ""
+	lines = config.driverValue("driver_developer_plan_text").format(plan=plan)
+	if testPlan and testPlan != plan:
+		lines += " " + config.driverValue("driver_developer_test_plan_text").format(test_plan=testPlan)
+	return lines + "\n"
+
+
 def developerPromptOf(state):
-	"""The developer's prompt: promptOf, the project test command line (project_test_command), and the last-turn instruction
-	to write the PR description (file name from config)."""
+	"""The developer's prompt: promptOf, the plan files (planLines), the project test command line (project_test_command)
+	and the last-turn instruction to write the PR description (file name from config)."""
 	instruction = config.driverValue("driver_developer_pr_description_text")
 	testLine = project_test_command.testCommandLine(state["cwd"])
-	return f"{promptOf(state)}\n{testLine}\n{instruction.format(file=config.driverValue('driver_pr_description_file'))}"
+	return f"{promptOf(state)}\n{planLines(state)}{testLine}\n{instruction.format(file=config.driverValue('driver_pr_description_file'))}"
 
 
 def developerNode(role):
@@ -562,7 +573,8 @@ def implementationUpdate(state, data, result, resume):
 		"coverage_workers", "coverage_measured", "coverage_reason", "coverage_command_hint", "tests_passed", "checked_head",
 		"crap_report", "commit", "commit_status", "sessions", "upgraded", "report", "implementation_head")
 	update = {key: result[key] for key in keys if key in result}
-	retries = result["failed_rounds"] - data["failed_rounds"] - int(not resume)
+	localRounds = result.get("qa_rounds", 0) + result.get("developer_rounds", 0)
+	retries = result["failed_rounds"] - data["failed_rounds"] - int(not resume) - localRounds
 	continuation = result if stop else {"outcome": result["outcome"], "failed_rounds": result["failed_rounds"]}
 	return {**update, "implementation_state": continuation, "person_decision": "", "review_head": None,
 		merge_checks.PERSON_REVIEW_KEY: None, "failed_rounds": state.get("failed_rounds", 0) + retries,

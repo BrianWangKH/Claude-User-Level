@@ -33,7 +33,7 @@ import tempfile
 from dataclasses import dataclass, field
 
 from driver import adapter, agent_report, code_reviewer_node, config, flow_judge_node, git, investigator_node, qa_node
-from driver import qa_planner_node, report_json_schema, scripted_model, spec_reviewer_node, topic_tmp, verifier_node
+from driver import spec_planner_node, report_json_schema, scripted_model, spec_reviewer_node, topic_tmp, verifier_node
 
 
 class RehearsalError(Exception):
@@ -172,7 +172,7 @@ def roleParsers():
 	for a body role). '' when the parser accepts the report; else its reason."""
 	judgeKind = config.driverValue("driver_rehearsal_llm_judge_kind")
 	return {
-		"qa-planner": lambda report: verdictReason(qa_planner_node, qa_planner_node.verdictOf(report)),
+		"spec-planner": lambda report: verdictReason(spec_planner_node, spec_planner_node.verdictOf(report)),
 		"spec-reviewer": lambda report: verdictReason(spec_reviewer_node, spec_reviewer_node.verdictOf(report)),
 		"qa": lambda report: verdictReason(qa_node, qa_node.qaVerdictOf(report)),
 		"hot-fix-worker": statusReason,

@@ -37,8 +37,8 @@ OLD_COMMAND = COMMAND
 CEILINGS = ("rules", "hook_ceilings_seconds")  # homeconfig: the registry's outer timeouts per gate key
 EVENT_ORDER = ("PreToolUse", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PostToolUse", "SessionStart", "Stop")
 
-LEGACY_REPORT_ROLES = ("qa-planner", "spec-reviewer", "qa", "developer", "code-reviewer", "flow-judge")
-REPORT_ROLES = (*LEGACY_REPORT_ROLES, "hot-fix-worker")  # report-schema.json
+LEGACY_REPORT_ROLES = ("qa-planner", "spec-reviewer", "qa", "developer", "code-reviewer", "flow-judge")  # as registered then
+REPORT_ROLES = ("spec-planner", *LEGACY_REPORT_ROLES[1:], "hot-fix-worker")  # report-schema.json
 DISPATCH = ("Agent", "Task", "SendMessage")
 PLAN_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "Agent", "Skill")
 REPO_CHECK = "python3 ~/.claude/scripts/repo-check.py --hook"

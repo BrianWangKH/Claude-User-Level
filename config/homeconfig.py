@@ -342,20 +342,31 @@ def _validated(override, base, at, problems):
 		if k.startswith("_"):
 			continue
 		parts = at + (k,)
-		if not isinstance(base, dict) or k not in base:
-			new = renamedKey(parts)
-			problems.append({"key": ".".join(parts), "why": f"renamed to {new}" if new else "no such key in home.json"})
+		if at == ("driver", "driver_runtime_profiles") and k in base and isinstance(v, dict):
+			# Names are supplied per installation. The driver validates references and capabilities before launch.
+			out[k] = copy.deepcopy(v)
+		elif not isinstance(base, dict) or k not in base:
+			problems.append(_unknownKey(parts))
 		elif isinstance(v, dict) and isinstance(base[k], dict):
 			inner = _validated(v, base[k], parts, problems)
 			if inner:  # nothing valid inside: local sets nothing there
 				out[k] = inner
 		else:
-			why = _invalid(v, base[k]) or _aboveCeiling(parts, v)
-			if why:
-				problems.append({"key": ".".join(parts), "why": why})
-			else:
-				out[k] = v
+			_setLeaf(out, k, v, base[k], parts, problems)
 	return out
+
+
+def _unknownKey(parts):
+	new = renamedKey(parts)
+	return {"key": ".".join(parts), "why": f"renamed to {new}" if new else "no such key in home.json"}
+
+
+def _setLeaf(out, k, v, base, parts, problems):
+	why = _invalid(v, base) or _aboveCeiling(parts, v)
+	if why:
+		problems.append({"key": ".".join(parts), "why": why})
+	else:
+		out[k] = v
 
 
 def problems():

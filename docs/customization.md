@@ -65,3 +65,63 @@ These values are in USD and feed role invocations. Do not interpret them as a ca
 ### Change executors
 
 A different CLI needs an adapter for invocation, reports and permission enforcement. Test those boundaries before entrusting it with a worktree.
+
+## Route QA and development through OpenCode V2
+
+Claude remains the default. For an opt-in Linux builder, install the native OpenCode V2 executable. The sandbox mounts that file alone, so a package manager shim that needs other files will fail. Use bubblewrap with user namespaces, Landlock ABI 3 or newer, system Python 3 and libseccomp.so.2. The driver refuses to run the builder if isolation fails.
+
+Add the following entries to the existing `driver` object in your private `config/local.json`. Preserve unrelated settings. The runtime catalog replaces the default catalog as a unit. This example runs QA against an unauthenticated local service and sends developer work to a company gateway. Replace the paths, endpoints, model IDs and limits with values from your deployment.
+
+```json
+{
+  "driver_opencode_command": "/opt/opencode/bin/opencode",
+  "driver_runtime_profiles": {
+    "providers": {
+      "local": {
+        "protocol": "openai-compatible",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "auth": {"type": "none"}
+      },
+      "office": {
+        "protocol": "openai-compatible",
+        "base_url": "https://gateway.example.org/v1",
+        "auth": {"type": "api_key", "env": "COMPANY_AI_API_KEY"}
+      }
+    },
+    "models": {
+      "coder": {
+        "provider": "local", "id": "qwen3-coder:30b",
+        "context_size": 32768, "max_output": 4096,
+        "capabilities": {"tools": true, "reasoning": false}
+      },
+      "flash": {
+        "provider": "office", "id": "gemini-flash", "display_name": "Office Flash",
+        "context_size": 128000, "max_output": 8192,
+        "capabilities": {"tools": true, "reasoning": true},
+        "efforts": ["low", "medium", "high"], "default_effort": "medium"
+      }
+    },
+    "profiles": {
+      "local-builder": {"runtime": "opencode", "model": "coder", "max_rounds": 10},
+      "office-builder": {"runtime": "opencode", "model": "flash", "effort": "high"}
+    },
+    "roles": {"qa": "local-builder", "developer": "office-builder"}
+  }
+}
+```
+
+Only assign models that support streaming Chat Completions, tool calls and JSON reports. The proxy appends `/chat/completions` to the base URL and requests streaming usage. An explicit profile effort overrides the model default. Include `none` only if your endpoint accepts it as `reasoning_effort`. Omit effort settings for providers that manage reasoning themselves. Verify the provider's interpretation and billing separately. Role timeouts apply, but this adapter cannot enforce a dollar cap at the gateway.
+
+The driver reads the named environment variable and adds Bearer authentication on the host. Keep the key out of files and prompts. Use HTTPS except for unauthenticated loopback. The selected service receives project content. Enforce offline operation at the service if required.
+
+The builder receives the project’s root `CLAUDE.md` alongside role instructions, without the global one. A reply that is not a valid report is asked for once more in the same session. It can run `ruff` when the host has it, inspect the current checkout with Git and use the installed `related-tests` and `suite-log.py` helpers. The sandbox holds a read-only copy of the Git objects reachable from HEAD, the integration target and the index, so other branches and stashes stay outside it. A private ref maps `origin/<current branch>` to the recorded integration target for test selection. The host retains control of commits. The builder sees an empty MCP configuration.
+
+Install uv and populate the offline wheels before assigning Python tests. Each attempt uses a private uv cache and private shared memory. Tests requiring nested namespaces, network access or additional host tools must run separately in the driver’s gates. The inference proxy accepts text and client function calls only. It drops extra request options, keeps Gemini's tool-call thought signature, and rejects server-side tool declarations. A rejected request fails the role and names the field.
+
+Each attempt starts a private server with a fresh temporary home. The driver retains only the OpenCode database for the same run, role, checkout and provider model. Repairs and CHECKPOINT continuations use the recorded session when available. The server checks that the session exists before resuming. Run cleanup removes the database. A failed launch cannot switch models.
+
+Inference request limits are off by default. To opt in, add `"max_requests": 50` to an OpenCode profile. Choose a positive integer. Each assigned role has its own allowance per run, even when roles share a profile. Tool rounds, retries and resumed sessions consume the same allowance. The proxy reserves a request before connecting upstream, so failed connections count. Once exhausted, the driver reports the limit without forwarding another request. Omit the field to disable the limit.
+
+A failed gate or a refused commit sends the work back to its role, and the run stops for you once the role reaches its round limit. An OpenCode profile can raise that limit for its own role with `"max_rounds": 10`. The count restarts each time implementation is entered, and these rounds do not use up the limit shared with review, mutation and merge returns. Without the field, the role keeps the shared limits.
+
+The linked checkout appears at `/work` alongside a private temporary home and system tools under `/usr`. The Git pointer and existing plans are read-only. The common Git directory, host home and shared package caches are absent. Try a disposable topic to verify that your project can run its tests in this environment.

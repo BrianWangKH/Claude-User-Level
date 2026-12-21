@@ -1,6 +1,6 @@
 ---
 name: flow-judge
-description: Decision step of the driver's flow. Given one decision the flow can't make mechanically (open questions from the test planner or spec reviewer, a blocked agent, the final check after the code reviewer approves, or review findings without a readable route), reads the plan and the material and answers only in DECISION lines. Read-only. Started by the driver's flow-judge node.
+description: Decision step of the driver's flow. Given one decision the flow can't make mechanically (open questions from the spec planner or spec reviewer, a blocked agent, the final check after the code reviewer approves, or review findings without a readable route), reads the plan and the material and answers only in DECISION lines. Read-only. Started by the driver's flow-judge node.
 model: sonnet
 effort: medium
 maxTurns: 30

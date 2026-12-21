@@ -63,7 +63,7 @@ const DEFAULTS: Config = {
   "hold_seconds": 5,
   "idle_verb": "thinking",
   "colors": {
-    "qa-planner": "#33cccc",
+    "spec-planner": "#33cccc",
     "spec-reviewer": "#4a7dff",
     "qa": "#33cc66",
     "developer": "#ddbb22",
