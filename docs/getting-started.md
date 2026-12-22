@@ -67,6 +67,8 @@ Have the planner record the agreed plan in `plans/topics/empty-response.md`. The
 
 ## 3. Start and observe
 
+This example launches one fix. For a multi-task request, use the [local Epic command](../ARCHITECTURE.md#run-a-local-epic) instead of the conversation commands below.
+
 Type each command in the Claude Code conversation in the main checkout.
 
 ```text

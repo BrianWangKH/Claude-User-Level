@@ -14,7 +14,9 @@ The harness has to run code that an agent just wrote. A test can execute arbitra
 
 Claude Code uses its native sandbox for Bash and permissions for built-in tools. Keep `permissions.blockReadsOutsideWorkingDirectories` and `permissions.blockWritesOutsideWorkingDirectories` enabled in the home settings. The built-in Read, Write and Edit tools rely on file permissions outside the Bash sandbox. Review additional working directories before granting access to shared scratch space.
 
-The driver supplies role-specific restrictions and scratch locations. There is no second driver-imposed Landlock layer around Claude Code. An alternate executor must establish its own equivalent enforcement.
+The driver supplies role-specific restrictions and scratch locations. There is no second driver-imposed Landlock layer around Claude Code.
+
+For [OpenCode QA and development](customization.md#route-qa-and-development-through-opencode-v2), the [driver launcher](../driver/opencode_sandbox.py) creates a separate bubblewrap environment. The [child](../driver/opencode_child.py) applies Landlock and seccomp before starting OpenCode. A Unix socket connects the sandbox to a host inference proxy. The host holds the gateway key and restricts the model and request fields. A process inside the sandbox can still submit allowed inference requests. Configure a request limit if needed. It counts requests and cannot cap the price of a request.
 
 Gate commands have a different path. For the shared launcher, bubblewrap establishes the filesystem and network view before an optional pinned Landlock launcher further restricts the child. Native lint and red checks have their own requirements. See [launcher details](../ARCHITECTURE.md#optional-landlock-gate-profile).
 

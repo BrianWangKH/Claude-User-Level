@@ -81,8 +81,14 @@ def appendLines(path, lines):
 			handle.write(line + "\n")
 
 
-def makeTodoNode():
-	"""The todo node: appends the confirmed todo items, then deletes the topic's plan. Writes todo_status and message."""
+def _removeConsumedPlan(mainDir, topic):
+	plan = planPathOf(mainDir, topic)
+	if os.path.lexists(plan):
+		os.remove(plan)
+
+
+def makeTodoNode(*, removePlan=True):
+	"""The todo node: appends the confirmed todo items, then deletes the main plan only when this run consumed it. Writes todo_status and message."""
 
 	def node(state):
 		topic = state.get("topic") or state.get("branch")
@@ -91,9 +97,8 @@ def makeTodoNode():
 			if not isinstance(topic, str) or not topic.strip() or not isinstance(mainDir, str) or not mainDir.strip():
 				raise TodoError("no topic (or branch) or main_dir in the state")
 			appendLines(todoPathOf(mainDir), linesOf(state.get("followup_items") or [], topic))
-			plan = planPathOf(mainDir, topic)
-			if os.path.lexists(plan):
-				os.remove(plan)
+			if removePlan:
+				_removeConsumedPlan(mainDir, topic)
 		except (OSError, TodoError) as error:
 			return {"todo_status": ERROR, "message": f"{config.driverValue('driver_todo_write_reason')}: {error}"}
 		return {"todo_status": WRITTEN, "message": overruledTextOf(state.get("followup_items") or [])}

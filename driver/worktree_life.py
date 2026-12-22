@@ -47,19 +47,24 @@ def specPath(mainDir, topic):
 	return os.path.join(mainDir, config.driverValue("driver_verify_spec_dir"), f"{topic}.json")
 
 
-def copyPlan(mainDir, cwd, topic):
-	"""Copies the main topic plan <main>/plans/topics/<topic>.md (plan_branch.planFileOf) to <cwd>/plans/<topic>.md: the worktree's
-	copy stays at driver_create_worktree_plan_dir, the path the create node printed and the roles read."""
+def copyPlan(mainDir, cwd, topic, epicPlan=None):
+	"""Deliver the approved Epic text or the standalone topic file to the same fingerprinted worktree path."""
 	directory = config.driverValue("driver_create_worktree_plan_dir")
 	name = f"{topic}.md"
 	source = plan_branch.planFileOf(mainDir, topic)
-	if not os.path.isfile(source):
+	if epicPlan is None and not os.path.isfile(source):
 		raise PlanError(f"{config.driverValue('driver_plan_source_reason')}: {source} is missing")
 	try:
-		with open(source, "rb") as handle:
-			text = handle.read()
+		if epicPlan is None:
+			with open(source, "rb") as handle:
+				text = handle.read()
+		else:
+			text = epicPlan.encode("utf-8")
+		destination = os.path.join(cwd, directory, name)
+		if os.path.realpath(destination) != os.path.join(os.path.realpath(cwd), directory, name):
+			raise PlanError(f"refusing a redirected worktree plan: {destination}")
 		os.makedirs(os.path.join(cwd, directory), exist_ok=True)
-		with open(os.path.join(cwd, directory, name), "wb") as handle:
+		with open(destination, "wb") as handle:
 			handle.write(text)
 	except OSError as error:
 		raise PlanError(f"{config.driverValue('driver_plan_setup_reason')}: copy of {source}: {error}") from error
@@ -81,12 +86,12 @@ def plannedFlags(mainDir, topic):
 	return True, bool(spec.get(config.driverValue("driver_verifier_section_key")))
 
 
-def makePlanNode():
+def makePlanNode(epicPlan=None):
 	"""The plan node: writes plan_status (ok or error), verify_planned, verifier_planned and message."""
 
 	def node(state):
 		try:
-			plan, fingerprint = copyPlan(state["main_dir"], state["cwd"], state["topic"])
+			plan, fingerprint = copyPlan(state["main_dir"], state["cwd"], state["topic"], epicPlan)
 			verify, verifier = plannedFlags(state["main_dir"], state["topic"])
 		except PlanError as error:
 			return {"plan_status": PLAN_ERROR, "message": str(error)}

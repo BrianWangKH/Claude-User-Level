@@ -180,7 +180,7 @@ class ScriptedGate:
 		return self.queue.pop(0) if len(self.queue) > 1 else self.queue[0]
 
 
-READ_ONLY_ROLES = ("spec-planner", "spec-reviewer", "code-reviewer", "flow-judge", "verifier")  # their change files are removed
+READ_ONLY_ROLES = ("epic-pm", "epic-reviewer", "spec-planner", "spec-reviewer", "code-reviewer", "flow-judge", "verifier")  # their change files are removed
 
 
 class RehearsalModel(FakeAdapter):
@@ -207,7 +207,7 @@ class RehearsalModel(FakeAdapter):
 
 	def roleFiles(self, role, cwd, number, skipEdit):
 		if role == "spec-planner" and not skipEdit:
-			topic = self.ws.scenario.topics[0]
+			topic = os.path.basename(cwd)
 			writeText(cwd, os.path.join("plans", "tests", topic + ".md"), "# Test plan\n")
 		if role == "code-reviewer" and self.ws.scenario.branchType == "feature":
 			with open(specFileOf(self.ws), "w", encoding="utf-8") as handle:

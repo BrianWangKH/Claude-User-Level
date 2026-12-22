@@ -120,6 +120,11 @@ def schemaFor(role, schemaFile=None):
 	driver_mutants_roles also gets the optional mutants field (mutantsSchema) beside its header fields."""
 	path = schemaFile if schemaFile is not None else defaultSchemaPath()
 	out = build(loadSchema(path), role)
+	if out is not None and role == "epic-pm":
+		from driver.epic_plan import tasksSchema
+		out["properties"]["tasks"] = tasksSchema()
+		out["allOf"] = [{"if": {"properties": {STATUS: {"const": STATUS_DONE}}, "required": [STATUS]},
+			"then": {"required": ["tasks"]}}]
 	if out is not None and role in config.driverValue("driver_mutants_roles"):
 		out["properties"][config.driverValue("driver_mutants_field")] = mutantsSchema()
 	return out

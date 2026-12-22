@@ -21,6 +21,55 @@ flowchart TD
 
 The parent selects the repair scope and review policy. The child owns the checks required to return a completed implementation. This division lets a feature and a minor fix share the same QA boundary without giving their reviewers the same information.
 
+### How an Epic coordinates Features
+
+```mermaid
+flowchart TD
+    Goal["Original request"] --> PM["PM plans remaining work"]
+    PM --> Review["Epic Reviewer checks scope and dependencies"]
+    Review -->|Revise| PM
+    Review -->|Approved| Child["Run next Feature against current Epic tip"]
+    Child --> Merge["Verify merge parents and new tip"]
+    Merge -->|More tasks| Child
+    Merge -->|Last task| Accept["Review integrated outcome against request"]
+    Accept -->|Gap| PM
+    Accept -->|Ready| Owner["You inspect the reviewed commit"]
+    Owner -->|REVISE| PM
+    Owner -->|APPROVE| Done["Accepted on Epic branch"]
+```
+
+The [planning graph](driver/epic_flow.py) sends unresolved planning questions to the Flow Judge. If the existing agreement cannot settle a question, the run pauses for you. The [parent graph](driver/epic_tasks.py) also routes acceptance questions through the judge. Only you can give final approval. A revision adds work on top of verified merges, so completed topics stay in the history.
+
+### Run a local Epic
+
+An Epic coordinates several Feature tasks on one local integration branch. In the main checkout, select local integration, check out `epic/reports` and write the request in `plans/topics/reports.md`. Keep that branch checked out and the request unchanged through acceptance. Use the [project setup checks](docs/getting-started.md#1-establish-the-project-baseline) first. In Bash, set the absolute path to your project and define this helper using the default installed wheel directory.
+
+```bash
+project=/path/to/project
+run_epic() (
+    cd "$HOME/.claude" || exit 1
+    uv run --offline --no-project --with-requirements deps/requirements.txt \
+        --find-links "$HOME/.cache/claude-wheels" python -m driver.epic_run --main "$project" "$@"
+)
+run_epic start reports
+```
+
+Keep the printed run ID. In a shell with the same helper, substitute that ID for `RUN_ID` and choose the command for the current state.
+
+```sh
+run_epic status RUN_ID
+run_epic answer RUN_ID "Use JSON"
+run_epic resume RUN_ID
+# Only to retire a stopped run permanently, instead of resuming it
+run_epic abandon RUN_ID
+```
+
+Start prints the run ID and runs in the foreground. Use `answer` for a pending question or `resume` after a process interruption. The PM proposes independently reviewable tasks. An Epic Reviewer checks their scope and dependencies. For each task a Sonnet Spec Planner works against the latest integrated code, skipping the standalone spec review. The Feature gates, blind review and verification still run. The next task starts only after the driver verifies the merge parents.
+
+If an external commit invalidates the pinned branch tip, inspect the branch and any unfinished worktrees. Use `abandon` only if you want to retire the stopped run. This permanently disables answers and resumes for that run and permits a new start. It preserves the checkpoint, history, branches and worktrees. Reconcile any remaining work before starting again.
+
+At final acceptance, the reviewer checks the integrated result against the original request. Reply with `REVISE Show totals` to request follow-up work or `APPROVE` to accept the reviewed commit. Approval leaves the Epic branch in place. You control integration into the main branch.
+
 ### Inspect a run after cleanup
 
 Run these commands from the installed root. The first lists recorded runs, newest update first.
@@ -36,6 +85,8 @@ The [Reports API](driver/execution_report.py) reads versioned `<run-id>.history.
 
 JSON summaries are arrays. The graph lists visits in start order, including retries. Parent times include nested work, so adding all node times double counts it. Timing pairs graph event timestamps by node and task ID within each invocation. Parallel visits may overlap. Usage is captured when the graph returns or raises. During resume, `usage_as_of` identifies the most recent snapshot. Missing usage is null. USD covers priced usage only. Compare runs on the same task and revision before drawing cost conclusions.
 
+Epic reports list distinct Feature runs in `child_runs`. Each child identifies its Epic in `parent_run_id`. The Epic's own usage stays separate from `combined_usage.known_total`, which includes available child usage once per run. Check `combined_usage.missing_runs` before comparing costs. A missing child report leaves a partial total. When a child pauses for a decision, its history records `interrupt` with `needs_decision` in `waiting_for`. Answer through the Epic run ID. The question text stays out of history.
+
 Listing skips unreadable histories and names each file on stderr. Readers ignore an incomplete final line. The next writer removes that fragment before appending.
 
 
@@ -43,7 +94,7 @@ Listing skips unreadable histories and names each file on stderr. Readers ignore
 
 | Question | Start here | What to follow |
 |---|---|---|
-| How is a plan interpreted? | [Branch parser](driver/plan_branch.py) and [run entry](driver/minor_fix_run.py) | The topic name and branch select a graph. The entry handles all four workflows. |
+| How is a plan interpreted? | [Branch parser](driver/plan_branch.py) and [run entry](driver/minor_fix_run.py) | The topic name and branch select a graph. This entry handles the four standalone workflows. [Epic commands](driver/epic_run.py) coordinate multiple Features. |
 | Who decides the next step? | [Shared parent wiring](driver/minor_fix.py) and [feature routes](driver/feature_flow.py) | Parent decisions, review, interruption and integration |
 | Who can change a file? | [Role limits](driver/role_limits.py) and [guard](driver/role_guard.py) | Restrictions at launch and comparisons after a role returns |
 | What did the checks examine? | [Change sources](driver/change_source.py) and [commit node](driver/commit_node.py) | Test-only inputs, whole-topic inputs and pending edits |
@@ -71,7 +122,7 @@ Hook command bridge --------------------------> LangGraph driver
 
 `wt` is a thin control interface. `wt launch` asks the driver to create the branch and worktree from the plan; the driver advances the graph from its checkpoint. `wt status` reads driver run state. `wt resume` resumes or answers a waiting run, and `wt stop` stops the run. Queue operations are helper code around driver launches and merge ordering.
 
-The driver defines four workflows in Python, [minor and planned fixes](driver/minor_fix.py), [hot fix](driver/hot_fix.py) and [feature flow](driver/feature_flow.py). They define role order, gate placement, retry and repair routes, and points where a person must decide. The interactive `feature-flow` skill continues to guide conversation-based development outside a driver run.
+The driver defines four standalone workflows in Python, [minor and planned fixes](driver/minor_fix.py), [hot fix](driver/hot_fix.py) and [feature flow](driver/feature_flow.py). They define role order, gate placement, retry and repair routes, and points where a person must decide. The interactive `feature-flow` skill continues to guide conversation-based development outside a driver run.
 
 Minor fix, planned fix and feature flow delegate implementation to the [implementation subgraph](driver/implementation.py). A round can request QA, development, or both. QA edits tests. The driver checks and commits those test changes. Every route checks the topic again, including changes already committed. A CRAP block returns to QA with any pending implementation still uncommitted. After the checks pass, the driver commits any remaining implementation. The parent runs mutation on the committed change. The minor-fix reviewer sees the original request. A merge conflict keeps its combined index until the merge commit.
 

@@ -72,9 +72,11 @@ def roleBudgets(overrides=None):
 	return result
 
 
-def validateSnapshot(snapshot, *, beforeHotFix=False):
+def validateSnapshot(snapshot, *, beforeHotFix=False, beforeEpic=False):
 	"""Validate a fully resolved run snapshot without consulting budget defaults or per-role config."""
 	roles = config.driverValue("driver_agent_roles")
+	if beforeEpic:
+		roles = [role for role in roles if role not in ("epic-pm", "epic-reviewer")]
 	if beforeHotFix:
 		roles = [role for role in roles if role != "hot-fix-worker"]
 	if not isinstance(snapshot, dict) or set(snapshot) != set(roles):

@@ -21,8 +21,10 @@ def record(root, document, progressPath, timestamp=None, taskId=None):
 	run = document["thread"]
 	event = document["event"]
 	row = {key: document[key] for key in ("topic", "node", "next", "rounds", "judge_calls", "outcome", "event")}
-	row.update(task_id=taskId, version=VERSION, run_id=run, thread_id=run, parent_run_id=None,
+	row.update(task_id=taskId, version=VERSION, run_id=run, thread_id=run, parent_run_id=document.get("parent_run_id"),
 		ts=time.time() if timestamp is None else timestamp)
+	if document.get("child_run"):
+		row["child_run"] = document["child_run"]
 	if progressPath and event in ("end", "interrupt", "error"):
 		summary = run_cost.collect(run_cost.readProgress(progressPath), run)
 		if summary["sessions"]:
@@ -107,7 +109,32 @@ class Reports:
 		result["updated_at"] = last["ts"]
 		result["metrics"] = metrics(rows)
 		result["graph"] = graph(rows)
+		children = list(dict.fromkeys(row["child_run"] for row in rows if row.get("child_run")))
+		if children:
+			result["child_runs"] = children
+			result["combined_usage"] = self.combinedUsage(run, children, result["metrics"]["usage"])
 		return result
+
+	def combinedUsage(self, run, children, own):
+		total = run_cost.emptyTotal()
+		missing = []
+		for key in [run, *children]:
+			usage = own
+			if key != run:
+				try:
+					rows = self.get_events(key)
+					usage = metrics(rows)["usage"] if rows[-1].get("parent_run_id") == run else None
+				except (ValueError, OSError, KeyError, TypeError):
+					usage = None
+			if not usage:
+				missing.append(key)
+				continue
+			for field in total:
+				if field == "tokens":
+					run_cost.addTokens(total[field], usage["total"][field])
+				else:
+					total[field] += usage["total"][field]
+		return {"known_total": total if total["sessions"] else None, "missing_runs": missing}
 
 	def list_runs(self):
 		items = []
@@ -147,6 +174,13 @@ def render(report):
 	lines = [f"{report['run_id']}  {report['topic']}  {report['event']}  {report['outcome'] or '-'}"]
 	if report["waiting_for"]:
 		lines.append("Waiting for: " + ", ".join(report["waiting_for"]))
+	if report.get("child_runs"):
+		lines.append("Feature runs: " + ", ".join(report["child_runs"]))
+		combined = report["combined_usage"]
+		if combined["known_total"]:
+			lines.append(f"Combined priced USD {combined['known_total']['usd']:.4f}")
+		if combined["missing_runs"]:
+			lines.append("Usage unavailable for: " + ", ".join(combined["missing_runs"]))
 	if "metrics" not in report:
 		return lines
 	data = report["metrics"]

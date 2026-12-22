@@ -288,10 +288,12 @@ def graphKindOf(branch):
 	return kind
 
 
-PLANNED_PARENT_VERSION = "planned-fix-v1"
-HOT_PARENT_VERSION = "hot-fix-v1"
-FEATURE_PARENT_VERSION = "feature-flow-v3"
-MINOR_PARENT_VERSION = "minor-fix-v3"
+PLANNED_PARENT_VERSION = "planned-fix-v2"
+HOT_PARENT_VERSION = "hot-fix-v2"
+FEATURE_PARENT_VERSION = "feature-flow-v4"
+MINOR_PARENT_VERSION = "minor-fix-v4"
+PRE_EPIC = {"planned-fix-v1": PLANNED_FIX_KIND, "hot-fix-v1": HOT_FIX_KIND,
+	"feature-flow-v3": FEATURE_FLOW_KIND, "minor-fix-v3": MINOR_FIX_KIND}
 PRE_WORKER = {"feature-flow-v2": FEATURE_FLOW_KIND, "minor-fix-v2": MINOR_FIX_KIND}
 
 
@@ -307,6 +309,8 @@ def graphVersion(runDir):
 def runGraphKind(runDir):
 	"""The v2 parents have the same node names but predate the hot fix budget slot."""
 	kind = graphVersion(runDir)
+	if kind in PRE_EPIC:
+		return PRE_EPIC[kind]
 	if kind in PRE_WORKER:
 		return PRE_WORKER[kind]
 	if kind == PLANNED_PARENT_VERSION:
@@ -360,9 +364,8 @@ def writeBudgetSnapshot(runDir, conversation):
 
 def snapshotForRun(run, snapshot):
 	"""Validate the exact role set recorded by the graph that started the run."""
-	if graphVersion(runDirOf(run)) in PRE_WORKER:
-		return validateSnapshot(snapshot, beforeHotFix=True)
-	return validateSnapshot(snapshot)
+	version = graphVersion(runDirOf(run))
+	return validateSnapshot(snapshot, beforeHotFix=version in PRE_WORKER, beforeEpic=version in PRE_EPIC or version in PRE_WORKER)
 
 
 def runBudgets(run, mainDir, topic):
@@ -461,12 +464,30 @@ def errorText(error):
 	return None if not error else f"{type(error).__name__}: {error}"
 
 
+def addEpicStatus(document, snapshot):
+	if snapshot.values.get("epic"):
+		document["child_run"] = snapshot.values.get("child_run")
+		if snapshot.interrupts:
+			document["next"] = ["needs_decision"]
+			document["message"] = snapshot.interrupts[0].value["message"]
+
+
+def recordEvent(document, progressPath, task):
+	try:
+		task = task or {}
+		timestamp = task.get("timestamp")
+		if timestamp:
+			timestamp = datetime.datetime.fromisoformat(timestamp).timestamp()
+		taskId = (task.get("payload") or {}).get("id")
+		execution_report.record(stateDir(), document, progressPath, timestamp, taskId)
+	except Exception as error:  # Reporting must never change a graph decision or prevent cleanup.
+		print(f"warning: execution history not written: {error}", file=sys.stderr)
+
+
 def statusWriter(graph, cfg, run, progressPath=None):
 	"""The run's status writer: note(node, event) rewrites its status file from the graph's checkpoint (state values, unfinished
 	nodes). A write that fails is reported and dropped: the run goes on, and the checkpoint keeps the state."""
 	def note(node, event, task=None):
-		task = task or {}
-		timestamp = task.get("timestamp")
 		historyNode = node
 		if event == config.driverValue("driver_progress_node_end_event"):
 			node = None
@@ -479,19 +500,14 @@ def statusWriter(graph, cfg, run, progressPath=None):
 			node = None
 		document = run_status.snapshotDocument(run, dict(snapshot.values), waiting, node, event)
 		document["merge_held"] = mergeHeld(snapshot.values)
+		addEpicStatus(document, snapshot)
 		try:
 			run_status.writeFile(runDirOf(run), document)
 		except OSError as error:
 			print(f"warning: run status file not written: {error}", file=sys.stderr)
 
 		if progressPath:
-			try:
-				if timestamp:
-					timestamp = datetime.datetime.fromisoformat(timestamp).timestamp()
-				taskId = (task.get("payload") or {}).get("id")
-				execution_report.record(stateDir(), dict(document, node=historyNode), progressPath, timestamp, taskId)
-			except Exception as error:  # Reporting must never change a graph decision or prevent cleanup.
-				print(f"warning: execution history not written: {error}", file=sys.stderr)
+			recordEvent(dict(document, node=historyNode), progressPath, task)
 
 	return note
 
@@ -501,7 +517,18 @@ def runTracked(graph, inputValue, cfg, commonDir, worktree, run):
 	runGraph(graph, inputValue, cfg, sink, run, statusWriter(graph, cfg, run, adapter.progressPathIn(commonDir, worktree)))
 
 
-def runGraph(graph, inputValue, cfg, sink, run, writeStatus=None):
+def stopEvent(error, nestedState):
+	if isinstance(error, KeyboardInterrupt):
+		return "interrupt"
+	if nestedState is not None:
+		from langgraph.errors import GraphInterrupt
+		if isinstance(error, GraphInterrupt):
+			nestedState["waiting_for_decision"] = True
+			return "interrupt"
+	return "error"
+
+
+def runGraph(graph, inputValue, cfg, sink, run, writeStatus=None, *, nestedState=None):
 	"""Runs the graph until it stops (the end, an interrupt, or an error). Each node's start and end go to the progress file:
 	LangGraph's debug stream gives both (a task, then its result), so the graph itself is unchanged. writeStatus(node, event)
 	(statusWriter) rewrites the status file at the start, at each node's start and end, and at the stop, interrupt, end or error."""
@@ -529,10 +556,19 @@ def runGraph(graph, inputValue, cfg, sink, run, writeStatus=None):
 	token = run_status.CHILD_PROGRESS.set(progress)
 	try:
 		# Nested graphs inherit both the saver and durability. Persist the guard before its role can write.
+		if nestedState is not None:
+			result = inputValue
+			for kind, value in graph.stream(inputValue, stream_mode=["debug", "values"]):
+				if kind == "values":
+					result = value
+					nestedState.update(value)
+				else:
+					progress(value)
+			return result
 		for chunk in graph.stream(inputValue, cfg, stream_mode="debug", durability="sync" if graph.checkpointer else None):
 			progress(chunk)
 	except BaseException as error:
-		event = "interrupt" if isinstance(error, KeyboardInterrupt) else "error"
+		event = stopEvent(error, nestedState)
 		raise
 	finally:
 		run_status.CHILD_PROGRESS.reset(token)

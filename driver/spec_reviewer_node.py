@@ -27,28 +27,28 @@ TEST_PLAN_KEY = "test_plan"  # the state key holding the test plan path, plans/t
 PLAN_KEY = "plan"  # the state key holding the feature plan path, plans/<topic>.md, relative to the worktree
 
 
-def verdictOf(report):
+def verdictOf(report, role="spec-reviewer"):
 	"""(outcome, message) of a spec-reviewer report. message: the Q lines on questions, the body on findings, the body or
 	reason on blocked or error, "" on approved."""
 	status = statusOf(report)
 	if status == STATUS_BLOCKED:
-		return BLOCKED, bodyOf(report).strip() or "spec-reviewer report is STATUS: BLOCKED"
+		return BLOCKED, bodyOf(report).strip() or f"{role} report is STATUS: BLOCKED"
 	if status is None:
-		return ERROR, "spec-reviewer report has no STATUS"
+		return ERROR, f"{role} report has no STATUS"
 	if status != STATUS_DONE:
-		return ERROR, f"spec-reviewer report STATUS {status} is not DONE or BLOCKED"
+		return ERROR, f"{role} report STATUS {status} is not DONE or BLOCKED"
 	verdict = report.get("VERDICT")
 	if verdict not in (VERDICT_APPROVE, VERDICT_CHANGES_REQUESTED):
-		return ERROR, "spec-reviewer report has no VERDICT APPROVE or CHANGES REQUESTED"
+		return ERROR, f"{role} report has no VERDICT APPROVE or CHANGES REQUESTED"
 	questions = questionTextOf(report)
 	if questions is None:
-		return ERROR, "spec-reviewer report has no valid QUESTIONS line matching its Q lines"
+		return ERROR, f"{role} report has no valid QUESTIONS line matching its Q lines"
 	if questions:
 		return QUESTIONS, questions
 	if verdict == VERDICT_CHANGES_REQUESTED:
 		findings = bodyOf(report).strip()
 		if not findings:
-			return ERROR, "spec-reviewer VERDICT CHANGES REQUESTED with no findings text"
+			return ERROR, f"{role} VERDICT CHANGES REQUESTED with no findings text"
 		return FINDINGS, findings
 	return APPROVED, ""
 
