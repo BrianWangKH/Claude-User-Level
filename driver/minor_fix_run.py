@@ -479,7 +479,7 @@ def recordEvent(document, progressPath, task):
 		if timestamp:
 			timestamp = datetime.datetime.fromisoformat(timestamp).timestamp()
 		taskId = (task.get("payload") or {}).get("id")
-		execution_report.record(stateDir(), document, progressPath, timestamp, taskId)
+		execution_report.record(stateDir(), document, progressPath, timestamp, taskId, payload=task.get("payload"))
 	except Exception as error:  # Reporting must never change a graph decision or prevent cleanup.
 		print(f"warning: execution history not written: {error}", file=sys.stderr)
 
@@ -528,6 +528,12 @@ def stopEvent(error, nestedState):
 	return "error"
 
 
+def invocationKind(value):
+	if getattr(value, "resume", None) is not None:
+		return "answer"
+	return "resume" if value is None else "start"
+
+
 def runGraph(graph, inputValue, cfg, sink, run, writeStatus=None, *, nestedState=None):
 	"""Runs the graph until it stops (the end, an interrupt, or an error). Each node's start and end go to the progress file:
 	LangGraph's debug stream gives both (a task, then its result), so the graph itself is unchanged. writeStatus(node, event)
@@ -535,7 +541,7 @@ def runGraph(graph, inputValue, cfg, sink, run, writeStatus=None, *, nestedState
 	note = writeStatus or (lambda node, event, task=None: None)
 	startEvent = config.driverValue("driver_progress_node_start_event")
 	endEvent = config.driverValue("driver_progress_node_end_event")
-	note(None, "start")
+	note(None, "start", {"payload": {"invocation": invocationKind(inputValue)}})
 	event = "end"
 	active = None
 

@@ -79,6 +79,7 @@ python3 -m driver.execution_report
 python3 -m driver.execution_report RUN_ID
 python3 -m driver.execution_report RUN_ID --events
 python3 -m driver.execution_report RUN_ID OTHER_RUN_ID --json
+python3 -m driver.execution_report RUN_ID --reprice claude-opus-5-5 --json
 ```
 
 The [Reports API](driver/execution_report.py) reads versioned `<run-id>.history.jsonl` files in the driver state directory. They survive successful cleanup until manually removed. Each row records selected status facts without the prompt, response or raw failure text. Recording starts with new executions and resumes. It cannot reconstruct deleted runs. Use live status to check process liveness. An end event can also mean the graph returned while waiting for input. Check the pending nodes and outcome.
@@ -89,6 +90,22 @@ Epic reports list distinct Feature runs in `child_runs`. Each child identifies i
 
 Listing skips unreadable histories and names each file on stderr. Readers ignore an incomplete final line. The next writer removes that fragment before appending.
 
+
+### Interpret the measurements
+
+Start with the Epic's `tasks` summary. If four Features started and three have complete reports, a first pass on two of those three means two observed successes and one unknown result. Use the reported denominators when comparing runs. The parent records its own planning and acceptance separately. After Epic approval, `priced_usd_per_completed_task` divides combined priced usage, including planning and repairs, by completed Features. Missing histories, missing usage or unpriced messages leave the unit cost null. Costs based on partial process output are lower bounds.
+
+| Question | Where to look | Interpretation |
+|---|---|---|
+| What blocked the change? | `metrics.advanced.checks` and `--events` | Each completed check has a status. Look up the task ID and node for the attempt. Sequential gates include individual durations. A worktree digest identifies the checked changes before commit. |
+| Did the tests detect mutations? | `mutations` inside `advanced` | The score divides caught by caught plus survived. Invalid and timed-out results are counted separately. Repeated evaluations can include reused results. |
+| Did a role need repair? | `repairs`, `repeat_visits`, `repair_overrides` | A repair route, a repeat visit and an explicit model override measure different things. A role can resume without changing models. |
+| Where was judgment needed? | `judge_outcomes`, `invocations`, `human_decisions` | Judge outcomes describe routing. Answers include routine approvals. Epic decisions distinguish approval from revision. Time between a decision pause and the next invocation includes time away from the keyboard. |
+| Which models ran? | `attempts` | Each process records its runtime. Model IDs come from usage events. Effort describes the configured level. A missing model leaves the attempt unattributed. |
+
+A first pass requires an approved, finished Feature with a recorded code review, no unsuccessful checks, no repair or repeat builder visits and no interruption or decision pause. An explicit skip remains visible. The Haiku subset also requires observed Haiku models for both QA and development. Task acceptance and final Epic approval are separate milestones. Older histories without these measurements return null for `advanced`.
+
+Use `--reprice` to hold observed token counts fixed and compare the recorded mix, replacing QA and development only, and replacing every role. Choose a model from `prices.models` in [home defaults](config/home.json). The JSON includes the rate table used at analysis time. Missing history, unknown rates, missing cache-write lifetimes or message totals that disagree with session totals leave the comparison unavailable. This estimate cannot predict how many tokens a single model would use or how much a subscription would cost.
 
 ## Trace a request
 

@@ -547,6 +547,16 @@ def implementationInput(state, previous):
 	return data
 
 
+def streamChild(child, data):
+	progress = run_status.CHILD_PROGRESS.get()
+	for kind, value in child.stream(data, stream_mode=["debug", "values"]):
+		if kind == "values":
+			result = value
+		elif progress:
+			progress(value)
+	return result
+
+
 def implementationNode(child):
 	"""Keep the child's private continuation separate from parent review and retry counters."""
 	def run(state):
@@ -557,12 +567,7 @@ def implementationNode(child):
 		else:
 			data = implementationInput(state, previous)
 		# Stream locally so the parent executes the child on the signal-handling thread.
-		progress = run_status.CHILD_PROGRESS.get()
-		for kind, value in child.stream(data, stream_mode=["debug", "values"]):
-			if kind == "values":
-				result = value
-			elif progress:
-				progress(value)
+		result = streamChild(child, data)
 		return implementationUpdate(state, data, result, bool(resume))
 	return run
 

@@ -13,6 +13,7 @@ from driver.budgets import roleBudgets
 
 
 class EpicState(TypedDict, total=False):
+	flow_judge_outcome: str
 	run: str
 	cwd: str
 	plan: str
@@ -101,8 +102,10 @@ def decisionNode(judge):
 	def run(state):
 		update = questions(state)
 		if update["flow_judge_outcome"] == flow_judge_node.CLEAR:
-			return recordDecision(state, "Flow Judge", update["judge_answers"])
-		return stop(state["message"] + "\n" + update["message"] + "\n" + textOf(update.get("report", {})))
+			result = recordDecision(state, "Flow Judge", update["judge_answers"])
+		else:
+			result = stop(state["message"] + "\n" + update["message"] + "\n" + textOf(update.get("report", {})))
+		return {**result, "flow_judge_outcome": update["flow_judge_outcome"]}
 	return run
 
 

@@ -22,6 +22,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import time
 
 from driver import adapter, config, git
@@ -69,6 +70,10 @@ def priceUsage(usage, prices):
 		writes1 = int(split.get("ephemeral_1h_input_tokens") or 0)
 	else:
 		writes5, writes1 = tokens["cache_write"], 0
+	return priceTokens(tokens, prices, writes5, writes1)
+
+
+def priceTokens(tokens, prices, writes5, writes1):
 	rates = (
 		(tokens["input"], "input_usd_per_mtok"),
 		(tokens["output"], "output_usd_per_mtok"),
@@ -119,6 +124,7 @@ def _segments(records, run):
 			continue
 		if record.get("event") == sessionStart:
 			segments.append({"role": record.get("role", ""), "resume": record.get("resume") or "", "started": ts,
+				"runtime": record.get("runtime"), "effort": record.get("effort"), "repair_override": record.get("repair_override"),
 				"records": []})
 		elif record.get("event") in ROLE_EVENTS and segments:
 			segments[-1]["records"].append(record)
@@ -323,3 +329,58 @@ def recordRun(state, now=time.time):
 	rows = renderRows(summary, run, topic, branch, date)
 	writeRun(mainDir, run, topic, branch, date, summary, rows)
 	return summary["total"]
+
+
+def modelId(value):
+	"""A model label, never a URL, absolute path or free-form diagnostic."""
+	if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:+-]*(?:/[A-Za-z0-9][A-Za-z0-9._:+-]*)?", value):
+		return value
+	return "unknown"
+
+
+def observedTokens(index, segment, seen):
+	models = {}
+	key = _sessionKey(index, segment)
+	for record in segment["records"]:
+		message = (key, record.get("message_id"))
+		if record["event"] != "usage" or message in seen:
+			continue
+		seen.add(message)
+		model = modelId(record.get("model"))
+		usage = record.get("usage") or {}
+		counts = models.setdefault(model, {**emptyTokens(), "writes_1h": 0, "writes_unknown": 0})
+		tokens = tokensOf(usage)
+		addTokens(counts, tokens)
+		split = usage.get(_value("driver_cost_cache_write_split_key")) or {}
+		writes = int(split.get("ephemeral_1h_input_tokens") or 0)
+		counts["writes_1h"] += writes
+		counts["writes_unknown"] += abs(tokens["cache_write"] - writes - int(split.get("ephemeral_5m_input_tokens") or 0))
+	return models
+
+
+def attempts(records, run):
+	"""Process metadata and observed message usage. Keep cumulative session totals separate."""
+	rows = []
+	seen = set()
+	for index, segment in enumerate(_segments(records, run)):
+		models = observedTokens(index, segment, seen)
+		rows.append(attemptDetails(segment, models))
+	return rows
+
+
+def hasUsage(segment, models):
+	results = [r for r in segment["records"] if r["event"] == "result"]
+	if results:
+		return isinstance(results[-1].get("total_cost_usd"), (int, float))
+	return bool(models)
+
+
+def attemptDetails(segment, models):
+	effort = segment["effort"]
+	runtime = segment["runtime"]
+	override = segment["repair_override"]
+	return {"role": segment["role"], "resumed": bool(segment["resume"]), "models": models,
+		"usage_observed": hasUsage(segment, models),
+		"runtime": runtime if runtime in ("claude", "opencode") else None,
+		"effort": effort if effort in ("none", "low", "medium", "high", "xhigh", "max") else None,
+		"repair_override": override if isinstance(override, bool) else None}

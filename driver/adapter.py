@@ -334,11 +334,12 @@ class ProgressRecorder:
 		self.seenMessages = set()
 		self.seenTools = set()
 
-	def begin(self, resumeSession):
+	def begin(self, resumeSession, *, effort=None, override=False, runtime="claude"):
 		"""The record that opens one role process (its resume id, "" for a fresh run): run_cost.py cuts the progress file
 		into processes with it. A recording failure is dropped, as in feed."""
 		try:
-			self.emit({"event": config.driverValue("driver_progress_session_start_event"), "resume": resumeSession or ""})
+			self.emit({"event": config.driverValue("driver_progress_session_start_event"), "resume": resumeSession or "",
+				"effort": effort, "repair_override": override, "runtime": runtime})
 		except Exception:  # noqa: BLE001 - a recording failure never changes the role's result
 			pass
 
@@ -580,6 +581,23 @@ def agentPath(role, cwd):
 	return path
 
 
+def agentEffort(role, cwd):
+	"""Record only a declared effort level. Missing metadata must not affect a launch."""
+	try:
+		with open(agentPath(role, cwd), encoding="utf-8") as handle:
+			if next(handle, "").strip() != "---":
+				return None
+			for line in handle:
+				if line.strip() == "---":
+					break
+				if line.startswith("effort:"):
+					value = line.partition(":")[2].strip()
+					return value if value in ("low", "medium", "high", "xhigh", "max") else None
+	except (OSError, UnicodeError, RolePromptError):
+		return None
+	return None
+
+
 def frontmatterSkills(text, path):
 	"""The skill names of an agent file's frontmatter block list (driver_agent_skills_key), in order; [] when the file has no
 	frontmatter. A skills value in another form (an inline list, an unclosed block) is an error: never read as no skills."""
@@ -748,8 +766,7 @@ class RoleRunner:
 		recorder = self.recorderFor(role, cwd)
 		if recorder is not None:
 			executorExtra["onLine"] = recorder.feed
-		if recorder is not None:
-			recorder.begin(resumeSession)  # the process's own start record, before it runs (run_cost.py splits on it)
+			recorder.begin(resumeSession, effort=agentEffort(role, cwd), override=bool(repairModelArgs(upgraded)))
 		completed = self.executor(argv, cwd, self.timeoutOf(role), limits.preexec, **executorExtra)
 		return self.cli.normalize(role, completed.returncode, completed.stdout, completed.stderr)
 

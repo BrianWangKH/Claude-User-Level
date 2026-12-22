@@ -10,9 +10,11 @@ from langgraph.graph import END, START, StateGraph
 from driver import config, epic_flow, feature_flow, flow_judge_node, git, merge_git, minor_fix_run, nodes, plan_branch, spec_reviewer_node
 from driver.budgets import roleBudgets
 from driver.run_status import validateRunId
+from driver.minor_fix import streamChild
 
 
 class EpicRun(TypedDict, total=False):
+	flow_judge_outcome: str
 	epic: bool
 	topic: str
 	run: str
@@ -125,7 +127,7 @@ def planningNode(runner, evidenceDir):
 		context.update(decisions=state.get("decisions", []), findings=state.get("findings", ""))
 		planning = epic_flow.buildPlanningGraph(runner, os.path.join(evidenceDir, "planning", state["tip"]),
 			None, completedTopics=completed, budgets=state["role_budgets"])
-		result = planning.invoke(context)
+		result = streamChild(planning, context)
 		if result.get("outcome") != "approved" or not result.get("plans"):
 			raise ValueError("Epic planning did not approve a task batch")
 		return {"plans": {**state.get("plans", {}), **result["plans"]}, "decisions": result.get("decisions", []),
@@ -180,8 +182,8 @@ def acceptanceQuestions(runner, evidenceDir):
 		update = epic_flow.decisionNode(judge)({**state, "planning_rounds": count + 1,
 			"protected_plan": os.path.join(state["cwd"], state["plan"])})
 		if update["outcome"] == "needs-decision":
-			return {"outcome": "needs-decision", "message": update["message"]}
-		return {"outcome": "retry", "decisions": update["decisions"], "questions": count + 1}
+			return {key: update[key] for key in ("outcome", "message", "flow_judge_outcome")}
+		return {**update, "outcome": "retry", "questions": count + 1}
 	return run
 
 
