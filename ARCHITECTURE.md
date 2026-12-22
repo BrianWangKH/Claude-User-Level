@@ -21,6 +21,24 @@ flowchart TD
 
 The parent selects the repair scope and review policy. The child owns the checks required to return a completed implementation. This division lets a feature and a minor fix share the same QA boundary without giving their reviewers the same information.
 
+### Inspect a run after cleanup
+
+Run these commands from the installed root. The first lists recorded runs, newest update first.
+
+```sh
+python3 -m driver.execution_report
+python3 -m driver.execution_report RUN_ID
+python3 -m driver.execution_report RUN_ID --events
+python3 -m driver.execution_report RUN_ID OTHER_RUN_ID --json
+```
+
+The [Reports API](driver/execution_report.py) reads versioned `<run-id>.history.jsonl` files in the driver state directory. They survive successful cleanup until manually removed. Each row records selected status facts without the prompt, response or raw failure text. Recording starts with new executions and resumes. It cannot reconstruct deleted runs. Use live status to check process liveness. An end event can also mean the graph returned while waiting for input. Check the pending nodes and outcome.
+
+JSON summaries are arrays. The graph lists visits in start order, including retries. Parent times include nested work, so adding all node times double counts it. Timing pairs graph event timestamps by node and task ID within each invocation. Parallel visits may overlap. Usage is captured when the graph returns or raises. During resume, `usage_as_of` identifies the most recent snapshot. Missing usage is null. USD covers priced usage only. Compare runs on the same task and revision before drawing cost conclusions.
+
+Listing skips unreadable histories and names each file on stderr. Readers ignore an incomplete final line. The next writer removes that fragment before appending.
+
+
 ## Trace a request
 
 | Question | Start here | What to follow |
