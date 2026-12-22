@@ -924,7 +924,7 @@ def buildTopicGraph(adapter, evidenceDir, checkpointer, coverageScanner, crapJud
 		budgets=None, securityScanner=None, redScanner=None, mutationScanner=None, reviewMutantScanner=None,
 		createRunner=None, mergeOriginRunner=None, mergeRunner=None, factsRunner=None, localRunner=None, finishRunner=None,
 		baseRefOf=None, flowModeOf=None, flowMode=None, fetch=None, committedSource=None, clock=None, mergeQueue=None,
-		*, feature=False, hot=False, planned=False, inferredSpecPath=None, verifyScanner=None):
+		*, feature=False, hot=False, planned=False, inferredSpecPath=None, verifyScanner=None, epicPlan=None):
 	"""Build one parent with shared worktree lifecycle and explicit flow-specific review routes."""
 	values = roleBudgets(budgets)
 	mergeSource = committedSource or change_source.CommittedSource(lambda cwd: merge_origin_node.mergedRefOf(cwd, baseRefOf))
@@ -952,10 +952,10 @@ def buildTopicGraph(adapter, evidenceDir, checkpointer, coverageScanner, crapJud
 		coverageScanner, crapJudge, staticScanner, securityScanner, redScanner, hot)
 	addReview(addNode, queued, adapter, evidenceDir, values, baseRef, inferredSpecPath, mutationScanner, reviewMutantScanner)
 	addWorktree(addNode, queued, leaving, createRunner, mergeOriginRunner, mergeRunner, factsRunner, localRunner,
-		finishRunner, baseRef, baseRefOf, flowModeOf, flowMode, fetch, hot)
+		finishRunner, baseRef, baseRefOf, flowModeOf, flowMode, fetch, hot, epicPlan)
 	addDecisions(addNode, leaving, judgeRunner, feature, maxFollowUpCalls, clock)
 	if feature or planned:
-		feature_flow.addPlanning(graph, addNode, adapter, evidenceDir, values, judgeRunner, feature)
+		feature_flow.addPlanning(graph, addNode, adapter, evidenceDir, values, judgeRunner, feature, epicPlan is not None)
 	if feature:
 		feature_flow.addFeatureNodes(graph, addNode, adapter, evidenceDir, values, judgeRunner, leaving, verifyScanner)
 	else:
@@ -1034,9 +1034,10 @@ def hotConflictNext(state):
 
 
 def addWorktree(addNode, queued, leaving, createRunner, mergeOriginRunner, mergeRunner, factsRunner, localRunner,
-		finishRunner, baseRef, baseRefOf, flowModeOf, flowMode, fetch, hot):
+		finishRunner, baseRef, baseRefOf, flowModeOf, flowMode, fetch, hot, epicPlan):
 	addNode("create_worktree", create_worktree_node.makeCreateWorktreeNode(createRunner, fetch, flowMode))
-	addNode("plan_setup", worktree_life.makePlanNode())
+	addNode("plan_setup", worktree_life.makePlanNode(epicPlan))
+	addNode("todo_write", todo_node.makeTodoNode(removePlan=epicPlan is None))
 	addNode("merge_origin", queued(worktree_life.mergedHeadStage(worktree_life.mergeOriginStage(
 		merge_origin_node.makeMergeOriginNode(mergeOriginRunner or git.git, baseRefOf, fetch, flowMode)))))
 	addNode("conflict_route", queued(worktree_life.conflictStage(merge_origin_node.makeConflictRouteNode(baseRef))))
@@ -1136,5 +1137,4 @@ def addDecisions(addNode, leaving, judgeRunner, feature, maxFollowUpCalls, clock
 	addNode("judge", leaving(judgeNode(judgeRunner, maxJudgeCalls)))
 	addNode("judge_route", leaving(judgeRouteNode(judgeRunner, maxRouteCalls, clock, routeCounter)))
 	addNode("review_followups", consumesDecision(followUpNode(judgeRunner, maxFollowUpCalls, clock)))
-	addNode("todo_write", todo_node.makeTodoNode())
 	addNode("needs_decision", leaving(decisionNodeOf(interruptNode("needs-decision"))))

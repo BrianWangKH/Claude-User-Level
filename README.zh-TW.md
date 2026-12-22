@@ -2,7 +2,9 @@
 
 **在有限的推理預算下，讓 Claude Code 持續開發與驗證軟體的工程框架。**
 
-既然 Driver 已經知道每個任務的進度，為什麼還要花 token 讓一個 Agent 去問另一個？看到回歸測試通過時，又怎麼知道它真的抓得到原本的錯誤？
+作者與維護者 [BrianWangKH](https://github.com/BrianWangKH) · [MIT License](LICENSE)
+
+定好需求後，你可以讓多個任務各自推進。回來時，先看哪些決定需要你、哪些測試抓到了原本的錯誤，以及最後交付的行為是否符合約定。
 
 Claude Home 把每個定案的任務放在獨立的 Git worktree。LangGraph Driver 把工程判斷交給模型，透過程式執行檢查、記錄進度、分派返工和控制合併。你也可以選擇互動式開發。
 
@@ -36,6 +38,9 @@ flowchart TD
 | 修正目標明確，涉及多個案例 | `plannedfix/api/empty-response` | Spec Planner 整理測試案例和必須維持的行為，再由 QA 與 Developer 分工。Reviewer 對照原始需求審查。 |
 | 能重現症狀，還要調查原因 | `hotfix/api/empty-response` | 一位 Opus Worker 在同一份上下文裡調查、寫測試和修正，之後仍有獨立審查。 |
 | 需要新的行為 | `feature/api/empty-response` | 先規劃及審查測試計畫。實作後，Reviewer 在看不到計畫的情況下反推程式行為，Verifier 再與你核准的需求比對。 |
+| 一個目標需要多次可獨立審查的改動 | `epic/reports` | [Epic](ARCHITECTURE.md#run-a-local-epic) 依序執行 Feature，逐次合併到本機 Epic 分支。你驗收整體成果後，再決定如何整合到主分支。 |
+
+上圖是單一任務的流程。Epic 由終端機啟動，使用獨立的[父圖與驗收流程](docs/workflows.md#when-to-use-an-epic)。
 
 Hot Fix 以較高的模型成本減少交接次數。它保留 Mutation 與獨立審查，但**不會自動執行 Red Check**。審查時請確認有證據顯示新測試在原始程式上會失敗。
 

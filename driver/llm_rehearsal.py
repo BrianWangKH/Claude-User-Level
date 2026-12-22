@@ -172,6 +172,8 @@ def roleParsers():
 	for a body role). '' when the parser accepts the report; else its reason."""
 	judgeKind = config.driverValue("driver_rehearsal_llm_judge_kind")
 	return {
+		"epic-pm": statusReason,
+		"epic-reviewer": lambda report: verdictReason(spec_reviewer_node, spec_reviewer_node.verdictOf(report)),
 		"spec-planner": lambda report: verdictReason(spec_planner_node, spec_planner_node.verdictOf(report)),
 		"spec-reviewer": lambda report: verdictReason(spec_reviewer_node, spec_reviewer_node.verdictOf(report)),
 		"qa": lambda report: verdictReason(qa_node, qa_node.qaVerdictOf(report)),

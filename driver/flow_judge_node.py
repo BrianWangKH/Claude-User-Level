@@ -264,3 +264,16 @@ def settle(pending, labels, answers, repeated, clock, noAnswer, calls):
 		return {"followup_items": decided, "followup_judge_calls": calls, "followup_outcome": MUST_FIX,
 			"message": "\n".join(musts)}
 	return {"followup_items": decided, "followup_judge_calls": calls, "followup_outcome": CLEAR, "message": ""}
+
+
+def questionsNode(judge):
+	def run(state):
+		update = judge({**state, "decision_kind": "questions", "failed_rounds": state["planning_rounds"]})
+		if update.get("flow_judge_outcome") != CLEAR:
+			return update
+		lines = decisionsOf(textOf(update["report"]))
+		expected = sorted(line.partition(":")[0] for line in state["message"].splitlines())
+		if sorted(line.split()[1] for line in lines) != expected:
+			return {**update, "flow_judge_outcome": "error", "message": "missing or duplicate question answers"}
+		return {**update, "judge_answers": "\n".join("- " + line.partition(" ")[2] for line in lines)}
+	return run

@@ -13,7 +13,7 @@ Keep reusable engineering practices in the home. Put facts that can change betwe
 
 ## Check the driver language
 
-All four workflows read `driver.driver_minor_fix_coverage_language` from [home defaults](../config/home.json). Despite its name, the setting selects the language for coverage, mutation and applicable red checks. It defaults to `python`. The home defines Python, Go and Rust profiles.
+The four standalone workflows and the Features inside an Epic read `driver.driver_minor_fix_coverage_language` from [home defaults](../config/home.json). Despite its name, the setting selects the language for coverage, mutation and applicable red checks. It defaults to `python`. The home defines Python, Go and Rust profiles.
 
 The [driver reader](../driver/config.py) takes this value directly from home.json. A machine-local override does not change it. The [run entry](../driver/minor_fix_run.py) rejects an unknown profile. A recognized name alone does not establish that the commands exercise your project.
 

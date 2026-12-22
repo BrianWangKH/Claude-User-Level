@@ -24,6 +24,12 @@ For a judged function with cyclomatic complexity C and coverage fraction f, the 
 
 The gate also checks unexecuted changed lines and handles missing measurements separately. A low function score cannot excuse every missed change. The split implementation graph returns a CRAP block to QA before paying for mutation and review. If repair needs a design change, surface it.
 
+## Check the agreement at two scales
+
+In a Feature, the blind reviewer infers behavior from the change without seeing the plan. The Verifier compares that account with the plan. Agreement can still miss a case both descriptions omit.
+
+An Epic adds a final check across merged Features. Pick one example that crosses a task boundary, such as a value produced by one task and exported by another. Inspect the result against the original requirement before approving the reviewed commit.
+
 ## Read the whole report
 
 Mutation plans sample changes on executed lines. A survivor can reveal a missing assertion or a behaviorally equivalent change. Inspect the case before deciding what to repair. Passing the sample says nothing about unsampled changes.

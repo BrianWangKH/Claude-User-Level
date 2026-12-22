@@ -226,12 +226,12 @@ def runAttempt(adapter, role, prompt, budgetUsd, state, resumeId):
 	return adapter.runRole(role, prompt, budgetUsd, state["cwd"], **options)
 
 
-def roleNode(role, adapter, evidenceDir, budgetUsd, promptOf, effect=None, identityOf=None):
+def roleNode(role, adapter, evidenceDir, budgetUsd, promptOf, effect=None, identityOf=None, *, resumeCheckpoints=False):
 	attempt = roleAttempt(role, adapter, evidenceDir, budgetUsd, promptOf, effect, identityOf)
 
 	def run(state):
 		update = attempt(state)
-		if role == "flow-judge" or not state.get("feature_flow"):
+		if role == "flow-judge" or not (resumeCheckpoints or state.get("feature_flow")):
 			return update
 		for index in range(config.homeValue("budget", "flow_checkpoint_resumes_max")):
 			if update.get("report", {}).get("STATUS") != "CHECKPOINT" or not update.get("sessions"):

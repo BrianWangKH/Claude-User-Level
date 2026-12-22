@@ -2,7 +2,9 @@
 
 **An engineering harness for Claude Code on a limited inference budget.**
 
-Why spend tokens asking one agent to check on another when the driver already knows what is running? And when a regression test passes, how do you know it would have caught the original bug?
+Created and maintained by [BrianWangKH](https://github.com/BrianWangKH) · [MIT License](LICENSE)
+
+Agree on the outcome, then leave several topics running. When you return, see which decisions need you, which tests caught the original defect and whether the delivered behavior matches the agreement.
 
 Claude Home runs planned changes in separate Git worktrees. A LangGraph driver calls models for engineering decisions and uses code to run checks, record progress, route repairs and control integration. You can also work interactively.
 
@@ -34,6 +36,9 @@ The diagram shows the shared stages. [Workflow details](docs/workflows.md) cover
 | The repair is clear but spans several cases | `plannedfix/api/empty-response` | A spec planner maps cases and behavior to preserve. QA and development work separately. Review checks the original request. |
 | You can reproduce the symptom but need a diagnosis | `hotfix/api/empty-response` | One Opus worker investigates, tests and repairs in one context. An independent reviewer still checks the result. |
 | You want new behavior | `feature/api/empty-response` | A planner and reviewer check the test plan. After implementation, a reviewer infers behavior without the plan. A verifier compares that account with what you approved. |
+| One outcome needs several independently reviewable changes | `epic/reports` | [Epic](ARCHITECTURE.md#run-a-local-epic) runs Features in sequence on a local branch. You accept the combined result and control integration into the main branch. |
+
+The diagram covers one topic. Start an Epic from the terminal when you need [one acceptance decision across several topics](docs/workflows.md#when-to-use-an-epic).
 
 Hot fix trades model cost for fewer handoffs. It retains mutation and independent review, but **has no automatic red check**. Ask for evidence that the new test fails on the original code.
 

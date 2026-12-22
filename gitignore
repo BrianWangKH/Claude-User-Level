@@ -19,6 +19,7 @@ __pycache__/
 !/scripts/
 /scripts/bin/
 !/install.sh
+!/LICENSE
 !/README.md
 !/README.zh-TW.md
 !/ARCHITECTURE.md

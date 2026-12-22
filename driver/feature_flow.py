@@ -1,8 +1,10 @@
 """Feature parent. Planning and independent acceptance surround the shared implementation graph."""
 
+import copy
 import os
 
-from driver import config, flow_judge_node, minor_fix, topic_tmp, verify_gate
+from driver import config, minor_fix, topic_tmp, verify_gate
+from driver.flow_judge_node import questionsNode
 from driver.spec_planner_node import specPlannerNode
 from driver.spec_reviewer_node import specReviewerNode
 from driver.verifier_node import verifierNode
@@ -52,19 +54,6 @@ def specNode(review):
 		if update["spec_review_outcome"] == "findings":
 			update["spec_findings"] = update["message"]
 		return update
-	return run
-
-
-def questionsNode(judge):
-	def run(state):
-		update = judge({**state, "decision_kind": "questions", "failed_rounds": state["planning_rounds"]})
-		if update.get("flow_judge_outcome") != flow_judge_node.CLEAR:
-			return update
-		lines = flow_judge_node.decisionsOf(flow_judge_node.textOf(update["report"]))
-		expected = sorted(line.partition(":")[0] for line in state["message"].splitlines())
-		if sorted(line.split()[1] for line in lines) != expected:
-			return {**update, "flow_judge_outcome": "error", "message": "missing or duplicate question answers"}
-		return {**update, "judge_answers": "\n".join("- " + line.partition(" ")[2] for line in lines)}
 	return run
 
 
@@ -160,11 +149,24 @@ def verifyJudge(judge):
 	return run
 
 
-def addPlanning(graph, add, adapter, evidence, values, judge, feature):
+def epicPlannerRunner(runner):
+	"""Scope the model override to this planner, including its follow-up turns."""
+	from driver.adapter import RoleRunner
+	if not isinstance(runner, RoleRunner):
+		return runner
+	planner = copy.copy(runner)
+	planner.cli = copy.copy(runner.cli)
+	planner.cli.extraArgs = [*runner.cli.extraArgs, "--model", config.driverValue("driver_epic_spec_model")]
+	return planner
+
+
+def addPlanning(graph, add, adapter, evidence, values, judge, feature, epicTask=False):
+	if epicTask:
+		adapter = epicPlannerRunner(adapter)
 	planner = specPlannerNode(adapter, evidence, values["spec-planner"])
 	add("spec_planner", minor_fix.consumesDecision(planningNode(planner, feature)))
 	add("judge_questions", questionsNode(judge))
-	ready = "spec_review" if feature else "implementation"
+	ready = "spec_review" if feature and not epicTask else "implementation"
 	graph.add_conditional_edges("plan_setup", minor_fix.afterPlan,
 		{"implementation": "spec_planner", "judge": "needs_decision"})
 	graph.add_conditional_edges("spec_planner", lambda s: {"done": ready, "questions": "judge_questions"}.get(

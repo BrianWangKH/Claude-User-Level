@@ -696,7 +696,22 @@ def _facts(worktree, main, target, reviewedHead):
 	}
 
 
-def _merge(worktree, main, target, head, topic, run, now):
+def _checkedTargetBase(main, target, targetRef, topic, run, expectedBase):
+	if _branchOf(main) != target:
+		raise Refused(f"the main checkout is not on {target}")
+	base = _commitOf(main, targetRef)
+	if base is None:
+		raise Failed(f"{targetRef} is not a commit")
+	if expectedBase is not None and base != expectedBase:
+		raise Refused(f"{target} moved since the Epic approved this task")
+	intent = _readIntent(main, topic, run) if run is not None else None
+	if intent is not None and base != intent["base"]:
+		raise Failed(f"{target} moved past this run's merge intent and the merge can't be proven: {intent['base'][:10]} "
+			f"-> {base[:10]}; check {target} (`git log -3 {target}`), then merge with a new run")
+	return base
+
+
+def _merge(worktree, main, target, head, topic, run, now, expectedBase=None):
 	if not _isCommitId(head):
 		raise Failed(f"--head is not a full commit id: {head}")
 	if not topic:
@@ -714,15 +729,7 @@ def _merge(worktree, main, target, head, topic, run, now):
 				"another commit, so a new run is needed")
 		if branch is None:
 			raise Refused("the worktree is on no branch")
-		if _branchOf(main) != target:
-			raise Refused(f"the main checkout is not on {target}")
-		base = _commitOf(main, targetRef)
-		if base is None:
-			raise Failed(f"{targetRef} is not a commit")
-		intent = _readIntent(main, topic, run) if run is not None else None
-		if intent is not None and base != intent["base"]:
-			raise Failed(f"{target} moved past this run's merge intent and the merge can't be proven: {intent['base'][:10]} "
-				f"-> {base[:10]}; check {target} (`git log -3 {target}`), then merge with a new run")
+		base = _checkedTargetBase(main, target, targetRef, topic, run, expectedBase)
 		body = _description(worktree)
 		subject = config.driverValue("driver_local_merge_subject").replace("{branch}", branch)
 		if "\0" in subject or "\0" in body:
@@ -758,13 +765,13 @@ def runFacts(worktree, main, target, reviewedHead=None):
 	return Run(codes["done"], json.dumps(body), "")
 
 
-def runMerge(worktree, main, target, head, topic, run=None, now=None):
+def runMerge(worktree, main, target, head, topic, run=None, now=None, *, expectedBase=None):
 	"""merge-gate merge as a Run. head is the commit the checks ran on and the one merged; run (the driver's run id)
 	names the merge intent that proves a merge which crashed before its record was written. now (a datetime) is the
 	record's time; None is the current local time."""
 	codes = config.exitCodeMap("driver_merge_gate_exit_codes")
 	try:
-		merged = _merge(worktree, main, target, head, topic, run, now)
+		merged = _merge(worktree, main, target, head, topic, run, now, expectedBase)
 	except Refused as error:
 		return Run(codes["refused"], json.dumps({"status": "refused", "reason": str(error)}), "")
 	except Failed as error:

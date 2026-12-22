@@ -1,6 +1,6 @@
 # Choose a workflow
 
-A plan answers what should change. Its branch prefix selects the graph. A planning class such as logic or wiring describes the work. The class alone cannot select a graph.
+A plan answers what should change. For a standalone topic, the branch prefix selects one of the four graphs below. An [Epic](#when-to-use-an-epic) coordinates multiple Features through a separate command. A planning class such as logic or wiring describes the work. The class alone cannot select a graph.
 
 | Decision | Minor fix | Planned fix | Hot fix | Feature |
 |---|---|---|---|---|
@@ -12,6 +12,21 @@ A plan answers what should change. Its branch prefix selects the graph. A planni
 | Normal commits | Tests, then implementation | Tests, then implementation | Combined | Tests, then implementation |
 | Reviewer sees | Original request | Original request | Original request | Change without the plan |
 | Final comparison | Review against request | Review against request | Review against request | Verifier compares inferred behavior with plan |
+
+## When to use an Epic
+
+Suppose users need to download a report and get the same totals they see on screen. One Feature can be enough if the screen already exposes the calculation. If the calculation lives inside the view, an Epic can first extract it while preserving the screen, then add the download against that shared code. After the first merge the screen still works, even if the download has to wait.
+
+The Epic PM describes the outcome, dependencies and decisions each task needs. The Epic Reviewer checks whether the boundaries make sense and whether the added complexity earns its keep. Each task gets a self-contained plan. Its Spec Planner sees the actual code left by earlier merges.
+
+| Decision | Standalone Feature | Feature inside an Epic |
+|---|---|---|
+| Who reviews the plan? | Spec Reviewer checks the case plan | Epic Reviewer checks the task split up front. The child skips the separate Spec Reviewer. |
+| Who checks the implementation? | Blind code reviewer and Verifier | Same gates, blind review and verification for every task |
+| Where does the result land? | Project integration target or PR handoff | Local Epic branch, one verified merge at a time |
+| What remains after the last task? | Inspect the Feature result | Epic Reviewer checks the original outcome across tasks. You approve the exact revision or request changes. |
+
+For the report example, each task could pass in isolation while the download applies different rounding. Check the two totals on the same input at final acceptance. [Run an Epic](../ARCHITECTURE.md#run-a-local-epic) when you can keep its integration branch dedicated to that work.
 
 ## When handoffs pay for themselves
 
