@@ -1,12 +1,12 @@
 # Claude Home
 
-**An engineering harness for Claude Code on a limited inference budget.**
+**An engineering harness for autonomous development with verifiable outcomes.**
 
 Created and maintained by [BrianWangKH](https://github.com/BrianWangKH) · [MIT License](LICENSE)
 
-Agree on the outcome, then leave several topics running. When you return, see which decisions need you, which tests caught the original defect and whether the delivered behavior matches the agreement.
+Agree on the outcome, then leave several topics running. When you return, see which decisions need you, whether the regression test caught the original defect and whether the revision about to merge is the one that passed review.
 
-Claude Home runs planned changes in separate Git worktrees. A LangGraph driver calls models for engineering decisions and uses code to run checks, record progress, route repairs and control integration. You can also work interactively.
+Claude Home runs planned changes in separate Git worktrees. To reserve a limited inference budget for engineering decisions, a LangGraph driver runs checks, records progress, routes repairs and controls integration. Claude Code is the default. You can also assign QA and development to local models through [OpenCode](docs/customization.md#route-qa-and-development-through-opencode-v2).
 
 [Traditional Chinese](README.zh-TW.md) · [First topic](docs/getting-started.md) · [Architecture](ARCHITECTURE.md) · [Design history](docs/evolution.md)
 
@@ -66,6 +66,7 @@ The driver creates the worktree. To follow the run, read the current node and an
 - **Test the test.** For an applicable red check, run the new case against the unfixed code. An import error cannot prove the regression.
 - **Look beyond a coverage percentage.** Combine function complexity with coverage, then use mutation to ask whether tests notice changed behavior. [Quality checks](docs/quality.md)
 - **Protect the agreement.** Check the plan fingerprint and compare role edits with their permitted scope. [Trust boundaries](docs/security.md)
+- **Check the intended behavior.** In a Feature, a reviewer infers behavior from the change without seeing the plan. The Verifier compares that account with the agreed requirements.
 - **Check the revision.** Review and test evidence must apply to the revision being integrated. A changed merge result can require another pass.
 
 ## Work across several topics
@@ -75,6 +76,8 @@ The wt pane shows running graphs separately from planned and queued topics. Sele
 Each parallel test suite can start workers of its own. The [shared reservation ledger](docs/testing-the-harness.md#share-capacity-across-worktrees) accounts for what other suites have already claimed. This is one reason a second suite may start with fewer workers even in a separate worktree.
 
 ## Improve the next run
+
+[Read an execution report](ARCHITECTURE.md#inspect-a-run-after-cleanup) to see which checks blocked a change, how often it went back for repair and where a decision needed you. For an Epic, compare the individual Features with the overall result.
 
 If three agents each spend time finding the same fixture, put the answer where the next QA role will read it. Use [project notes](docs/customization.md) for local knowledge. Keep [shared engineering practices](docs/philosophy.md) reusable. During interactive wrap-up, review cost and friction alongside the code you shipped.
 

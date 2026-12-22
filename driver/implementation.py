@@ -6,6 +6,7 @@ Carry failed_rounds across calls: it identifies role evidence and Git trailers.
 """
 
 import os
+import time
 from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -52,6 +53,7 @@ class ImplementationState(TypedDict, total=False):
 	qa_outcome: str
 	report: dict
 	gate: dict
+	check_events: list
 	static_facts: str
 	coverage_report: str
 	coverage_missing: list
@@ -181,11 +183,17 @@ def splitRepair(state, gate, failedScope):
 
 def runChecks(state, checks, source, failedScope, success, repair=splitRepair):
 	"""Keep the coverage result for CRAP. Unrecognised outcomes always stop."""
-	update = {}
+	update = {"check_events": []}
 	with change_source.using(source):
 		for check in checks:
-			update.update(check({**state, **update}))
-			gate = update["gate"]
+			started = time.monotonic()
+			result = check({**state, **update})
+			update.update(result)
+			gate = result["gate"]
+			event = {"name": gate["name"], "status": gate["status"], "seconds": time.monotonic() - started}
+			if gate["name"] == "red-check":
+				event["cases"] = len(state.get("red_check_cases", []))
+			update["check_events"].append(event)
 			if gate["name"] == "coverage-gate" and gate["status"] == "skipped":
 				return {**update, **stop(state["next_step"], gate["message"] or "test suite was skipped", gate)}
 			if gate["status"] == "block":

@@ -151,7 +151,7 @@ class OpenCodeRunner:
 	def launch(self, runner, args, cwd, timeout, recorder, resume):
 		"""One CLI process in the sandbox, with its own progress record."""
 		if recorder:
-			recorder.begin(resume)
+			recorder.begin(resume, effort=self.profile.get("effort"), runtime="opencode")
 		onLine = (lambda line: recordProgress(recorder, self.model, line)) if recorder else None
 		return runner.executor(args, cwd, timeout, onLine=onLine)
 

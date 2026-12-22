@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from driver import config, run_cost, run_status
+from driver import config, execution_metrics, run_cost, run_status
 
 
 VERSION = 1
@@ -16,19 +16,22 @@ def historyPath(root, run):
 	return Path(root) / f"{run_status.validateRunId(run)}.history.jsonl"
 
 
-def record(root, document, progressPath, timestamp=None, taskId=None):
+def record(root, document, progressPath, timestamp=None, taskId=None, *, payload=None):
 	"""Append only selected facts. Never retain checkpoint values, messages, tool arguments or session IDs."""
 	run = document["thread"]
 	event = document["event"]
 	row = {key: document[key] for key in ("topic", "node", "next", "rounds", "judge_calls", "outcome", "event")}
 	row.update(task_id=taskId, version=VERSION, run_id=run, thread_id=run, parent_run_id=document.get("parent_run_id"),
 		ts=time.time() if timestamp is None else timestamp)
+	row.update(execution_metrics.facts(row, payload or {}))
 	if document.get("child_run"):
 		row["child_run"] = document["child_run"]
 	if progressPath and event in ("end", "interrupt", "error"):
-		summary = run_cost.collect(run_cost.readProgress(progressPath), run)
+		records = run_cost.readProgress(progressPath)
+		summary = run_cost.collect(records, run)
 		if summary["sessions"]:
 			row["usage"] = {key: summary[key] for key in ("roles", "total")}
+			row["attempts"] = run_cost.attempts(records, run)
 	line = (json.dumps(row, allow_nan=False) + "\n").encode()
 	with historyPath(root, run).open("a+b") as handle:
 		trimPartialLine(handle)
@@ -112,20 +115,25 @@ class Reports:
 		children = list(dict.fromkeys(row["child_run"] for row in rows if row.get("child_run")))
 		if children:
 			result["child_runs"] = children
-			result["combined_usage"] = self.combinedUsage(run, children, result["metrics"]["usage"])
+			usage, tasks = self.combinedUsage(run, children, result["metrics"]["usage"])
+			result.update(combined_usage=usage, tasks=tasks)
+			result["priced_usd_per_completed_task"] = execution_metrics.unitCost(result)
 		return result
 
 	def combinedUsage(self, run, children, own):
 		total = run_cost.emptyTotal()
 		missing = []
+		tasks = []
 		for key in [run, *children]:
 			usage = own
 			if key != run:
 				try:
 					rows = self.get_events(key)
-					usage = metrics(rows)["usage"] if rows[-1].get("parent_run_id") == run else None
+					child = metrics(rows) if rows[-1].get("parent_run_id") == run else {}
 				except (ValueError, OSError, KeyError, TypeError):
-					usage = None
+					child = {}
+				tasks.append(child.get("advanced"))
+				usage = child.get("usage")
 			if not usage:
 				missing.append(key)
 				continue
@@ -134,7 +142,7 @@ class Reports:
 					run_cost.addTokens(total[field], usage["total"][field])
 				else:
 					total[field] += usage["total"][field]
-		return {"known_total": total if total["sessions"] else None, "missing_runs": missing}
+		return {"known_total": total if total["sessions"] else None, "missing_runs": missing}, execution_metrics.taskSummary(tasks)
 
 	def list_runs(self):
 		items = []
@@ -160,7 +168,7 @@ class Reports:
 def metrics(rows):
 	last = rows[-1]
 	snapshot = next((row for row in reversed(rows) if "usage" in row), {})
-	return {"rounds": last["rounds"], "judge_calls": last["judge_calls"], "nodes": durations(rows),
+	return {**execution_metrics.summarize(rows, snapshot), "rounds": last["rounds"], "judge_calls": last["judge_calls"], "nodes": durations(rows),
 		"usage": snapshot.get("usage"), "usage_as_of": snapshot.get("ts")}
 
 
@@ -174,17 +182,31 @@ def render(report):
 	lines = [f"{report['run_id']}  {report['topic']}  {report['event']}  {report['outcome'] or '-'}"]
 	if report["waiting_for"]:
 		lines.append("Waiting for: " + ", ".join(report["waiting_for"]))
+	if "fixed_usage" in report:
+		fixed = report["fixed_usage"]
+		lines.append(f"Fixed usage ({fixed['target']}) USD: {execution_metrics.display(fixed['usd'])}")
+		if fixed["missing_runs"]:
+			lines.append("Cannot reprice: " + ", ".join(fixed["missing_runs"]))
 	if report.get("child_runs"):
 		lines.append("Feature runs: " + ", ".join(report["child_runs"]))
+		lines.extend(execution_metrics.taskLines(report["tasks"]))
+		unit = execution_metrics.display(report["priced_usd_per_completed_task"])
+		lines.append(f"Priced USD per completed task: {unit}")
 		combined = report["combined_usage"]
 		if combined["known_total"]:
 			lines.append(f"Combined priced USD {combined['known_total']['usd']:.4f}")
 		if combined["missing_runs"]:
 			lines.append("Usage unavailable for: " + ", ".join(combined["missing_runs"]))
+	return lines + renderMetrics(report)
+
+
+def renderMetrics(report):
+	lines = []
 	if "metrics" not in report:
 		return lines
 	data = report["metrics"]
 	lines.append(f"Failed rounds: {data['rounds']}  Judge calls: {data['judge_calls']}")
+	lines.extend(execution_metrics.lines(data))
 	for name, node in data["nodes"].items():
 		lines.append(f"{name}: {node['completed_pairs']}/{node['visits']} timed, {node['seconds']:.2f}s")
 	if not data["usage"]:
@@ -195,12 +217,42 @@ def render(report):
 	return lines
 
 
-def main():
+def comparePrices(reader, item, target):
+	prices = config.priceModels()
+	if target not in prices:
+		raise ValueError("no configured prices for " + target)
+	totals = {}
+	missing = []
+	for run in [item["run_id"], *item.get("child_runs", [])]:
+		try:
+			rows = reader.get_events(run)
+			valid = run == item["run_id"] or rows[-1].get("parent_run_id") == item["run_id"]
+			cost = execution_metrics.reprice(metrics(rows), target, prices) if valid else None
+		except (OSError, ValueError, TypeError, KeyError):
+			cost = None
+		if not cost:
+			missing.append(run)
+			continue
+		for key, value in cost.items():
+			totals[key] = totals.get(key, 0) + value
+	return {"target": target, "rates_usd_per_million": prices, "usd": totals if not missing else None,
+		"missing_runs": missing}
+
+
+def arguments():
 	parser = argparse.ArgumentParser(description="List recorded runs or inspect one or more run IDs.")
 	parser.add_argument("runs", nargs="*")
 	parser.add_argument("--json", action="store_true")
 	parser.add_argument("--events", action="store_true")
+	parser.add_argument("--reprice", metavar="MODEL", help="Compare fixed token usage at configured rates")
 	args = parser.parse_args()
+	if args.reprice and (not args.runs or args.events):
+		parser.error("--reprice needs run IDs and cannot be combined with --events")
+	return parser, args
+
+
+def main():
+	parser, args = arguments()
 	reader = Reports()
 	try:
 		if args.events:
@@ -209,6 +261,9 @@ def main():
 			print(json.dumps(reader.get_events(args.runs[0])))
 			return
 		items = reader.compare_runs(args.runs) if args.runs else reader.list_runs()
+		if args.reprice:
+			for item in items:
+				item["fixed_usage"] = comparePrices(reader, item, args.reprice)
 		if args.json:
 			print(json.dumps(items))
 		else:

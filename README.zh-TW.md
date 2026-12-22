@@ -1,12 +1,12 @@
 # Claude Home
 
-**在有限的推理預算下，讓 Claude Code 持續開發與驗證軟體的工程框架。**
+**讓 AI 自主開發，讓你在合併前看見每項改動的驗證依據。**
 
 作者與維護者 [BrianWangKH](https://github.com/BrianWangKH) · [MIT License](LICENSE)
 
-定好需求後，你可以讓多個任務各自推進。回來時，先看哪些決定需要你、哪些測試抓到了原本的錯誤，以及最後交付的行為是否符合約定。
+定好需求後，讓多個任務各自推進。回來時，你可以查看哪些決定還需要你拍板、回歸測試是否抓到原本的錯誤，以及即將合併的版本是否經過審查。
 
-Claude Home 把每個定案的任務放在獨立的 Git worktree。LangGraph Driver 把工程判斷交給模型，透過程式執行檢查、記錄進度、分派返工和控制合併。你也可以選擇互動式開發。
+Claude Home 在獨立的 Git worktree 中執行任務。為了把有限的推論預算用在工程判斷上，LangGraph Driver 負責執行檢查、記錄進度、分派返工和控制合併。預設使用 Claude Code，也可以透過 [OpenCode](docs/customization.md#route-qa-and-development-through-opencode-v2) 將 QA 與開發工作交給本地模型。
 
 [English](README.md) · [第一個任務](docs/getting-started.md) · [架構](ARCHITECTURE.md) · [設計演進](docs/evolution.md)
 
@@ -68,6 +68,7 @@ Driver 會建立 worktree。透過狀態查詢或選用的 wt 面板，就能看
 - **驗證測試本身。** 適用 Red Check 時，在尚未修正的程式上執行新案例。匯入失敗不能證明測試抓到了缺陷。
 - **評估覆蓋率背後的意義。** 將函式複雜度和覆蓋率一起考慮，再透過 Mutation 檢查測試能否辨識行為變化。[品質檢查](docs/quality.md)
 - **保護定案內容。** 比對計畫指紋，檢查角色的實際修改是否符合其職責範圍。[信任邊界](docs/security.md)
+- **核對需求。** Feature 的審查者看不到計畫，必須從改動反推程式行為。Verifier 再把這份描述與定案需求比對，找出落差。
 - **核對版本。** 審查與測試證據必須適用於要整合的版本。合併結果改變後可能需要重新驗證。
 
 ## 同時處理多個任務
@@ -77,6 +78,8 @@ wt 面板會把執行中的圖和待辦、排隊中的任務分開顯示。選�
 每套平行測試都可能啟動多個測試行程。[共用資源登記表](docs/testing-the-harness.md#share-capacity-across-worktrees)會計入其他套件已預約的資源。因此即使在不同 worktree，第二套測試也可能分到較少的行程。
 
 ## 讓下一次開發更順利
+
+從[執行報告](ARCHITECTURE.md#inspect-a-run-after-cleanup)查看哪些檢查擋下了改動、哪些工作需要返工，以及流程在哪裡等你決定。執行 Epic 時，也可以對照各個 Feature 與整體結果。
 
 若三位 Agent 都花時間尋找同一份測試資料，就把位置記在下一位 QA 會讀到的地方。將專案知識放入[角色筆記](docs/customization.md)，讓[通用工程方法](docs/philosophy.md)能跨專案重用。互動式收尾時，除了檢視交付成果，也回顧成本和過程中耗費時間的環節。
 
