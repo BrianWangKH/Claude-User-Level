@@ -48,6 +48,7 @@ resume and stop refuse with "has no run"), and a start makes a new life.
 """
 
 import argparse
+import datetime
 import contextlib
 import fcntl
 import hashlib
@@ -64,7 +65,7 @@ import time
 
 # The graph library (langgraph, and the modules that import it) is imported only inside the commands that run the graph, so
 # status and stop load none of it: they read the run status file (run_status) and the progress file.
-from driver import (adapter, config, coverage_gate, crap_gate, finish_worktree_node, git, merge_queue, plan_branch, run_control,
+from driver import (adapter, config, coverage_gate, crap_gate, execution_report, finish_worktree_node, git, merge_queue, plan_branch, run_control,
 	run_status, todo_node, topic_tmp)
 from driver.budgets import fromConversation, roleBudgets, validateSnapshot
 from driver.run_status import WAITING_NODES, validateRunId
@@ -460,10 +461,15 @@ def errorText(error):
 	return None if not error else f"{type(error).__name__}: {error}"
 
 
-def statusWriter(graph, cfg, run):
+def statusWriter(graph, cfg, run, progressPath=None):
 	"""The run's status writer: note(node, event) rewrites its status file from the graph's checkpoint (state values, unfinished
 	nodes). A write that fails is reported and dropped: the run goes on, and the checkpoint keeps the state."""
-	def note(node, event):
+	def note(node, event, task=None):
+		task = task or {}
+		timestamp = task.get("timestamp")
+		historyNode = node
+		if event == config.driverValue("driver_progress_node_end_event"):
+			node = None
 		snapshot = graph.get_state(cfg)
 		waiting = list(snapshot.next)
 		if event == "interrupt":
@@ -478,14 +484,28 @@ def statusWriter(graph, cfg, run):
 		except OSError as error:
 			print(f"warning: run status file not written: {error}", file=sys.stderr)
 
+		if progressPath:
+			try:
+				if timestamp:
+					timestamp = datetime.datetime.fromisoformat(timestamp).timestamp()
+				taskId = (task.get("payload") or {}).get("id")
+				execution_report.record(stateDir(), dict(document, node=historyNode), progressPath, timestamp, taskId)
+			except Exception as error:  # Reporting must never change a graph decision or prevent cleanup.
+				print(f"warning: execution history not written: {error}", file=sys.stderr)
+
 	return note
+
+
+def runTracked(graph, inputValue, cfg, commonDir, worktree, run):
+	sink = progressSink(commonDir, worktree)
+	runGraph(graph, inputValue, cfg, sink, run, statusWriter(graph, cfg, run, adapter.progressPathIn(commonDir, worktree)))
 
 
 def runGraph(graph, inputValue, cfg, sink, run, writeStatus=None):
 	"""Runs the graph until it stops (the end, an interrupt, or an error). Each node's start and end go to the progress file:
 	LangGraph's debug stream gives both (a task, then its result), so the graph itself is unchanged. writeStatus(node, event)
 	(statusWriter) rewrites the status file at the start, at each node's start and end, and at the stop, interrupt, end or error."""
-	note = writeStatus or (lambda node, event: None)
+	note = writeStatus or (lambda node, event, task=None: None)
 	startEvent = config.driverValue("driver_progress_node_start_event")
 	endEvent = config.driverValue("driver_progress_node_end_event")
 	note(None, "start")
@@ -499,12 +519,12 @@ def runGraph(graph, inputValue, cfg, sink, run, writeStatus=None):
 		if kind == "task":
 			active = payload.get("name")
 			emit(sink, run, startEvent, node=active)
-			note(active, startEvent)
+			note(active, startEvent, chunk)
 		elif kind == "task_result":
 			emit(sink, run, endEvent, node=payload.get("name"), interrupted=bool(payload.get("interrupts")),
 				error=errorText(payload.get("error")))
 			active = None
-			note(None, endEvent)
+			note(payload.get("name"), endEvent, chunk)
 
 	token = run_status.CHILD_PROGRESS.set(progress)
 	try:
@@ -780,8 +800,7 @@ def merge(args):
 			cfg = threadOf(run)
 			run_control.recordRunStart(runDirOf(run), run, topic, worktree, logPathOf(topic))
 			with recordingGroups(run):
-				runGraph(graph, Command(resume=minor_fix.REVIEW_APPROVAL), cfg, progressSink(commonDir, worktree), run,
-					statusWriter(graph, cfg, run))
+				runTracked(graph, Command(resume=minor_fix.REVIEW_APPROVAL), cfg, commonDir, worktree, run)
 			return finishUp(graph, cfg, saver, commonDir, topic, worktree, run)
 
 
@@ -853,7 +872,7 @@ def start(args):
 		if args.target:
 			state["target"] = args.target
 		with recordingGroups(run):
-			runGraph(graph, state, cfg, progressSink(commonDir, worktree), run, statusWriter(graph, cfg, run))
+			runTracked(graph, state, cfg, commonDir, worktree, run)
 		return finishUp(graph, cfg, saver, commonDir, topic, worktree, run)
 
 
@@ -875,8 +894,7 @@ def answer(args):
 			graph, cfg = answerableGraph(saver, run, mainRootOf(commonDir), topic)
 			run_control.recordRunStart(runDirOf(run), run, topic, worktree, logPathOf(topic))
 			with recordingGroups(run):
-				runGraph(graph, Command(resume=args.decision), cfg, progressSink(commonDir, worktree), run,
-					statusWriter(graph, cfg, run))
+				runTracked(graph, Command(resume=args.decision), cfg, commonDir, worktree, run)
 			return finishUp(graph, cfg, saver, commonDir, topic, worktree, run)
 
 
@@ -944,7 +962,7 @@ def resume(args):
 			graph, cfg = resumableGraph(saver, run, mainRootOf(commonDir), topic)
 			run_control.recordRunStart(runDirOf(run), run, topic, worktree, logPathOf(topic))
 			with recordingGroups(run):
-				runGraph(graph, None, cfg, progressSink(commonDir, worktree), run, statusWriter(graph, cfg, run))
+				runTracked(graph, None, cfg, commonDir, worktree, run)
 			return finishUp(graph, cfg, saver, commonDir, topic, worktree, run)
 
 
