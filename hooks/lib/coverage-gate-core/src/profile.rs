@@ -1,6 +1,7 @@
 //! The language profile a coverage run uses (qg_common.mergedEntry, languageConfigs): the home toolchain profile of the
 //! language with the repo's languages.<lang> entry (.claude/quality-gates.json) laid over it, key by key; a repo key
 //! replaces the profile's key wholesale. A language the repo turns off, or an entry that is not an object, is an error.
+//! A profile of toolchains.chosen_languages counts only in a repo whose file names that language with its key `language`.
 
 use crate::config::HomeConfig;
 use crate::placeholders::{self, REPORT_DIR};
@@ -23,29 +24,46 @@ pub struct Profile {
     pub map: Map<String, Value>,
 }
 
-/// The `languages` object of the repo's config file; an absent file or key is empty.
-pub fn repo_languages(repo: &Path) -> Result<Map<String, Value>, String> {
+/// What the repo's config file says of its languages.
+#[derive(Clone, Debug, Default)]
+pub struct RepoLanguages {
+    /// The `languages` object.
+    pub entries: Map<String, Value>,
+    /// The key `language`: the language the repo chooses for its runs. None when absent or no string (the driver refuses that).
+    pub chosen: Option<String>,
+}
+
+impl From<Map<String, Value>> for RepoLanguages {
+    fn from(entries: Map<String, Value>) -> RepoLanguages {
+        RepoLanguages { entries, chosen: None }
+    }
+}
+
+/// The languages of the repo's config file; an absent file or key is empty.
+pub fn repo_languages(repo: &Path) -> Result<RepoLanguages, String> {
     let path = repo.join(CONFIG_FILE);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(RepoLanguages::default()),
         Err(e) => return Err(format!("{}: can't be read ({e})", path.display())),
     };
     let value: Value = serde_json::from_str(&text).map_err(|e| format!("{}: not valid JSON ({e})", path.display()))?;
     let top = value
         .as_object()
         .ok_or_else(|| format!("{}: the top level must be an object", path.display()))?;
-    match top.get("languages") {
-        None | Some(Value::Null) => Ok(Map::new()),
-        Some(Value::Object(languages)) => Ok(languages.clone()),
-        Some(_) => Err(format!("{CONFIG_FILE}: languages must be an object")),
-    }
+    let entries = match top.get("languages") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(languages)) => languages.clone(),
+        Some(_) => return Err(format!("{CONFIG_FILE}: languages must be an object")),
+    };
+    Ok(RepoLanguages { entries, chosen: top.get("language").and_then(Value::as_str).map(str::to_string) })
 }
 
 /// The merged profile of `lang`: the home profile (absent: empty) with the repo's entry over it.
-pub fn load(home: &HomeConfig, languages: &Map<String, Value>, lang: &str) -> Result<Profile, String> {
-    let base = home.profiles.get(lang).cloned().unwrap_or_default();
-    let map = match languages.get(lang) {
+pub fn load(home: &HomeConfig, languages: &RepoLanguages, lang: &str) -> Result<Profile, String> {
+    let chosen = home.chosen_profiles.get(lang).filter(|_| languages.chosen.as_deref() == Some(lang));
+    let base = chosen.or_else(|| home.profiles.get(lang)).cloned().unwrap_or_default();
+    let map = match languages.entries.get(lang) {
         None => base,
         Some(Value::Bool(false)) => {
             return Err(format!("languages.{lang} is false in {CONFIG_FILE}: the language is turned off, so it has no coverage run"))

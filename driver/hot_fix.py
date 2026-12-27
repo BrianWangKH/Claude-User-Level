@@ -13,7 +13,7 @@ def buildHotFix(*args, **kwargs):
 def workerPrompt(state):
 	with open(state["protected_plan"], encoding="utf-8") as handle:
 		request = handle.read()
-	return f"Hot fix request:\n{request}\n{minor_fix.developerPromptOf(state)}"
+	return f"Hot fix request:\n{request}\n{minor_fix.developerPromptOf(state, WORKER)}"
 
 
 def workerNode(adapter, evidenceDir, budget):

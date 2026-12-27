@@ -5,40 +5,67 @@ scanChanges runs the own check alone (its --facts output is what crap_gate reads
 runs: the own check first, then one lint-gate run per native linter that a changed file needs (config driver_static_gate_linters:
 `lint-gate <linter> --target <path>...` for ruff and biome, `lint-gate <linter> --manifest <file>` for clippy and golangci-lint,
 the manifest being the nearest Cargo.toml or go.mod above each changed file). A language with no changed file runs nothing.
-Native linters use a separate Landlock grant for the binary, configuration and their own scratch space: when those limits cannot be made, the gate is an error.
+lint-gate runs each native linter in the gate sandbox (lint-gate-core sandbox.rs); the driver gives it a temp directory of its own
+and the git directories it may read. When these cannot be made, or the sandbox cannot start, the gate is an error.
+`lint-gate ruff` reports only the findings the change brings: it finds the own check's diff base and reads the
+base versions of the files with git in the checkout (lint-gate-core ruff.rs), so every native run gets the
+driver's git settings, as the own check does (git.programEnv). No caller filters findings itself: the hook and
+the static-gate node get the binary's answer.
 
 The binary prints one JSON report on stdout ({gate, status, findings, problems}; a skipped run also has warnings) and exits
 0 pass, 1 block, 2 error, or the skip code (3: the native linter is not installed or not configured, so nothing was checked).
-The driver accepts a pass only when the exit code is 0, the status is pass and there are no findings or problems; a block only
+A report is held to the contract of every Rust gate (gate_report.contractProblem). The driver accepts it only when its gate is the subcommand that ran. It accepts a pass only when the exit code is 0, the status is pass and there are no findings or problems; a block only
 when the exit code is 1, the status is block, there are findings and no problems, and then the findings' messages (as the CLI
-gives them) go back to the developer. A skip is a pass whose message holds the skip warnings: it never passes silently.
+gives them, each after its file:line when the message doesn't name the file: findingText) go back to the developer.
+A skip is a pass whose message holds the skip warnings: it never passes silently.
 Anything else (an unreadable report, a report that disagrees with its exit code, another exit code, a start failure, limits that
 cannot be made) is an error, and an error never passes. Every value (binary path, exit codes, linter table) comes from
 config/home.json; nothing is hard-coded. A lint-gate run has no time limit: it ends when its process ends, or when the
 person stops the run.
+
+The own check judges the whole branch, and clippy and golangci-lint a whole crate or module, whatever the change source lists.
+So the QA stage, whose role may change the test files only, splits a block by owner (forOwner): it blocks for the findings in the
+owned files, and the findings that are certainly in other files are deferred. A result with deferred findings alone has the status
+deferred: no pass, and only the QA stage goes on with it, to the developer. A finding no single owner is known for (no path, a path
+outside the checkout or through a symlink, a path that is no file) stays with the stage that found it: it blocks.
 """
 
-import json
+import dataclasses
 import os
 import pathlib
 import subprocess
+from functools import partial
 from typing import NamedTuple
 
-from driver import adapter, change_source, config, git, role_limits
+from driver import adapter, change_source, commit_node, config, git, role_guard, role_limits
+from driver.gate_report import contractProblem, parseReport, problemText, warningsProblem
 
 PASS = "pass"
 BLOCK = "block"
 ERROR = "error"
+DEFERRED = "deferred"  # no finding in the owned files, but some in others (forOwner)
 
 SUBCOMMAND = "own"
 SKIPPED = "skipped"
 TARGET_OPTION = "--target"
 MANIFEST_OPTION = "--manifest"
+GIT_DIR_OPTION = "--git-dir"
 
 
-class StaticResult(NamedTuple):
+class Finding(NamedTuple):
+	paths: tuple  # the files of the checkout it can mean, relative to its root; () when it can't be tied to one
+	line: int | None
+	message: str
+
+
+@dataclasses.dataclass
+class StaticResult:
+	"""One run's result. message holds the text of all findings and warnings, so the parts take no part in a comparison."""
 	status: str
 	message: str
+	findings: tuple = dataclasses.field(default=(), compare=False)
+	warnings: tuple = dataclasses.field(default=(), compare=False)
+	deferred: list = dataclasses.field(default_factory=list)  # the texts of the findings forOwner left to another role
 
 
 class PlanError(Exception):
@@ -50,26 +77,59 @@ def binaryPath():
 	return str(pathlib.Path(config.CONFIG_DIR).parent / config.driverValue("driver_lint_gate_binary"))
 
 
-def parseReport(text):
-	"""The report as a dict, or None when stdout is not one JSON object."""
-	try:
-		report = json.loads(text)
-	except ValueError:
-		return None
-	return report if isinstance(report, dict) else None
+def reportProblem(report, gate, status):
+	"""What breaks the contract of gate's report with this status, "" when it is whole (gate_report.contractProblem). A block
+	needs findings, each with a message: the developer gets it after the finding's place (findingText)."""
+	if status == BLOCK:
+		problem = contractProblem(report, gate, status, empty=("problems",), lists=("findings",))
+		if problem or (report["findings"] and all(isinstance(one.get("message"), str) and one["message"] for one in report["findings"])):
+			return problem
+		return "findings is empty or has one without a message"
+	problem = contractProblem(report, gate, status, empty=("findings", "problems"))
+	return problem or (warningsProblem(report) if status == SKIPPED else "")
 
 
-def findingMessages(findings):
-	"""The message of each finding, as the CLI gives it; None when findings is not a list of findings with a message."""
-	if not isinstance(findings, list):
-		return None
-	messages = []
-	for finding in findings:
-		message = finding.get("message") if isinstance(finding, dict) else None
-		if not isinstance(message, str) or not message:
-			return None
-		messages.append(message)
-	return messages
+def fileOf(full, cwd):
+	"""The absolute path full as a file of the checkout cwd, relative to its root; None when it leaves the checkout, is no
+	file, or goes through a symlink (whose file it is can't be told by its name then)."""
+	root = os.path.realpath(cwd)
+	for top in (os.path.abspath(cwd), root):
+		name = os.path.relpath(full, top)
+		real = os.path.join(root, name)
+		if not name.startswith(os.pardir) and os.path.isfile(real) and os.path.realpath(real) == real:
+			return name
+	return None
+
+
+def filesOf(cwd, bases, path):
+	"""The files of the checkout cwd that the path of a finding can mean. A relative path is tried from each of the absolute
+	directories bases, since a linter reports it from a directory of its own choice."""
+	if not isinstance(path, str) or not path:
+		return ()
+	found = {fileOf(os.path.normpath(os.path.join(base, path)), cwd) for base in bases}
+	return tuple(sorted(found - {None}))
+
+
+def unplaced(path):
+	return ()
+
+
+def judge(name, gate, statusOfCode, done, filesOfPath=unplaced):
+	"""The StaticResult of one lint-gate run (Completed) of the subcommand gate, by the rules of the module docstring. name: how
+	its errors call it; statusOfCode: the exit codes that are a result, each with the status its report must have; filesOfPath:
+	the files the path of a finding can mean (filesOf)."""
+	status = statusOfCode.get(done.returncode)
+	if status is None:
+		return StaticResult(ERROR, f"{name}: exit {done.returncode}: {problemText(done)}")
+	report = parseReport(done.stdout)
+	problem = reportProblem(report, gate, status)
+	if problem:
+		detail = f"{problem}: {problemText(done)}" if report is None else problem
+		return StaticResult(ERROR, f"{name}: exit {done.returncode}, status {status}: {detail}")
+	if status == SKIPPED:
+		return StaticResult(PASS, "\n".join(report["warnings"]), warnings=tuple(report["warnings"]))
+	findings = tuple(Finding(filesOfPath(one.get("path")), one.get("line"), one["message"]) for one in report["findings"])
+	return StaticResult(status, "\n".join(findingText(finding) for finding in findings), findings)
 
 
 def scanChanges(cwd, binary=None, factsFile=None):
@@ -81,27 +141,11 @@ def scanChanges(cwd, binary=None, factsFile=None):
 	if factsFile is not None:
 		command += ["--facts", str(factsFile)]
 	try:
-		done = adapter.runGateProcess(command, cwd=cwd)
-	except (OSError, subprocess.SubprocessError) as error:
+		done = adapter.runGateProcess(command, cwd=cwd, env=git.programEnv(cwd))  # the binary runs git on the worktree
+	except (git.GitError, OSError, subprocess.SubprocessError) as error:
 		return StaticResult(ERROR, f"lint-gate: cannot run {program}: {error}")
-	stderr = done.stderr.strip()
-	report = parseReport(done.stdout)
-	if report is None:
-		detail = stderr or done.stdout.strip()
-		return StaticResult(ERROR, f"lint-gate: exit {done.returncode}: unreadable report: {detail}")
-	status = report.get("status")
-	problems = report.get("problems")
-	messages = findingMessages(report.get("findings"))
-	noProblems = problems == []
-	if done.returncode == codes["pass"] and status == PASS and messages == [] and noProblems:
-		return StaticResult(PASS, "")
-	if done.returncode == codes["block"] and status == BLOCK and messages and noProblems:
-		return StaticResult(BLOCK, "\n".join(messages))
-	if isinstance(problems, list) and problems:
-		detail = "; ".join(str(problem) for problem in problems)
-	else:
-		detail = stderr or done.stdout.strip()
-	return StaticResult(ERROR, f"lint-gate: exit {done.returncode}, status {status}: {detail}")
+	return judge("lint-gate", SUBCOMMAND, {codes["pass"]: PASS, codes["block"]: BLOCK}, done,
+		partial(filesOf, cwd, [os.path.abspath(cwd)]))
 
 
 def linterTable():
@@ -164,30 +208,23 @@ def nativeRuns(cwd, changes, table):
 	return runs
 
 
-def judgeNative(linter, returncode, stdout, stderr):
-	"""The StaticResult of one native linter run, read from its exit code and its JSON report (the rules of the module docstring)."""
+def pathBases(argv, cwd):
+	"""The directories a native linter's relative paths may start from: the checkout and, for a run on a manifest, every
+	directory from the manifest's up to it (clippy reports from the workspace root, wherever above the crate that is)."""
+	bases = [os.path.abspath(cwd)]
+	if argv[0] == MANIFEST_OPTION:
+		directory = os.path.dirname(argv[1])
+		while directory.startswith(bases[0] + os.sep):
+			bases.append(directory)
+			directory = os.path.dirname(directory)
+	return bases
+
+
+def judgeNative(linter, returncode, stdout, stderr, filesOfPath=unplaced):
+	"""The StaticResult of one native linter run: judge, with the skip code as a result too."""
 	codes = config.exitCodeMap("driver_lint_gate_exit_codes")
-	report = parseReport(stdout)
-	if report is None:
-		detail = stderr.strip() or stdout.strip()
-		return StaticResult(ERROR, f"lint-gate {linter}: exit {returncode}: unreadable report: {detail}")
-	status = report.get("status")
-	problems = report.get("problems")
-	messages = findingMessages(report.get("findings"))
-	noProblems = problems == []
-	if returncode == codes["skip"] and status == SKIPPED and messages == [] and noProblems:
-		warnings = report.get("warnings")
-		if isinstance(warnings, list) and warnings and all(isinstance(w, str) and w for w in warnings):
-			return StaticResult(PASS, "\n".join(warnings))
-	elif returncode == codes["pass"] and status == PASS and messages == [] and noProblems:
-		return StaticResult(PASS, "")
-	elif returncode == codes["block"] and status == BLOCK and messages and noProblems:
-		return StaticResult(BLOCK, "\n".join(messages))
-	if isinstance(problems, list) and problems:
-		detail = "; ".join(str(problem) for problem in problems)
-	else:
-		detail = stderr.strip() or stdout.strip()
-	return StaticResult(ERROR, f"lint-gate {linter}: exit {returncode}, status {status}: {detail}")
+	statusOfCode = {codes["pass"]: PASS, codes["block"]: BLOCK, codes["skip"]: SKIPPED}
+	return judge(f"lint-gate {linter}", linter, statusOfCode, adapter.Completed(returncode, stdout, stderr), filesOfPath)
 
 
 def runProcess(command, cwd, preexec, env):
@@ -197,14 +234,15 @@ def runProcess(command, cwd, preexec, env):
 
 
 def runNative(linter, argv, cwd, binary, runner, limits):
-	"""One native linter run: `<binary> <linter> <argv>` under limits.preexec with limits.env added to the environment."""
-	command = [binary, linter, *argv]
-	env = {**os.environ, **limits.env}
+	"""One native linter run: `<binary> <linter> <argv>` and a --git-dir per limits.gitDirs, under limits.preexec with limits.env
+	and the driver's git settings (git.programEnv: lint-gate runs git on the checkout) added to the environment."""
+	command = [binary, linter, *argv, *(word for path in limits.gitDirs for word in (GIT_DIR_OPTION, path))]
 	try:
+		env = {**os.environ, **limits.env, **git.programEnv(cwd)}
 		returncode, stdout, stderr = runner(command, cwd, limits.preexec, env)
-	except (OSError, subprocess.SubprocessError) as error:
+	except (git.GitError, OSError, subprocess.SubprocessError) as error:
 		return StaticResult(ERROR, f"lint-gate {linter}: cannot run {binary}: {error}")
-	return judgeNative(linter, returncode, stdout, stderr)
+	return judgeNative(linter, returncode, stdout, stderr, partial(filesOf, cwd, pathBases(argv, cwd)))
 
 
 def combine(parts):
@@ -212,7 +250,50 @@ def combine(parts):
 	the parts that have one, in order, are the message."""
 	statuses = [part.status for part in parts]
 	status = ERROR if ERROR in statuses else BLOCK if BLOCK in statuses else PASS
-	return StaticResult(status, "\n".join(part.message for part in parts if part.message))
+	return StaticResult(status, "\n".join(part.message for part in parts if part.message),
+		tuple(finding for part in parts for finding in part.findings), tuple(text for part in parts for text in part.warnings))
+
+
+def findingText(finding):
+	"""The finding as a role reads it (the developer, QA, or a role that didn't see the run): its message, after its
+	place (file, and line when known) when it can be tied to a file and the message doesn't name the file already."""
+	if not finding.paths or any(path in finding.message for path in finding.paths):
+		return finding.message
+	place = " or ".join(finding.paths) + (f":{finding.line}" if isinstance(finding.line, int) else "")
+	return f"{place}: {finding.message}"
+
+
+def isOthers(finding, owned):
+	"""Whether the finding is certainly another role's: it can be tied to a file, and every file it can mean is outside owned.
+	Without owned paths no owner is known."""
+	return bool(owned and finding.paths) and not any(role_guard.matchesAny(path, owned) for path in finding.paths)
+
+
+def forOwner(result, owned):
+	"""result for a role that may change only the files the path patterns owned name (module docstring). Only a block is split."""
+	findings = getattr(result, "findings", ())
+	others = [one for one in findings if isOthers(one, owned)]
+	if result.status != BLOCK or not others:
+		return result
+	mine = tuple(one for one in findings if one not in others)
+	message = "\n".join([*(findingText(one) for one in mine), *result.warnings])
+	deferred = [findingText(one) for one in others]
+	return StaticResult(BLOCK if mine else DEFERRED, message, mine, result.warnings, deferred)
+
+
+def forTests(scanner):
+	"""scanner(cwd) for the QA stage: its result split for the owner of the test files (commit_node.testPathsOf, which the tests'
+	commit reads too). Test paths that can't be read are an error: nobody's findings can be told apart then."""
+	def scan(cwd):
+		result = scanner(cwd)
+		if result.status != BLOCK:
+			return result
+		try:
+			return forOwner(result, commit_node.testPathsOf(cwd, git.git))
+		except (git.GitError, OSError, ValueError) as error:
+			return StaticResult(ERROR, f"static gate: the test paths can't be read, so no finding has an owner: {error}\n{result.message}")
+
+	return scan
 
 
 def scanNative(cwd, binary=None, changes=None, runner=None, limitsFor=None):
@@ -227,7 +308,7 @@ def scanNative(cwd, binary=None, changes=None, runner=None, limitsFor=None):
 		return StaticResult(PASS, "")
 	program = binary or binaryPath()
 	try:
-		with role_limits.gateLimits(cwd, limitsFor, program) as limits:
+		with role_limits.lintLimits(cwd, limitsFor) as limits:
 			return combine([runNative(linter, argv, cwd, program, runner or runProcess, limits) for linter, argv in runs])
 	except Exception as error:  # any failure to make the limits refuses the run: the linters never run unrestricted
 		return StaticResult(ERROR, f"static gate: the native linters cannot run under the role limits: {error}")
@@ -237,7 +318,7 @@ def scanStatic(cwd, binary=None, factsFile=None, changes=None, runner=None, limi
 	"""The static gate: the own check (scanChanges), then each native linter the changed files need (scanNative).
 
 	changes: the changed paths (change_source entries); None reads them from the current change source. runner: the process
-	runner (runProcess); limitsFor: cwd -> RoleLimits (production uses gateLimits). Both are None in production; tests inject them.
+	runner (runProcess); limitsFor: cwd -> RoleLimits (production uses lintLimits). Both are None in production; tests inject them.
 	The own check takes no range: lint-gate own --repo derives its base from the flow mode and the target record.
 	"""
 	own = scanChanges(cwd, binary=binary, factsFile=factsFile)

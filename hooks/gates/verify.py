@@ -165,6 +165,7 @@ def main():
 		result = {"passed": False, "checks": [], "error": f"environment problem, not the code: {error}"}
 	except (OSError, ValueError, KeyError, TypeError, AttributeError, homeconfig.ConfigError) as error:
 		result = {"passed": False, "checks": [], "error": f"{type(error).__name__}: {error}"}
+	os.makedirs(os.path.dirname(out), exist_ok=True)  # the driver's worktrees have no .hook-only/runs yet
 	with open(out, "w", encoding="utf-8") as f:
 		json.dump({"run": run, "spec": specPath(mainDir, topic), **result}, f, ensure_ascii=False)
 

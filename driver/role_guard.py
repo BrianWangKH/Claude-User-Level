@@ -17,10 +17,12 @@ A change to a protected project config path (driver_role_guard_project_config_pa
 "shared" changes are reminders (notice), never findings. Without the guard file at the diff base only refs are
 checked, and a reminder says so.
 
-The guard file is read at the diff base (merge-base of HEAD and driver_base_ref, the rule git.readGuard uses), never
+The guard file is read at the diff base (git.baseCommit, the one base of the driver), never
 from the working tree. The snapshot keeps it, so the compare uses the committed copy whatever the role edited.
 
-Path matching is the rule of scripts/path_patterns.py (pathMatches, re-implemented here): a plain entry is the path
+A nested repository (git.nestedRepositories) is an alert for every role kind, whatever the role may write.
+
+Path matching is the one rule of the driver and the gates (path_rules, from scripts/path_patterns.py): a plain entry is the path
 itself or a directory prefix ("tests" and "tests/" alike); a glob keeps `*` and `?` inside one path segment, and `**/`
 is any depth including the root (`**/*_test.go` matches `a_test.go` and `pkg/a_test.go`).
 
@@ -41,7 +43,7 @@ import os
 import re
 import stat
 
-from driver import config, git
+from driver import config, git, path_rules
 
 CLEAN = "clean"
 NOTICE = "notice"
@@ -56,6 +58,7 @@ HOT_FIX = "hot-fix-worker"
 DETACHED = "detached"  # the snapshot's branch value for a detached HEAD
 NO_COMMIT = "none"  # the snapshot's head value for an unborn branch
 WRITE_BITS = 0o222  # any write permission bit: a placeholder has none (the rule of scripts/sandbox_placeholder.py)
+isGlob, pathMatches, matchesAny = path_rules.isGlob, path_rules.pathMatches, path_rules.matchesAny
 GUARD_KEYS = ("tests", "qaConfig", "shared")  # the guard file's schema names; the rules below name them
 
 
@@ -68,50 +71,10 @@ def joined(paths):
 	return ", ".join(paths)
 
 
-def isGlob(pattern):
-	return "*" in pattern or "?" in pattern
-
-
-def globRegex(pattern):
-	"""The regex of a glob entry: anchored at both ends, or only at the start for a directory glob (a trailing "/"),
-	which then matches every path below a directory the glob names."""
-	out, i = "", 0
-	while i < len(pattern):
-		if pattern.startswith("**/", i):
-			out += "(?:.*/)?"
-			i += 3
-		elif pattern.startswith("**", i):
-			out += ".*"
-			i += 2
-		elif pattern[i] == "*":
-			out += "[^/]*"
-			i += 1
-		elif pattern[i] == "?":
-			out += "[^/]"
-			i += 1
-		else:
-			out += re.escape(pattern[i])
-			i += 1
-	return re.compile(out if pattern.endswith("/") else out + r"\Z")
-
-
-def pathMatches(path, pattern):
-	"""The one rule for guard-file entries (repo-relative, "/"-separated; see the module doc)."""
-	if isGlob(pattern):
-		return globRegex(pattern).match(path) is not None
-	if pattern.endswith("/"):
-		return path.startswith(pattern)
-	return path == pattern or path.startswith(pattern + "/")
-
-
 def entry(value):
 	"""A plain entry loses its trailing "/", so "tests/" also covers a path that is exactly "tests"; a glob keeps it."""
 	value = str(value)
 	return value if isGlob(value) else value.rstrip("/")
-
-
-def matchesAny(path, entries):
-	return any(pathMatches(path, one) for one in entries)
 
 
 def roleKind(role):
@@ -228,15 +191,11 @@ def ownStash(cwd, runner, name):
 	return entries
 
 
-def mergeBase(cwd, runner):
-	return runner(cwd, "merge-base", "HEAD", config.driverValue("driver_base_ref")).strip()
-
-
-def readGuard(cwd, runner):
-	"""The guard file as committed at the diff base, its three lists normalised by entry(); None when the base has no such
+def readGuard(cwd, runner, base=None):
+	"""The guard file as committed at base (default: the diff base), its three lists normalised by entry(); None when the base has no such
 	file. ValueError for a file that is not valid JSON, not an object, or a key that is not a list of non-empty strings:
 	a guard that cannot be read protects nothing the check can see, so the caller stores it as an error."""
-	base = mergeBase(cwd, runner)
+	base = base or git.baseCommit(cwd, runner=runner)
 	guardFile = config.driverValue("driver_role_guard_paths_file")
 	if not runner(cwd, "ls-tree", "--name-only", base, guardFile).strip():
 		return None
@@ -338,6 +297,13 @@ def pathAlerts(key, paths):
 	return [text(key, paths=joined(paths))] if paths else []
 
 
+def nestedAlerts(cwd, runner):
+	"""The alert that names the nested repositories of the worktree, outside the driver's own state."""
+	ignored = config.driverValue("driver_role_guard_ignored_patterns")
+	found = [path for path in git.nestedRepositories(cwd, runner) if not matchesAny(path + "/", ignored)]
+	return [f"{config.driverValue('driver_nested_repository_reason')}: {joined(found)}"] if found else []
+
+
 def update(status, message="", reminders=()):
 	"""The state update of one guard outcome."""
 	return {"role_guard_outcome": status, "message": message, "role_guard_reminders": list(reminders)}
@@ -371,6 +337,7 @@ def makeCompareNode(role, runner=git.git):
 				raise RuntimeError(f"start snapshot failed: {before['error']}")
 			after = snapshot(state["cwd"], runner)
 			alerts, reminders = evaluate(kind, before, after, projectConfigPaths())
+			alerts += nestedAlerts(state["cwd"], runner)
 		except Exception as error:  # a compare that cannot be made is an error, never a pass
 			return update(ERROR, f"{config.driverValue('driver_role_guard_error_reason')}: {error}")
 		if alerts:

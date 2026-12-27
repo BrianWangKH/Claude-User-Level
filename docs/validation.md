@@ -1,6 +1,6 @@
-# How Claude Home is validated
+# How Claude-User-Level is validated
 
-The development suite exercises the harness itself. The quality gates you run in a project evaluate that project's changes. They answer different questions. The full development suite and its private fixtures are omitted from this distribution.
+The test suite exercises the harness itself. The quality gates you run in a project evaluate that project's changes. They answer different questions. The harness test suite runs before publication and is not included in the public distribution.
 
 ## Scenarios we check
 

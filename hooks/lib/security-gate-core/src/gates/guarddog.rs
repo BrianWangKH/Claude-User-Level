@@ -12,7 +12,7 @@
 //! Not installed (the engine, the lists store, or the list of the ecosystem) is a skip: a call over several
 //! ecosystems is skipped as a whole when any of their lists is missing, so no package is scanned without its list.
 
-use super::input::{self, Input};
+use super::input::{self, Input, Wanted};
 use super::{invoke, missing_items, Need};
 use crate::freshness::check_list_timestamp;
 use crate::lockfile::{self, Package};
@@ -272,7 +272,7 @@ fn accept(ctx: &Context, mut report: Report, sha256: &str, label: &str) -> Repor
 /// findings report). A lockfile that can't be read or parsed is an error for the whole call; none at all is a pass.
 /// When the list of any ecosystem the lockfiles pin is not installed, the whole call is skipped and runs nothing.
 pub fn run_lockfiles(ctx: &Context, input: &Input, names: Option<&[String]>) -> Outcome {
-    let staged = match input::stage(ctx, GATE, input, names) {
+    let staged = match input::stage(ctx, GATE, input, &Wanted::Lists(names)) {
         Ok(staged) => staged,
         Err(problems) => return input::staging_failed(GATE, problems).into(),
     };

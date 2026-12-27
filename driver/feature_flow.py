@@ -3,10 +3,10 @@
 import copy
 import os
 
-from driver import config, minor_fix, topic_tmp, verify_gate
+from driver import config, environment_node, minor_fix, topic_tmp, verify_gate
 from driver.flow_judge_node import questionsNode
 from driver.spec_planner_node import specPlannerNode
-from driver.spec_reviewer_node import specReviewerNode
+from driver.spec_reviewer_node import findingsWithoutQuestions, specReviewerNode
 from driver.verifier_node import verifierNode
 
 
@@ -53,6 +53,8 @@ def specNode(review):
 		update = review({**state, "failed_rounds": state["planning_rounds"] - 1})
 		if update["spec_review_outcome"] == "findings":
 			update["spec_findings"] = update["message"]
+		elif update["spec_review_outcome"] == "questions":
+			update["spec_findings"] = findingsWithoutQuestions(update["report"])
 		return update
 	return run
 
@@ -99,15 +101,13 @@ def afterImplementation(state):
 	stop = state["implementation_state"].get("implementation_stop") or {}
 	if stop.get("evidence", {}).get("test_request"):
 		return "judge_test_request"
-	if stop.get("evidence", {}).get("status") == "error" or stop.get("evidence", {}).get("STATUS") == "CHECKPOINT":
+	if stop.get("evidence", {}).get("STATUS") == "CHECKPOINT":
 		return "needs_decision"
 	return minor_fix.afterImplementation(state)
 
 
 def afterMode(state):
-	if minor_fix.afterFlowMode(state) == "needs_decision":
-		return "needs_decision"
-	return "facts" if state["flow_mode"] == minor_fix.LOCAL_MODE else "pr_wait"
+	return "needs_decision" if minor_fix.afterFlowMode(state) == "needs_decision" else environment_node.NODE
 
 
 def afterRoute(state):
@@ -143,8 +143,8 @@ def verifyJudge(judge):
 
 	def run(state):
 		update = route(state)
-		if not update.get("message"):
-			update["message"] = material(state)
+		if minor_fix.afterJudge({**state, **update}) == "needs_decision":  # the person reads the failure, not the judge's text alone
+			update["message"] = "\n".join(text for text in (material(state), update.get("message")) if text)
 		return update
 	return run
 
@@ -180,10 +180,10 @@ def addFeatureNodes(graph, add, adapter, evidence, values, judge, leaving, scan)
 	add("spec_review", consume(specNode(specReviewerNode(adapter, evidence, values["spec-reviewer"]))))
 	add("verify", verify_gate.verifyGateNode(scan))
 	add("verifier", consume(verifierNode(adapter, evidence, values["verifier"])))
-	graph.add_node("judge_test_request", leaving(requestJudge(judge)))
+	graph.add_node("judge_test_request", minor_fix.held(leaving(requestJudge(judge))))
 	graph.add_conditional_edges("judge_test_request", afterRequest,
 		["count_to_qa", "count_to_qa_only", "count_to_developer", "needs_decision"])
-	graph.add_node("judge_verify", leaving(verifyJudge(judge)))
+	graph.add_node("judge_verify", minor_fix.held(leaving(verifyJudge(judge))))
 	graph.add_conditional_edges("spec_review", lambda s: {"approved": "implementation", "questions": "judge_questions",
 		"findings": "spec_planner"}.get(s["spec_review_outcome"], "needs_decision"),
 		["implementation", "judge_questions", "spec_planner", "needs_decision"])
@@ -191,7 +191,7 @@ def addFeatureNodes(graph, add, adapter, evidence, values, judge, leaving, scan)
 	graph.add_conditional_edges("verifier", afterVerifier, ["merge_origin", "judge_verify", "needs_decision"])
 	graph.add_conditional_edges("judge_verify", minor_fix.afterJudge,
 		["count_to_qa", "count_to_qa_only", "count_to_developer", "needs_decision"])
-	graph.add_conditional_edges("mode_check", afterMode, ["facts", "pr_wait", "needs_decision"])
+	graph.add_conditional_edges("mode_check", afterMode, [environment_node.NODE, "needs_decision"])
 
 
 def buildFeatureFlow(*args, inferredSpecPath=None, verifyScanner=None, **kwargs):

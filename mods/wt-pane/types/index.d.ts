@@ -16,6 +16,9 @@ export type DriverRun = {
   waiting_for?: string | null
   node?: string | null
   rounds: number
+  planning_rounds?: number
+  implementation_rounds?: number
+  repairs?: number
   judge_calls: number
   outcome?: string | null
   message?: string | null
@@ -23,6 +26,7 @@ export type DriverRun = {
   started_at?: number | null
   queue?: { position: number; length?: number } | null
   last_events: Record<string, unknown>[]
+  environment?: { status: string; commands: string[] } // a stop of the environment tests, with what the person can type for it
 }
 
 // One thing the run waits for, with the question or reason the driver gave (wt_controls.py "decision").

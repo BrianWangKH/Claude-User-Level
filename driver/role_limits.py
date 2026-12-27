@@ -16,7 +16,8 @@ from collections import namedtuple
 
 from driver import config, git, landlock, topic_tmp
 
-RoleLimits = namedtuple("RoleLimits", "preexec env settings", defaults=[None])
+# gitDirs: the git directories a native linter may read (lintLimits); no other process gets them this way.
+RoleLimits = namedtuple("RoleLimits", "preexec env settings gitDirs", defaults=[None, ()])
 
 
 class GitLayoutError(Exception):
@@ -87,9 +88,14 @@ def uvEnv(tmpDir):
 	return {"TMPDIR": tmpDir, "UV_CACHE_DIR": str(target), **config.wheelsEnv()}
 
 
+def goEnv(tmpDir):
+	"""A role's own Go build cache over the person's, which it only reads (scripts/go-cache-layer.py)."""
+	return {"GOCACHE": os.path.join(tmpDir, ".go-cache"), "GOCACHEPROG": config.gateSandbox()["env_set"]["GOCACHEPROG"]}
+
+
 def forRole(limits, role):
-	"""The native-sandbox limits narrowed to the role's own temp directory and uv cache. A role reads another role's
-	directory only when driver_role_tmp_reads names it, and never writes it."""
+	"""The native-sandbox limits narrowed to the role's own temp directory, uv cache and Go build cache. A role reads another
+	role's directory only when driver_role_tmp_reads names it, and never writes it."""
 	if "sandbox" not in (limits.settings or {}):
 		return limits
 	topicDir = limits.env["TMPDIR"]
@@ -99,9 +105,11 @@ def forRole(limits, role):
 	filesystem = settings["sandbox"]["filesystem"]
 	filesystem["allowRead"] = [own, *reads]
 	filesystem["denyWrite"] += reads
-	if reads:
-		settings.setdefault("permissions", {})["additionalDirectories"] = reads
-	return RoleLimits(limits.preexec, {**uvEnv(own), "CLAUDE_CODE_TMPDIR": own}, settings)
+	# Claude's Read tool checks working directories separately from the shell sandbox.
+	directories = [own, *reads] if role == "verifier" else reads
+	if directories:
+		settings.setdefault("permissions", {})["additionalDirectories"] = directories
+	return RoleLimits(limits.preexec, {**uvEnv(own), **goEnv(own), "CLAUDE_CODE_TMPDIR": own}, settings)
 
 
 def commonDirOf(gitDir):
@@ -168,28 +176,22 @@ def roleLimits(cwd, executor, tmpRoot=None, readOnly=False, writeSubdirs=None):
 	return RoleLimits(preexec, uvEnv(tmpDir))
 
 
-def lintInputs(binary):
-	"""Only the native gate gets its installation files and configured tool executables."""
-	root = config.CONFIG_DIR.parent
-	tools = config.homeValue("lint_gate", "tools")
-	if (config.CONFIG_DIR / "local.json").is_file():
-		tools.update(config.loadJson("local.json").get("lint_gate", {}).get("tools", {}))
-	paths = [binary, str(config.CONFIG_DIR), str(root / "hooks/gates/lint-gate")]
-	return paths + [path for path in tools.values() if path and os.path.isabs(path) and os.path.isfile(path)]
-
-
 @contextlib.contextmanager
-def gateLimits(cwd, limitsFor=None, lintBinary=None):
-	"""A gate never inherits an executor home, session permissions or a role's writable cache."""
+def gateLimits(cwd, limitsFor=None):
+	"""A gate never inherits an executor home, session permissions or a role's writable cache: it gets its own directory. The
+	limits of the code it starts are the gate sandbox's, which cannot be set up from inside a Landlock domain (Landlock
+	refuses mounts), so there is no preexec."""
 	if limitsFor is not None:
 		yield limitsFor(cwd)
 		return
 	with tempfile.TemporaryDirectory(prefix="driver-gate-") as scratch:
-		env = {"TMPDIR": scratch}
-		read = list(git.gitDirs(cwd))
-		if lintBinary:
-			read.extend(lintInputs(lintBinary))
-		else:
-			env = uvEnv(scratch)
-		preexec = landlock.restrictionFor(cwd, scratch, extraRead=read, writeCwd=bool(lintBinary))
-		yield RoleLimits(preexec, env)
+		yield RoleLimits(None, uvEnv(scratch))
+
+
+@contextlib.contextmanager
+def lintLimits(cwd, limitsFor=None):
+	"""gateLimits for the native linters, with the worktree's git directories. They come from git.gitDirs, which checks the
+	worktree's .git pointer (a role can write it); lint-gate never follows the pointer itself. lint-gate starts every
+	linter in the gate sandbox, under the Landlock rules of landlock_rules.py."""
+	with gateLimits(cwd, limitsFor) as limits:
+		yield limits if limitsFor is not None else limits._replace(gitDirs=tuple(git.gitDirs(cwd)))

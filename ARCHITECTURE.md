@@ -123,7 +123,7 @@ Use `--reprice` to hold observed token counts fixed and compare the recorded mix
 ```text
 Person and interactive Claude session
   |  /repo-plan, conversation skills; produce an agreed plan
-  |  wt launch / queue / status / resume / stop / merge
+  |  wt launch / queue / status / resume / stop / merge / env
   v
 Hook command bridge --------------------------> LangGraph driver
   |                                               |
@@ -141,7 +141,9 @@ Hook command bridge --------------------------> LangGraph driver
 
 The driver defines four standalone workflows in Python, [minor and planned fixes](driver/minor_fix.py), [hot fix](driver/hot_fix.py) and [feature flow](driver/feature_flow.py). They define role order, gate placement, retry and repair routes, and points where a person must decide. The interactive `feature-flow` skill continues to guide conversation-based development outside a driver run.
 
-Minor fix, planned fix and feature flow delegate implementation to the [implementation subgraph](driver/implementation.py). A round can request QA, development, or both. QA edits tests. The driver checks and commits those test changes. Every route checks the topic again, including changes already committed. A CRAP block returns to QA with any pending implementation still uncommitted. After the checks pass, the driver commits any remaining implementation. The parent runs mutation on the committed change. The minor-fix reviewer sees the original request. A merge conflict keeps its combined index until the merge commit.
+Minor fix, planned fix and feature flow delegate implementation to the [implementation subgraph](driver/implementation.py). A round can request QA, development, or both. QA edits tests. The driver checks and commits those test changes. Every route checks the topic again, including changes already committed. A CRAP block returns to QA with any pending implementation still uncommitted. The gates run on a [clean export](driver/tested_content.py) of exactly what the commit will hold, so a file git ignores cannot decide a result. The one exception is the package directories a language profile names (`node_modules`): they are [copied from the main checkout](driver/packages.py), which no role can write. After the checks pass, the driver commits any remaining implementation and compares the committed tree with the tested one. The parent runs mutation on the committed change. The minor-fix reviewer sees the original request. A merge conflict keeps its combined index until the merge commit.
+
+A gate that fails to run (a missing binary, a crash, an unreadable report) or a test suite that was skipped where a commit needs it stops the run for the person, never for another role. In the flows with separate QA and development roles such a stop takes three answers ([decisions](driver/decisions.py)): `retry` runs the stopped gates again, `repair qa [note]` and `repair dev [note]` send the stop's reason and the note to that role as a counted round. A hot fix has one worker, so it takes two: `retry` and `repair worker [note]`. A repair leads to a commit or a merge only through the gates of everything it left uncommitted or changed. Any other answer is refused with the valid ones named, and the run keeps waiting. Stops for other reasons take free text.
 
 Planned fix shares the feature planner and question routing. After planning, it follows the minor fix implementation and review path. The reviewer receives the original request. Spec review, blind review and the verifier belong to feature flow.
 
@@ -177,6 +179,7 @@ The [local merge node](driver/local_merge_node.py) collects facts. The [merge ch
 - **Human review.** Configured paths and newly added URLs can require a decision. A hold is distinct from a failed suite.
 - **Revision.** Tests must cover the current HEAD. The review check separately evaluates the recorded verdict and changes since that review. It allows a narrow documentation-only case and recognizes a recorded judge override of findings.
 - **Acceptance.** Planned data and verifier steps require their own successful outcomes when applicable.
+- **Environment tests.** A topic that adds or changes a marked test needs the person's approval and a passing run of both sides for this HEAD. One that takes a marked test out needs the approval alone. A person's review of a held merge does not lift this.
 
 See [two topics reaching integration](docs/operations.md#why-a-ready-topic-can-still-be-waiting) for an example.
 
@@ -196,15 +199,23 @@ Hook registrations in [`hooks/lib/hook_entries.py`](hooks/lib/hook_entries.py) c
 
 The pane discovers runs through thread markers in the main checkout's Git directory. The driver uses the run ID as the LangGraph thread ID. Only running graphs appear as tabs. The pane also shows plans, queued topics and pending decisions. Queue status reuses driver observations within one poll. The scheduler reads fresh status before starting work.
 
+### Environment tests
+
+Some tests need a sandbox inside the sandbox, which no gate gives. [`environment_node.py`](driver/environment_node.py) stops the run for them: after a QA round for the approval, and in the `environment_gate` node before the merge for the run. The need is worked out from Git every time ([`environment_cases.py`](driver/environment_cases.py)), so the stop, the run and the merge check cannot disagree about it. [`environment_run.py`](driver/environment_run.py) runs both sides in [`environment_sandbox.py`](driver/environment_sandbox.py) and writes the record. [`verification_modes.py`](driver/verification_modes.py) holds the table of modes, the verdict of a case and what an approval is bound to. It knows nothing about environments, so another check can use it. See [how to use them](docs/quality.md#tests-that-need-an-environment) and [what they open](docs/security.md#the-sandbox-of-the-environment-tests).
+
 ### Role-change guard
 
-[`driver/role_guard.py`](driver/role_guard.py) snapshots repository state around QA, developer, and reviewer nodes, then compares the snapshots against role-specific path rules. Reviewer changes are prohibited; QA and developer have separate allowed path classes. A hot fix worker may edit both tests and production code. Test and gate settings (`qaConfig`), Git refs and protected project settings remain guarded for every role. It reads protected path policy from the committed project configuration at the applicable base. Findings route through graph state and failure/decision edges.
+[`driver/role_guard.py`](driver/role_guard.py) snapshots repository state around QA, developer, and reviewer nodes, then compares the snapshots against role-specific path rules. Reviewer changes are prohibited; QA and developer have separate allowed path classes. A hot fix worker may edit both tests and production code. Test and gate settings (`qaConfig`), Git refs and protected project settings remain guarded for every role, and a repository nested in the worktree is refused for every role. It reads protected path policy from the committed project configuration at the applicable base. Findings route through graph state and failure/decision edges.
+
+### Git trust boundary
+
+A role can write its worktree, so [`driver/git.py`](driver/git.py) is the one place the driver starts Git. Before each call it holds the `.git` pointer to the main checkout's own registration and the target record to its creation-time text, and it refuses a repository put at a submodule path. Settings that start programs, such as `core.fsmonitor` and external diffs, are off. The owner's filters, commit hooks, credentials and signing keep working. Every base commit comes from the target the topic recorded.
 
 ### Quality and security gates
 
-Minor fix, planned fix and feature check QA changes with security and static gates before development. Hot fix checks the combined change. See [quality evidence](docs/quality.md) for red checks, skipped results and mutation. The lint gate produces static facts. The driver combines those facts with the coverage report to calculate CRAP scores. Mutation scanning applies a separate deadline to each mutant. The graph routes failed checks to repair or a decision point.
+Minor fix, planned fix and feature check QA changes with security and static gates before development. Hot fix checks the combined change. The static gate judges the whole branch, so the QA stage splits its findings by file. Findings in test files go back to QA. Findings in other files go to the developer after the tests are committed. A finding that names no usable file still blocks QA. See [quality evidence](docs/quality.md) for red checks, skipped results and mutation. The lint gate produces static facts. The driver combines those facts with the coverage report to calculate CRAP scores. The facts mark the files that the guard file at the diff base names as test code or test configuration. CRAP and mutation leave those files out. Mutation scanning applies a separate deadline to each mutant. The graph routes failed checks to repair or a decision point.
 
-The Python driver invokes Rust gate binaries built locally by the installer. Rust gates use `hooks/lib/gate-runner-core/` for sandboxed commands. Python tools use [`hooks/lib/qg_common.py`](hooks/lib/qg_common.py). Bubblewrap isolates files and networking. Optional cgroups limit resource use.
+The Python driver invokes Rust gate binaries built locally by the installer. Rust gates use `hooks/lib/gate-runner-core/` for sandboxed commands. Python tools use [`hooks/lib/qg_common.py`](hooks/lib/qg_common.py). Bubblewrap isolates files and networking. Optional cgroups limit resource use. The driver sets no total time limit on a gate program, the real-data checks included: each check has its own limit, and `wt stop`, an interrupt or the end of the driver ends the gate with its children.
 
 [`hooks/tools/build-gates.py`](hooks/tools/build-gates.py) builds the four gate binaries and the related-tests tool from locked Cargo manifests. The binaries are local build products. See [Installation](README.md#installation) for cache preparation.
 
@@ -244,13 +255,14 @@ The driver reads project-specific gate commands and settings from the target rep
 
 Claude Code launches directly. Its native sandbox confines Bash commands. Tool permissions govern built-in file access. The CLI process itself runs with the user's access. Keep the home settings in place. The driver supplies role-specific settings for Git metadata, read-only review, scoped planning edits and each role's own scratch space, apart from the temp directory of ordinary sessions. A planning role uses explicit file permissions for its edits and a read-only Bash worktree.
 
-The driver uses its regular uv cache. Sessions and roles read the wheels downloaded by the installer. uv builds its own cache in each session or role directory. Sandboxed gate commands read the same wheels, mounted read-only, and use their private temporary directory for uv writes. Package versions come from `deps/uv.lock` through `deps/requirements.txt`, with hashes. Native lint and red checks use separate temporary directories and Landlock ABI 3 or newer. The driver does not wrap Claude Code in another mount namespace or Landlock domain.
+The driver uses its regular uv cache. Sessions and roles read the wheels downloaded by the installer. uv builds its own cache in each session or role directory. Sandboxed gate commands read the same wheels, mounted read-only, and use their private temporary directory for uv writes. Package versions come from `deps/uv.lock` through `deps/requirements.txt`, with hashes. `lint-gate` starts each native linter in the gate sandbox with the checkout read-only, a private `/tmp` and scratch directory, and Landlock rules (ABI 3 or newer) inside it. Red checks run in the gate sandbox with only their temporary copy and a private `/tmp` writable, under the Landlock read paths of a role. The driver does not wrap Claude Code in another mount namespace or Landlock domain.
 
 ## Limitations
 
 - Hooks can enforce only conditions exposed by Claude Code events and their registered inputs. Graph-level flow decisions belong to the driver.
 - Linux or WSL2 with bubblewrap, uv, and Git is required for the documented runtime. Resource limits through cgroups require a systemd user session with cgroup v2.
 - Real-data verification is available only when a topic has a verification specification.
+- An Epic task cannot approve or run environment tests; it stops and waits. Run it as a topic of its own.
 - Mutation results and static metrics are evidence for review, not substitutes for review judgment.
 - Local mode may merge automatically after configured conditions pass. Use PR mode or configured holds when a person must inspect changes before integration.
 
@@ -263,7 +275,7 @@ The driver uses its regular uv cache. Sessions and roles read the wheels downloa
 
 ### Optional Landlock gate profile
 
-The shared gate launcher can add Landlock inside its bubblewrap namespace. Bubblewrap still owns network isolation, hidden paths, and protected mounts. With a pin configured, the gate verifies launcher bytes before starting a gate command and binds the verified copy read-only. The launcher starts the target only after Landlock reports `FullyEnforced` with `no_new_privs`. Installation errors, a pin mismatch, incompatible kernel rights, or launcher failures are recorded as a command that could not start.
+The shared gate launcher can add Landlock inside its bubblewrap namespace. Bubblewrap still owns network isolation, hidden paths, protected mounts, and the limit on user namespaces (`--disable-userns`, fixed in `gate-runner-core/src/sandbox.rs` and `qg_common.py`; only the sandbox of the [environment tests](#environment-tests) leaves it out), and the seccomp filter (`gate-runner-core/src/seccomp.rs`) owns the denied system calls and the allowed socket families, with or without a pin. The OpenCode builder's sandbox runs under the same filter, with the differences `gate_sandbox` names for it (`seccomp_opencode_*`). With a pin configured, the gate verifies launcher bytes before starting a gate command and binds the verified copy read-only. The launcher starts the target only after Landlock reports `FullyEnforced` with `no_new_privs`. Installation errors, a pin mismatch, incompatible kernel rights, or launcher failures are recorded as a command that could not start.
 
 The source and lockfile live in `hooks/lib/gate-sandbox/`. Build the launcher from the reviewed source with the approved toolchain and registry cache prepared by the user. Use an external Cargo output directory and link the launcher statically so the target environment cannot load code into it before confinement.
 
@@ -272,6 +284,8 @@ Set `gate_sandbox.landlock_launcher_sha256` in `config/local.json` (not included
 ### Security gate
 
 The security gate scans an explicit path or Git revision range. It reports original paths for files scanned in a private scratch directory. Tool errors and malformed reports fail the check. Review each scanner’s result. A warning about a skipped scan means the driver may continue without that scan.
+
+Both forms read a symlink the way Git stores it: as the text that says where it points. The gate never follows one, so a link to a missing file or to a file outside the repository is scanned like any other. A path that goes through a link is refused, and an entry that changes during the scan is an error. Gitleaks looks for secrets in the text and in the link's name. Semgrep does not read the text as source code, and the report's notes name the link. A link with the name of a configured dependency list is an error for the scanner that reads such lists, because nobody read the list behind it.
 
 The installer checks for Gitleaks, Semgrep Community Edition, OSV-Scanner, cargo-audit and GuardDog. The `security_gate.tools` configuration maps each engine to its executable.
 

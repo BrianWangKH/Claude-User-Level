@@ -2,6 +2,7 @@
 //! validating path arguments.
 
 pub mod cargo_audit;
+pub mod entry;
 pub mod gitleaks;
 pub mod input;
 pub mod guarddog;
@@ -176,40 +177,5 @@ pub fn block_code(ctx: &Context, gate: &str) -> Result<i32, String> {
     match ctx.config.exit_codes(gate).block.as_slice() {
         [code] => Ok(*code),
         _ => Err(format!("{gate} needs exactly one configured block exit code")),
-    }
-}
-
-/// The files named by one of `names` under each of `paths` (a file, or a directory tree walked in name order, never
-/// through a link); a missing or unreadable path adds nothing (the gitleaks gate refuses such a path itself).
-pub fn lockfiles_under(paths: &[PathBuf], names: &[String]) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    for path in paths {
-        collect_files(path, &mut files);
-    }
-    files
-        .into_iter()
-        .filter(|file| {
-            file.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| names.iter().any(|n| n == name))
-        })
-        .collect()
-}
-
-fn collect_files(path: &std::path::Path, out: &mut Vec<PathBuf>) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_file() {
-        out.push(path.to_path_buf());
-    } else if meta.file_type().is_dir() {
-        let Ok(entries) = std::fs::read_dir(path) else {
-            return;
-        };
-        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        children.sort();
-        for child in &children {
-            collect_files(child, out);
-        }
     }
 }

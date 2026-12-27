@@ -1,4 +1,4 @@
-"""The local merge checks of the driver: the eight conditions a branch must meet before the local merge node merges it.
+"""The local merge checks of the driver: the nine conditions a branch must meet before the local merge node merges it.
 
 The graph enforces role guard decisions before reaching the merge node. Every merge check is a pure
 function over the state (a dict): it reads only the keys listed below and decides from them, with no git and no file.
@@ -16,7 +16,10 @@ State keys read, from the graph (set by the run and the other nodes):
   verifier_outcome     the verifier step's outcome: "pass" passes, anything else fails
 State keys read, from the facts node (local_merge_node.gatherFacts, git through the injected runner):
   head, target, main_branch, target_contained, worktree_dirty, changed_paths, changed_since_review,
-  held_paths, added_urls, quality_config (the repo's quality file at the base commit, a dict or None)
+  held_paths, added_urls, quality_config (the repo's quality file at the base commit, a dict or None),
+  environment_required ({kind: the approval request of head}, {} when no test needs an environment), environment_records
+  ({kind: its record or None}), environment_base (the commit both are for)
+State key read, from the person's answer (the decision node): environment_approval ({kind: approval})
 
 Not expressed from state, so not checked here: the "merge run needed" answer for a
 main that moved only by earlier automatic merges, and the "fix run" answer for a real-data or verifier failure. Both
@@ -27,7 +30,7 @@ import fnmatch
 import re
 from typing import NamedTuple
 
-from driver import config
+from driver import config, environment_record, topic_language, verification_modes
 
 DOC_EXTENSIONS = tuple(config.driverValue("driver_local_merge_doc_extensions"))
 URL = re.compile(config.driverValue("driver_local_merge_url_pattern"), re.IGNORECASE)
@@ -114,17 +117,27 @@ def _pass(name):
 	return CheckResult(name, True, "")
 
 
+def languagesOf(quality):
+	"""(the languages of the quality gates, "") or (None, why there are none)."""
+	try:
+		languages = topic_language.entriesIn(quality)
+	except topic_language.LanguageError as error:
+		return None, str(error)
+	return (languages, "") if isinstance(languages, dict) and languages else (None, "the quality gates define no language")
+
+
 def checkQualityGates(state):
 	"""Check 2: the repo has quality gates: a languages object, each language with a test command, and valid exclude and
-	auto_merge_hold lists. Without them there are no test commands to trust."""
+	auto_merge_hold lists. Without them there are no test commands to trust. The language the file chooses for its runs may take
+	its command from the home profile (topic_language.py)."""
 	name = "quality_gates"
 	quality = state.get("quality_config")
 	if not isinstance(quality, dict):
 		return _fail(name, f"no usable quality gates ({config.driverValue('driver_quality_config_file')} at the base)")
 	keys = qualityKeys()
-	languages = quality.get(keys["languages"])
-	if not isinstance(languages, dict) or not languages:
-		return _fail(name, "the quality gates define no language")
+	languages, problem = languagesOf(quality)
+	if problem:
+		return _fail(name, problem)
 	for language, body in sorted(languages.items()):
 		test = body.get(keys["test"]) if isinstance(body, dict) else None
 		if _listOfStrings(test) is None or not test:
@@ -241,8 +254,31 @@ def checkVerifier(state):
 	return _plannedCheck("verifier", state, "verifier_planned", "verifier_outcome", "verifier")
 
 
+def checkEnvironment(state):
+	"""Check 10: every test that needs an environment is approved as it is now, and a run of this exact head on this base gave
+	each case what its approved mode wants. A marked test the topic takes out needs the approval alone. A person's review of held paths does not lift it."""
+	name = "environment_tests"
+	required = state.get("environment_required")
+	if not all(isinstance(value, dict) for value in (required, state.get("environment_records"))) or not state.get("environment_base"):
+		return _fail(name, "whether tests need an environment is not known")
+	if required and state.get("checked_head") != (state.get("head") or "unknown"):
+		return _fail(name, "the environment tests did not run on the checked head")
+	problems = [f"{kind}: {problem}" for kind, request in sorted(required.items()) if (problem := _environmentProblem(state, kind, request))]
+	return _fail(name, problems[0]) if problems else _pass(name)
+
+
+def _environmentProblem(state, kind, request):
+	"""Why the approval or the record of one kind does not hold for the state's head, "" when both do."""
+	approval = (state.get("environment_approval") or {}).get(kind)
+	problem = verification_modes.approvalProblem(approval, request)
+	if problem or not environment_record.needsRun(request):
+		return problem
+	standing = environment_record.standingOf(state["environment_records"].get(kind), request, approval, state["environment_base"], state["head"])
+	return "" if standing.state == environment_record.PASS else "; ".join(standing.problems[:5]) or "the record does not hold"
+
+
 CHECKS = (checkQualityGates, checkMainOnTarget, checkBranchContainsTargetAndClean,
-	checkHeldPathsAndUrls, checkReview, checkTests, checkRealData, checkVerifier)
+	checkHeldPathsAndUrls, checkReview, checkTests, checkRealData, checkVerifier, checkEnvironment)
 
 
 def checkResults(state):
@@ -255,7 +291,7 @@ def failedChecks(state):
 
 
 def mergeRoute(state):
-	"""The graph's route: "merge" when all eight checks pass, else "refuse"."""
+	"""The graph's route: "merge" when all nine checks pass, else "refuse"."""
 	return ROUTE_REFUSE if failedChecks(state) else ROUTE_MERGE
 
 

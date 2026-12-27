@@ -1,7 +1,6 @@
-"""Runs only inside bubblewrap. Apply Landlock before starting any CLI code."""
+"""Runs only inside bubblewrap, which has already loaded the seccomp filter (opencode_sandbox.filteredBwrap). Applies Landlock
+before starting any CLI code."""
 
-import ctypes
-import errno
 import http.server
 import json
 import pathlib
@@ -36,39 +35,19 @@ class Bridge(http.server.BaseHTTPRequestHandler):
 		pass
 
 
-def restrictSyscalls():
-	"""Load a native libseccomp filter before starting threads, the CLI or its descendants."""
-	lib = ctypes.CDLL("libseccomp.so.2")
-	lib.seccomp_init.restype = ctypes.c_void_p
-	lib.seccomp_init.argtypes = [ctypes.c_uint32]
-	lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
-	lib.seccomp_release.argtypes = lib.seccomp_load.argtypes = [ctypes.c_void_p]
-	lib.seccomp_release.restype = None
-	allow, denied = 0x7fff0000, 0x00050000 | errno.EPERM
-	ctx = lib.seccomp_init(allow)
-	if not ctx:
-		raise RuntimeError("seccomp initialization failed")
-	try:
-		for name in ("ptrace", "process_vm_writev", "process_vm_readv", "kcmp", "pidfd_getfd", "bpf",
-				"perf_event_open", "userfaultfd", "keyctl", "add_key", "request_key", "mount", "umount2",
-				"pivot_root", "move_mount", "open_tree", "fsopen", "fsmount", "mount_setattr", "setns",
-				"unshare", "init_module", "finit_module", "delete_module", "kexec_load", "reboot"):
-			number = lib.seccomp_syscall_resolve_name(name.encode())
-			if number < 0 or lib.seccomp_rule_add(ctx, denied, number, 0):
-				raise RuntimeError(f"cannot restrict syscall {name}")
-		if lib.seccomp_load(ctx):
-			raise RuntimeError("seccomp load failed")
-	finally:
-		lib.seccomp_release(ctx)
+def underFilter(status):
+	"""Whether /proc/self/status shows a seccomp filter (mode 2)."""
+	return "Seccomp:\t2" in status.splitlines()
 
 
 def main():
+	if not underFilter(pathlib.Path("/proc/self/status").read_text()):
+		raise RuntimeError("no seccomp filter: refusing to start OpenCode")
 	sys.path.insert(0, "/runtime")
 	from driver import landlock
 	if not landlock.available():
 		raise RuntimeError("Landlock ABI 3 required")
 	landlock.restrictProcess(["/work", "/tmp", "/dev/null", "/dev/shm", "/session"], ["/usr", "/proc", "/dev", "/runtime"])
-	restrictSyscalls()
 	request = json.loads(pathlib.Path("/runtime/request").read_text())
 	with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bridge) as server:
 		threading.Thread(target=server.serve_forever, daemon=True).start()

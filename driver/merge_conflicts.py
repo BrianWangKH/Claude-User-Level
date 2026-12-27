@@ -14,7 +14,6 @@ command. The default is driver.git.git. The module imports no LangGraph: the hoo
 
 import os
 import re
-import subprocess
 
 from driver import config, git
 
@@ -59,7 +58,7 @@ def mergeInProgress(cwd, runner=git.git):
 
 def _show(root, spec):
 	"""The bytes git shows for a spec (a blob), or None when it does not exist."""
-	done = subprocess.run(["git", "-C", root, "show", spec], capture_output=True, timeout=30, check=False)
+	done = git.run(root, "show", spec, timeout=30)
 	return done.stdout if done.returncode == 0 else None
 
 

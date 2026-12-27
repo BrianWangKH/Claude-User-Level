@@ -1,6 +1,6 @@
 //! Advisory check of Cargo lockfiles against the offline advisory-db checkout: one run per lockfile.
 
-use super::input::{self, Input};
+use super::input::{self, Input, Wanted};
 use super::{fresh_store, invoke, missing_items, Need};
 use crate::report::{combine, decide, raw_finding, Finding, Report};
 use crate::skip::for_missing;
@@ -13,7 +13,7 @@ const GATE: &str = "cargo-audit";
 /// one run per staged lockfile, read by its own name. Findings report the original paths.
 /// Not installed (the engine, or the advisory-db checkout) is a skip; a present store that is stale is an error.
 pub fn run(ctx: &Context, input: &Input, names: Option<&[String]>) -> Outcome {
-    let staged = match input::stage(ctx, GATE, input, names) {
+    let staged = match input::stage(ctx, GATE, input, &Wanted::Lists(names)) {
         Ok(staged) => staged,
         Err(problems) => return input::staging_failed(GATE, problems).into(),
     };

@@ -1,6 +1,6 @@
 //! Vulnerability scan of lockfiles against the offline OSV store (never downloads).
 
-use super::input::{self, Input};
+use super::input::{self, Input, Wanted};
 use super::{fresh_store, invoke, missing_items, Need};
 use crate::report::{decide, raw_finding, Finding, Report};
 use crate::skip::for_missing;
@@ -13,7 +13,7 @@ const GATE: &str = "osv";
 /// Each lockfile is read by its own name, from its staged copy; findings report the original paths.
 /// Not installed (the engine, or the OSV store) is a skip; a present store that is stale is an error.
 pub fn run(ctx: &Context, input: &Input, names: Option<&[String]>) -> Outcome {
-    let staged = match input::stage(ctx, GATE, input, names) {
+    let staged = match input::stage(ctx, GATE, input, &Wanted::Lists(names)) {
         Ok(staged) => staged,
         Err(problems) => return input::staging_failed(GATE, problems).into(),
     };

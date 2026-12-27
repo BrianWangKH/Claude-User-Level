@@ -5,6 +5,8 @@ run (one LangGraph thread).
 usage: python3 -m driver.minor_fix_run start --main DIR --topic TOPIC [--branch TYPE/SCOPE/TOPIC] [--plan PATH] [--target BRANCH] [--background]
        python3 -m driver.minor_fix_run answer (--worktree DIR | --topic TOPIC) --decision TEXT [--background]
        python3 -m driver.minor_fix_run merge --topic TOPIC [--background]
+       python3 -m driver.minor_fix_run environment-approve --topic TOPIC [--mode MODE [--cases N,...]] --reason TEXT [--background]
+       python3 -m driver.minor_fix_run environment-test --topic TOPIC [--background]
        python3 -m driver.minor_fix_run resume (--worktree DIR | --topic TOPIC) [--background]
        python3 -m driver.minor_fix_run status (--worktree DIR | --topic TOPIC) [--json]
        python3 -m driver.minor_fix_run stop (--worktree DIR | --topic TOPIC)
@@ -23,9 +25,21 @@ the plan, and so on) until it ends or stops at a needs-decision or a pr-merged w
 answer: resumes the run waiting at needs-decision or pr-merged with TEXT as the person's decision (same thread, same checkpoints).
 At needs-decision the run returns to the step it stopped at (minor_fix.STOP_RETURN): a role's step gets TEXT in its prompt, a script
 step reruns without it, and the counters over their bounds are reset (every stop that comes again asks again).
+A stop caused by a gate error takes only these answers (decisions.py); status lists them, any other is refused and the run waits on:
+  retry               the stopped gates run again on the files as they are now; no role runs
+  repair qa [note]    qa repairs the tests with the stop's reason and the note, then every gate after it runs again
+  repair dev [note]   the developer repairs the implementation the same way
+  repair worker [note]  a hot fix has one worker for tests and implementation: it takes this in place of the two above
 merge: the person's approval of a run stopped for review (a held merge: local_merge HELD, the person-review hold alone). It lifts
 that hold for the run's merge; every other merge check still runs, the run queues again for the local merge, then merges and
 finishes. Refused when the run is not stopped for review.
+environment-approve: the person's approval of the marked tests a stop lists (environment_node.py), each case red-green unless --mode
+names another for it (--cases: the numbers of the list; without them all). Refused when the run waits at no such stop, or the tests
+changed since the list was shown. No role can run it: the state directory is outside every role's sandbox.
+environment-test: the person's start of the approved tests for the HEAD the stop names (environment_run.py): both sides run in their
+sandbox, the records are written, and the run goes on at the merge of its target. Refused when the run does not wait for it, the
+worktree is not clean, or HEAD is not the one shown and checked. A run that is cut or has no environment leaves no record and the
+stop as it was; status says why.
 resume: continues a stopped or killed run of the same thread from its checkpoint, at the node that did not finish (the finished
 nodes are not run again). Refused when the run is running, waiting at an interrupt (answer it), ended, or never started, and
 while a process group the run recorded still has live members (a killed run's role processes): stop the run first, stop kills them.
@@ -66,7 +80,7 @@ import time
 # The graph library (langgraph, and the modules that import it) is imported only inside the commands that run the graph, so
 # status and stop load none of it: they read the run status file (run_status) and the progress file.
 from driver import (adapter, config, coverage_gate, crap_gate, execution_report, finish_worktree_node, git, merge_queue, plan_branch, run_control,
-	run_status, todo_node, topic_tmp)
+	run_status, todo_node, topic_language, topic_tmp)
 from driver.budgets import fromConversation, roleBudgets, validateSnapshot
 from driver.run_status import WAITING_NODES, validateRunId
 
@@ -246,6 +260,7 @@ def lifeOf(args):
 	if args.worktree is not None:
 		cwd = os.path.realpath(args.worktree)
 		try:
+			git.trustByLayout(cwd)
 			commonDir = git.gitDirs(cwd)[1]
 		except git.GitError as error:
 			raise Refused(f"{cwd} is not a git checkout: {error}") from error
@@ -288,10 +303,13 @@ def graphKindOf(branch):
 	return kind
 
 
-PLANNED_PARENT_VERSION = "planned-fix-v2"
-HOT_PARENT_VERSION = "hot-fix-v2"
-FEATURE_PARENT_VERSION = "feature-flow-v4"
-MINOR_PARENT_VERSION = "minor-fix-v4"
+PLANNED_PARENT_VERSION = "planned-fix-v3"
+HOT_PARENT_VERSION = "hot-fix-v3"
+FEATURE_PARENT_VERSION = "feature-flow-v5"
+MINOR_PARENT_VERSION = "minor-fix-v5"
+# the parents without environment_gate: every node they have is still there, and their budgets are the current role set
+PRE_ENVIRONMENT = {"planned-fix-v2": PLANNED_FIX_KIND, "hot-fix-v2": HOT_FIX_KIND,
+	"feature-flow-v4": FEATURE_FLOW_KIND, "minor-fix-v4": MINOR_FIX_KIND}
 PRE_EPIC = {"planned-fix-v1": PLANNED_FIX_KIND, "hot-fix-v1": HOT_FIX_KIND,
 	"feature-flow-v3": FEATURE_FLOW_KIND, "minor-fix-v3": MINOR_FIX_KIND}
 PRE_WORKER = {"feature-flow-v2": FEATURE_FLOW_KIND, "minor-fix-v2": MINOR_FIX_KIND}
@@ -309,6 +327,8 @@ def graphVersion(runDir):
 def runGraphKind(runDir):
 	"""The v2 parents have the same node names but predate the hot fix budget slot."""
 	kind = graphVersion(runDir)
+	if kind in PRE_ENVIRONMENT:
+		return PRE_ENVIRONMENT[kind]
 	if kind in PRE_EPIC:
 		return PRE_EPIC[kind]
 	if kind in PRE_WORKER:
@@ -418,9 +438,9 @@ def compileGraph(saver, evidenceDir, judge, mainDir, kind=MINOR_FIX_KIND, budget
 
 
 def coverageScannerFor(evidenceDir):
-	language = config.driverValue("driver_minor_fix_coverage_language")
+	"""The coverage gate in the language the repository chooses (topic_language.py)."""
 	report = os.path.join(evidenceDir, config.driverValue("driver_minor_fix_coverage_file_name"))
-	return lambda cwd: coverage_gate.scanChanges(cwd, language, report)
+	return topic_language.scanningIn(lambda cwd, language: coverage_gate.scanChanges(cwd, language, report), coverage_gate.errorResult)
 
 
 def crapJudgeFor(mainDir):
@@ -472,6 +492,33 @@ def addEpicStatus(document, snapshot):
 			document["message"] = snapshot.interrupts[0].value["message"]
 
 
+def addAnswers(document, snapshot):
+	"""What the person can answer, from the interrupt itself (nodes.interruptNode), and what the gates did not check. The
+	interrupt's message leads with the refusal when an answer was refused inside the graph."""
+	warnings = snapshot.values.get("gate_warnings")
+	if warnings:
+		document["gate_warnings"] = warnings
+	if "needs_decision" not in document["next"] or not snapshot.interrupts:
+		return
+	request = snapshot.interrupts[0].value
+	if "answers" in request:
+		document.update(answers=request["answers"], message=request["message"] or None)
+
+
+def addEnvironment(document, snapshot):
+	"""The stop of the environment tests the run waits at, for the status and the pane: what it asks, and the commands for it."""
+	if "needs_decision" not in document["next"] or not snapshot.interrupts:
+		return
+	from driver import environment_node  # only the commands that run the graph reach this
+
+	view = environment_node.waitingOf(snapshot.values)
+	if view:
+		stop = environment_node.REMOVAL if view["status"] == environment_node.APPROVE and not view["cases"] else view["status"]
+		commands = config.driverValue("driver_environment_commands")[stop]
+		document["environment"] = {**{key: value for key, value in view.items() if key != "requests"}, "kinds": sorted(view["requests"]),
+			"commands": [command.format(topic=document["topic"]) for command in commands]}
+
+
 def recordEvent(document, progressPath, task):
 	try:
 		task = task or {}
@@ -487,6 +534,8 @@ def recordEvent(document, progressPath, task):
 def statusWriter(graph, cfg, run, progressPath=None):
 	"""The run's status writer: note(node, event) rewrites its status file from the graph's checkpoint (state values, unfinished
 	nodes). A write that fails is reported and dropped: the run goes on, and the checkpoint keeps the state."""
+	calls = run_status.RunActivity(run, progressPath)
+
 	def note(node, event, task=None):
 		historyNode = node
 		if event == config.driverValue("driver_progress_node_end_event"):
@@ -499,8 +548,11 @@ def statusWriter(graph, cfg, run, progressPath=None):
 				waiting = [node]
 			node = None
 		document = run_status.snapshotDocument(run, dict(snapshot.values), waiting, node, event)
+		calls.update(document)
 		document["merge_held"] = mergeHeld(snapshot.values)
 		addEpicStatus(document, snapshot)
+		addAnswers(document, snapshot)
+		addEnvironment(document, snapshot)
 		try:
 			run_status.writeFile(runDirOf(run), document)
 		except OSError as error:
@@ -869,7 +921,9 @@ def startDetached(args):
 
 
 def answerDetached(args):
-	"""answer --background: the same run check as the foreground answer, then the answer in a detached process."""
+	"""answer --background: the same checks as the foreground answer, then the answer in a detached process. That process
+	answers only the stop checked here (its checkpoint), and a second answer to the same stop is refused while the first one's
+	process lives: it would be lost there, or reach a stop the person has not seen."""
 	commonDir, topic, worktree = lifeOf(args)
 	run = runOfTopic(commonDir, topic)
 	if run is None:
@@ -877,9 +931,188 @@ def answerDetached(args):
 	from driver import store  # the graph library: only commands that run the graph reach this
 
 	with store.openCheckpointer(databasePath()) as saver:
-		answerableGraph(saver, run, mainRootOf(commonDir), topic)
-	pid = detached(answerArgv(args), logPathOf(topic))
+		checkpoint = checkpointOf(*answerableGraph(saver, run, mainRootOf(commonDir), topic, args.decision))
+	pid = detachedForStop(answerArgv(args), topic, run, checkpoint)
 	return announce("answer sent", topic, pid, commonDir, worktree)
+
+
+def detachedForStop(argv, topic, run, checkpoint):
+	"""The pid of a detached process that answers only the stop at checkpoint; refused while another one works on that stop."""
+	record = os.path.join(runDirOf(run), config.driverValue("driver_answer_file_name"))
+	sent = run_control.readJson(record) or {}
+	if sent.get("checkpoint") == checkpoint and run_control.isRunning(sent):
+		raise Refused(f"run {run} is working on an answer to this stop already (pid {sent['pid']}); this one was not sent")
+	name = config.driverValue("driver_answer_checkpoint_env_var")
+	os.environ[name] = checkpoint  # inherited by the detached process alone
+	try:
+		pid = detached(argv, logPathOf(topic))
+	finally:
+		del os.environ[name]
+	run_control.writeJson(record, {"checkpoint": checkpoint, "pid": pid, "start": run_control.startTimeOf(pid)})
+	return pid
+
+
+# ---- the environment tests (environment_node.py)
+
+def runOrRefused(commonDir, topic):
+	run = runOfTopic(commonDir, topic)
+	if run is None:
+		raise Refused(f"topic {topic} has no run: nothing was started (start one from the main checkout)")
+	return run
+
+
+def environmentStop(saver, commonDir, topic, run, checkpoint=None):
+	"""(graph, cfg, state values, view) of a run that waits at a stop of the environment tests; Refused otherwise. checkpoint:
+	the stop an earlier process checked."""
+	from driver import environment_node  # the graph library: only the commands that run the graph reach this
+
+	budgets = runBudgets(run, mainRootOf(commonDir), topic)
+	graph = compileGraph(saver, runEvidence(run), crapJudgeFor(mainRootOf(commonDir)), mainRootOf(commonDir),
+		kind=runGraphKind(runDirOf(run)), budgets=budgets)
+	cfg = threadOf(run)
+	snapshot = graph.get_state(cfg)
+	verifyRunBudgets(run, budgets, snapshot.values)
+	view = environment_node.waitingOf(snapshot.values) if "needs_decision" in snapshot.next else {}
+	if not view:
+		raise Refused(f"run {run} does not wait at a stop of the environment tests")
+	if checkpoint and checkpointOf(graph, cfg) != checkpoint:
+		raise Refused(f"run {run} went on to another stop after this command was given; nothing was done")
+	return graph, cfg, snapshot.values, view
+
+
+def chosenModes(view, mode, cases):
+	"""{case id: mode} of the cases the person named by number (all without numbers), {} without a mode."""
+	from driver import verification_modes
+
+	if mode is None:
+		if cases:
+			raise Refused("case numbers need a mode: name it, for example green-green")
+		return {}
+	if not view["cases"]:
+		raise Refused("the topic only takes marked tests out: a removal has no mode, approve it with a reason alone")
+	if mode not in verification_modes.APPROVABLE:
+		raise Refused(f"{mode!r} is not a mode to approve: {', '.join(verification_modes.APPROVABLE)}")
+	return dict.fromkeys(chosenCases(view, cases), mode)
+
+
+def chosenCases(view, cases):
+	"""The ids of the cases with these numbers in the list of view, every case without numbers."""
+	numbered = {str(case["number"]): case["id"] for case in view["cases"]}
+	chosen = [number.strip() for number in cases.split(",")] if cases else list(numbered)
+	unknown = [number for number in chosen if number not in numbered]
+	if unknown:
+		raise Refused(f"no case {', '.join(repr(number) for number in unknown)} in the list (1 to {len(numbered)})")
+	return [numbered[number] for number in chosen]
+
+
+def approvalFor(args, values, view):
+	"""The resume value of environment-approve: refused unless the tests are still the ones the stop shows."""
+	from driver import environment_config, environment_node
+
+	if view["status"] not in environment_node.APPROVABLE_AT:
+		raise Refused(f"the stop is not one an approval answers: {view['status']}")
+	modes = chosenModes(view, args.mode, args.cases)
+	try:
+		now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+		approvals = environment_node.approvalsFor(view, modes, args.reason, now)
+		current = environment_node.currentRequests(values["cwd"])
+	except (ValueError, environment_config.EnvironmentFault) as error:
+		raise Refused(str(error)) from error
+	if current != view["requests"]:
+		raise Refused("the tests changed since the list was shown: nothing was approved")
+	return {environment_node.approveKey(): approvals}
+
+
+def environmentApprove(args):
+	from langgraph.types import Command  # the graph library: only the commands that run the graph reach this
+
+	from driver import environment_node, store
+
+	commonDir, topic, worktree = lifeOf(args)
+	run = runOrRefused(commonDir, topic)
+	if args.background:
+		with store.openCheckpointer(databasePath()) as saver:
+			graph, cfg, values, view = environmentStop(saver, commonDir, topic, run)
+			approvals = approvalFor(args, values, view)
+			checkpoint = checkpointOf(graph, cfg)
+		pid = detachedForStop(environmentApproveArgv(args), topic, run, checkpoint)
+		print(environment_node.approvalText(approvals[environment_node.approveKey()]))
+		return announce("approval sent", topic, pid, commonDir, worktree)
+	checkpoint = os.environ.pop(config.driverValue("driver_answer_checkpoint_env_var"), None)  # set by detachedForStop
+	with runLock(commonDir, worktree), store.openCheckpointer(databasePath()) as saver:
+		requireUnlocked(worktree)
+		graph, cfg, values, view = environmentStop(saver, commonDir, topic, run, checkpoint)
+		approvals = approvalFor(args, values, view)
+		print(environment_node.approvalText(approvals[environment_node.approveKey()]))
+		run_control.recordRunStart(runDirOf(run), run, topic, worktree, logPathOf(topic))
+		with recordingGroups(run):
+			runTracked(graph, Command(resume=approvals), cfg, commonDir, worktree, run)
+		return finishUp(graph, cfg, saver, commonDir, topic, worktree, run)
+
+
+def environmentApproveArgv(args):
+	argv = ["environment-approve", "--topic", args.topic, f"--reason={args.reason}"]  # the = form: a reason may start with a dash
+	argv += [f"--mode={args.mode}"] if args.mode is not None else []
+	return argv + ([f"--cases={args.cases}"] if args.cases else [])
+
+
+def testableHead(run, values, view):
+	"""The HEAD environment-test may run: the one the stop shows, which the gates checked, in a clean worktree, approved as it
+	is; Refused otherwise."""
+	from driver import environment_node, merge_git
+
+	cwd = values["cwd"]
+	if values.get("last_node") != environment_node.NODE or view["status"] not in environment_node.TESTABLE_AT:
+		raise Refused(f"run {run} does not wait for a run of the environment tests: its stop is {view['status']}")
+	if environment_node.unapproved(view["requests"], values.get(environment_node.APPROVAL)):
+		raise Refused("the environment tests are not approved as they are now")
+	head = git.git(cwd, "rev-parse", "HEAD").strip()
+	if not head == view["head"] == values.get("checked_head"):
+		raise Refused(f"HEAD is {head}; the stop asked for {view['head']} and the gates checked {values.get('checked_head')}")
+	leftovers = merge_git.leftoversOf(cwd)
+	if leftovers:
+		raise Refused(f"the worktree is not clean: {'; '.join(leftovers[:5])}")
+	groups = liveGroups(runDirOf(run))
+	if groups:
+		raise Refused(f"run {run} still has live process groups {', '.join(map(str, groups))}: stop the run first")
+	return head
+
+
+def environmentTest(args):
+	from langgraph.types import Command  # the graph library: only the commands that run the graph reach this
+
+	from driver import environment_config, environment_node, environment_run, merge_git, store
+
+	commonDir, topic, worktree = lifeOf(args)
+	run = runOrRefused(commonDir, topic)
+	try:
+		if args.background:
+			with store.openCheckpointer(databasePath()) as saver:
+				graph, cfg, values, view = environmentStop(saver, commonDir, topic, run)
+				testableHead(run, values, view)
+				checkpoint = checkpointOf(graph, cfg)
+			pid = detachedForStop(["environment-test", "--topic", args.topic], topic, run, checkpoint)
+			return announce("environment tests started", topic, pid, commonDir, worktree)
+		checkpoint = os.environ.pop(config.driverValue("driver_answer_checkpoint_env_var"), None)  # set by detachedForStop
+		with runLock(commonDir, worktree), store.openCheckpointer(databasePath()) as saver:
+			requireUnlocked(worktree)
+			graph, cfg, values, view = environmentStop(saver, commonDir, topic, run, checkpoint)
+			head = testableHead(run, values, view)
+			run_control.recordRunStart(runDirOf(run), run, topic, worktree, logPathOf(topic))
+			attempt = environment_run.attemptPath(runDirOf(run))
+			with recordingGroups(run):
+				try:
+					environment_run.takeRecords(environment_run.Subject(values["cwd"], run, topic, view["base"], head),
+						runDirOf(run), values[environment_node.APPROVAL])
+				except environment_config.EnvironmentFault as error:
+					run_control.writeJson(attempt, {"head": head, "error": str(error), "at": time.time()})
+					raise
+				removeIfExists(attempt)
+				runTracked(graph, Command(resume={environment_node.testedKey(): {"head": head}}), cfg, commonDir, worktree, run)
+			return finishUp(graph, cfg, saver, commonDir, topic, worktree, run)
+	except (environment_config.EnvironmentFault, merge_git.Failed) as error:
+		print(f"error: {error}; no record was written, the run still waits", file=sys.stderr)
+		return exitCode("error")
 
 
 def start(args):
@@ -926,6 +1159,7 @@ def answer(args):
 	from driver import store
 
 	commonDir, topic, worktree = lifeOf(args)
+	checkpoint = os.environ.pop(config.driverValue("driver_answer_checkpoint_env_var"), None)  # set by answerDetached
 	with runLock(commonDir, worktree):
 		if os.path.isdir(worktree):
 			requireUnlocked(worktree)
@@ -933,18 +1167,27 @@ def answer(args):
 		if run is None:
 			raise Refused(f"topic {topic} has no run: nothing was started (start one from the main checkout)")
 		with store.openCheckpointer(databasePath()) as saver:
-			graph, cfg = answerableGraph(saver, run, mainRootOf(commonDir), topic)
+			graph, cfg = answerableGraph(saver, run, mainRootOf(commonDir), topic, args.decision, checkpoint)
 			run_control.recordRunStart(runDirOf(run), run, topic, worktree, logPathOf(topic))
 			with recordingGroups(run):
 				runTracked(graph, Command(resume=args.decision), cfg, commonDir, worktree, run)
 			return finishUp(graph, cfg, saver, commonDir, topic, worktree, run)
 
 
-def answerableGraph(saver, run, mainDir, topic):
-	"""The run's graph and config when its checkpoint exists and waits for an answer; validates its budget snapshot first."""
+def checkpointOf(graph, cfg):
+	return graph.get_state(cfg).config["configurable"]["checkpoint_id"]
+
+
+def answerableGraph(saver, run, mainDir, topic, decision, checkpoint=None):
+	"""The run's graph and config when its checkpoint exists, waits for an answer and takes this one (minor_fix.decisionChoices:
+	read from the state, so a run that stopped under an older driver is judged by the same rule); validates its budget
+	snapshot first. checkpoint: the stop the answer was given to, when it was checked by an earlier process."""
+	# the graph library: only commands that run the graph reach this
+	from driver import decisions, minor_fix
+
 	budgets = runBudgets(run, mainDir, topic)
-	graph = compileGraph(saver, runEvidence(run), crapJudgeFor(mainDir), mainDir,
-		kind=runGraphKind(runDirOf(run)), budgets=budgets)
+	kind = runGraphKind(runDirOf(run))
+	graph = compileGraph(saver, runEvidence(run), crapJudgeFor(mainDir), mainDir, kind=kind, budgets=budgets)
 	cfg = threadOf(run)
 	snapshot = graph.get_state(cfg)
 	if not snapshot.values:
@@ -953,6 +1196,12 @@ def answerableGraph(saver, run, mainDir, topic):
 		hint = " (a stopped run continues with resume)" if snapshot.next else ""
 		raise Refused(f"run {run} is not waiting for a decision (waiting at: {', '.join(snapshot.next) or 'nothing'})"
 			f"{hint}")
+	if checkpoint and checkpointOf(graph, cfg) != checkpoint:
+		raise Refused(f"run {run} went on to another stop after this answer was given; nothing was answered")
+	if "needs_decision" in snapshot.next:
+		refused = decisions.refusalOf(decision, minor_fix.decisionChoices(snapshot.values, kind == HOT_FIX_KIND))
+		if refused:
+			raise Refused(refused)
 	verifyRunBudgets(run, budgets, snapshot.values)
 	return graph, cfg
 
@@ -1036,17 +1285,36 @@ def runStartedAt(records, run):
 	return None
 
 
+def paneActivity(document, records):
+	"""Include a role that started since the last checkpoint and count the same repair events as the report."""
+	run = document["thread"]
+	activity = run_status.RunActivity(run, None)
+	for record in records:
+		activity.observe(record)
+	activity.apply(document)
+	try:
+		rows = execution_report.Reports(stateDir()).get_events(run)
+	except (OSError, ValueError, TypeError, KeyError):
+		return
+	if rows[0].get("metrics_version") == 1:
+		document["repairs"] = sum("repair" in row for row in rows)
+
+
 def status(args):
 	commonDir, topic, worktree = lifeOf(args)
 	run = runOfTopic(commonDir, topic)
 	if run is None:
 		raise Refused(f"topic {topic} has no run: nothing was started")
 	document = readStatusOf(run)
+	if document.get("environment"):
+		from driver import environment_run
+		document["environment"]["last_attempt"] = run_control.readJson(environment_run.attemptPath(runDirOf(run)))
 	if not args.json:
 		print("\n".join(run_status.textLines(document)))
 		return exitCode("done")
 	control = run_control.readJson(run_control.controlPath(runDirOf(run))) or {}
 	records = progressRecords(adapter.progressPathIn(commonDir, worktree))
+	paneActivity(document, records)
 	standing = merge_queue.queueAt(commonDir).standing(run)
 	print(json.dumps(run_status.statusDocument(document, worktree, topic, control, records, standing=standing, startedAt=runStartedAt(records, run)),
 		sort_keys=True, default=str))
@@ -1104,7 +1372,8 @@ def parser():
 	resumeTarget = resume.add_mutually_exclusive_group(required=True)
 	resumeTarget.add_argument("--worktree", help="the topic's worktree")
 	resumeTarget.add_argument("--topic", help="the topic: run from the repository's checkout")
-	resume.add_argument("--decision", required=True, help="the person's decision text")
+	resume.add_argument("--decision", required=True, help="the person's decision text; a stop caused by a gate error takes only "
+		"retry, repair qa [note] or repair dev [note] (a hot fix: retry or repair worker [note]), see status")
 	resume.add_argument(BACKGROUND_FLAG, dest="background", action="store_true",
 		help="detach the answer's run and return at once (its log and progress file are printed)")
 	continued = commands.add_parser("resume", help="continue a stopped or killed run from its checkpoint (same thread)")
@@ -1127,12 +1396,27 @@ def parser():
 	approve.add_argument(BACKGROUND_FLAG, dest="background", action="store_true",
 		help="detach the merge's run and return at once (its log and progress file are printed)")
 	approve.set_defaults(worktree=None)  # lifeOf takes the topic's worktree from the topic
+	environmentParsers(commands)
 	first = commands.add_parser("promote", help="move a topic waiting in the merge queue to the front (behind the run that merges now)")
 	first.add_argument("--topic", required=True, help="the topic: run from the main checkout")
 	return top
 
 
-HANDLERS = {"start": start, "answer": answer, "resume": resume, "status": status, "stop": stop, "promote": promote, "merge": merge}
+def environmentParsers(commands):
+	allow = commands.add_parser("environment-approve", help="approve the environment tests a stop lists, each with its verification mode")
+	allow.add_argument("--topic", required=True, help="the topic: run from the repository's checkout")
+	allow.add_argument("--mode", help="the mode of the cases named by --cases (default: every case is red-green)")
+	allow.add_argument("--cases", default="", help="the cases' numbers in the stop's list, separated by commas (default: all)")
+	allow.add_argument("--reason", required=True, help="why: kept with the approval and in the execution report")
+	trial = commands.add_parser("environment-test", help="run the approved environment tests for the HEAD the stop names")
+	trial.add_argument("--topic", required=True, help="the topic: run from the repository's checkout")
+	for command in (allow, trial):
+		command.add_argument(BACKGROUND_FLAG, dest="background", action="store_true", help="detach it and return at once")
+		command.set_defaults(worktree=None)  # lifeOf takes the topic's worktree from the topic
+
+
+HANDLERS = {"start": start, "answer": answer, "resume": resume, "status": status, "stop": stop, "promote": promote, "merge": merge,
+	"environment-approve": environmentApprove, "environment-test": environmentTest}
 ERRORS = (config.ConfigError, git.GitError, crap_gate.LimitsError, OSError)
 
 

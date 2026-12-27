@@ -2,8 +2,9 @@
 systemd. Three operations, over a backend that can be replaced:
   detect()  the Containment of this process, decided once: SystemdUserScope when the machine can enforce the limits, else
             NoContainment (cap None, reason why; reason None when hooks cgroup_guard is "off");
-  wrap(argv, channel)  argv run inside a scope of the shared slice: systemd-run --user --scope ... then the shim
-            (cgroup_shim.py) then argv, which is the bwrap line unchanged;
+  wrap(argv, channel, handOn)  argv run inside a scope of the shared slice: systemd-run --user --scope ... then the shim
+            (cgroup_shim.py) then argv, which is the bwrap line unchanged; handOn: the descriptors argv must get, since the
+            shim closes every other (bwrap's own report);
   channel() -> Channel  the report pipe: its write end goes to the shim (passFds), its read end is judged by the hook:
             endedVerdict() when the command ended, timeoutVerdict() when the hook's own timeout ran out, called before the
             process group is killed so the scope still exists.
@@ -12,13 +13,16 @@ TIMED_OUT (the hook's timeout, no memory kill), NO_RESULT (not an observation: a
 NOT_STARTED (no `started` line: the scope never ran the shim). qg_common turns these into its outcomes.
 
 Detection (once per process): hooks cgroup_guard "auto"; cgroup2 mounted at cgroup_root and no v1 hierarchy; the configured
-systemd-run and systemctl are absolute paths of executables; more CPUs than cpu_reserve_count; the slice's limits set
+systemd-run, systemctl and cgroup-python (the interpreter of the shim and the probe) are absolute paths of executables, the
+interpreter in no temporary directory, cache or virtual environment; more CPUs than cpu_reserve_count; the slice's limits set
 (CPUQuota = cap x 100%, MemoryMax = MemTotal x suite_memory_share_factor rounded down to a page, MemorySwapMax) with
 systemctl --user set-property --runtime and read back from the slice's cpu.max, memory.max and memory.swap.max while a probe
 scope runs under it. Any failure leaves the start as it is without this module (NoContainment with the reason) and
 announceOff tells the person once per reason; once detection has passed, a failed start is the caller's NotStarted, never a
-run without the limits. systemd's programs get only the configured PATH (cgroup_systemd_path) and the XDG_RUNTIME_DIR of this user. The cgroup is a
-resource guard, not a security boundary: the sandbox is unchanged.
+run without the limits. The interpreter is never sys.executable: under `uv run` that lies in an environment uv removes when
+it ends, and a process that outlives its uv (the driver's detached run) keeps the path of a file that is gone. systemd's
+programs get only the configured PATH (cgroup_systemd_path) and the XDG_RUNTIME_DIR of this user. The cgroup is a resource
+guard, not a security boundary: the sandbox is unchanged.
 Reads: home.json hooks and toolchains, /proc/meminfo, /proc/self/mountinfo and cgroup, the cgroup files.
 Writes: the slice's runtime limits (through systemctl); the cgroup-off record and event (announceOff).
 Fails: never raises from detect (a failed step is a reason); settings that can't be used leave it off with their key named.
@@ -34,6 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import homepath  # noqa: E402,F401  (config/ and the hooks/ role directories on sys.path)
 import cgroup_shim  # noqa: E402
 import homeconfig  # noqa: E402
+import report_pipe  # noqa: E402
 import suite_ledger  # noqa: E402
 import tool_paths  # noqa: E402
 from memory_fit import MEMINFO  # noqa: E402
@@ -45,7 +50,12 @@ MOUNTINFO = "/proc/self/mountinfo"
 RUNTIME_DIR = "/run/user/{uid}"  # XDG_RUNTIME_DIR of a systemd user session (systemd.exec: $XDG_RUNTIME_DIR)
 PERCENT_PER_CPU = 100  # CPUQuota=100% is one CPU
 CPU_PERIOD_US = 100000  # the cpu.max period systemd sets (CPUQuotaPeriodSec default 100 ms); quota = cap x period
+TEMP_DIRS = ("/tmp", "/var/tmp", "/dev/shm")  # FHS 3.0 and the kernel's shared memory: what is in them may be removed any time
+CACHE_TAG = "CACHEDIR.TAG"  # marks a cache directory (bford.info/cachedir); uv writes one in its cache
+VENV_FILE = "pyvenv.cfg"  # in the root of a virtual environment, uv's temporary ones too (PEP 405)
 SLICE_FILES = ("cpu.max", "memory.max", "memory.swap.max")  # the slice's limit files, in the order of the limits
+PYTHON_KEY = "cgroup-python"  # toolchains tools: the interpreter of the shim and the probe
+MAX_LINKS = 40  # the kernel's own bound on the links of one path (path_resolution(7))
 CGROUP2 = "cgroup2"
 OFF = "off"
 AUTO = "auto"
@@ -65,41 +75,13 @@ READ_SLICE = ("import json, os, sys\n"
 	"print(json.dumps([open(base + '/' + name).read().strip() for name in " + repr(SLICE_FILES) + "]))\n")
 
 
-class Channel:
+class Channel(report_pipe.ReportPipe):
 	"""The report pipe of one run. The write end goes to the shim (passFds) and is closed here once the shim has started
-	(closeWrite), so the read end ends when the shim does; the read end never blocks."""
+	(closeWrite), so the read end ends when the shim does. root: where the cgroup files are."""
 
 	def __init__(self, root):
+		super().__init__()
 		self.root = root
-		self.readFd, self.writeFd = os.pipe()
-		os.set_blocking(self.readFd, False)
-		self.passFds = (self.writeFd,)
-		self._text = b""
-		self._closed = set()
-
-	def _close(self, fd):
-		if fd not in self._closed:
-			self._closed.add(fd)
-			os.close(fd)
-
-	def closeWrite(self):
-		self._close(self.writeFd)
-
-	def close(self):
-		self.closeWrite()
-		self._close(self.readFd)
-
-	def lines(self):
-		"""Everything the shim has written so far, as lines."""
-		while self.readFd not in self._closed:
-			try:
-				chunk = os.read(self.readFd, 4096)
-			except BlockingIOError:
-				break
-			if not chunk:
-				break
-			self._text += chunk
-		return self._text.decode("utf-8", "replace").splitlines()
 
 	def scope(self):
 		"""(scope path, None) from the `started` line, (None, Verdict) when it is missing (NOT_STARTED) or broken (NO_RESULT)."""
@@ -150,7 +132,7 @@ class NoContainment:
 	def __init__(self, reason=None):
 		self.reason = reason
 
-	def wrap(self, argv, channel):
+	def wrap(self, argv, channel, handOn=()):
 		return list(argv)
 
 	def channel(self):
@@ -165,8 +147,9 @@ class SystemdUserScope:
 	slice allows, which the suite ledger budgets from."""
 	reason = None
 
-	def __init__(self, cap, systemdRun, sliceName, root, path):
-		self.cap, self.systemdRun, self.slice, self.root, self.path = cap, systemdRun, sliceName, root, path
+	def __init__(self, cap, config):
+		self.cap, self.systemdRun, self.python = cap, config["systemdRun"], config["python"]
+		self.slice, self.root, self.path = config["slice"], config["root"], config["path"]
 
 	def env(self):
 		return {"PATH": self.path, "XDG_RUNTIME_DIR": RUNTIME_DIR.format(uid=os.getuid())}
@@ -174,10 +157,10 @@ class SystemdUserScope:
 	def channel(self):
 		return Channel(self.root)
 
-	def wrap(self, argv, channel):
+	def wrap(self, argv, channel, handOn=()):
 		return [self.systemdRun, "--user", "--scope", "--quiet", "--collect", "--expand-environment=no",
-			f"--slice={self.slice}", "-p", "OOMPolicy=continue", sys.executable, "-I", SHIM, str(channel.writeFd), self.root,
-			PROC_CGROUP, "--", *argv]
+			f"--slice={self.slice}", "-p", "OOMPolicy=continue", self.python, "-I", SHIM, str(channel.writeFd), self.root,
+			PROC_CGROUP, *map(str, handOn), "--", *argv]
 
 
 def number(values, key, minimum):
@@ -207,7 +190,8 @@ def settings():
 	tools = tool_paths.toolPrograms(homeconfig.load("toolchains"))
 	return {"reserve": int(number(values, "cpu_reserve_count", 0)), "swap": int(number(values, "cgroup_memory_swap_max_bytes", 0)),
 		"slice": sliceName, "root": root, "path": path, "probeSeconds": number(values, "cgroup_probe_timeout_seconds", 1e-9),
-		"systemdRun": tools["systemd-run"], "systemctl": tools["systemctl"], "share": suite_ledger.settings()["share"]}
+		"systemdRun": tools["systemd-run"], "systemctl": tools["systemctl"], "python": tools[PYTHON_KEY],
+		"share": suite_ledger.settings()["share"]}
 
 
 def mountProblem(root):
@@ -229,6 +213,38 @@ def toolProblem(path, key):
 	if not os.path.isfile(path) or not os.access(path, os.X_OK):
 		return f"{path} (toolchains tools.{key}) is not an executable file"
 	return None
+
+
+def linkSteps(path):
+	"""path, then what each symbolic link of its last part names, then the resolved path."""
+	steps = [path]
+	while os.path.islink(steps[-1]) and len(steps) <= MAX_LINKS:
+		steps.append(os.path.normpath(os.path.join(os.path.dirname(steps[-1]), os.readlink(steps[-1]))))
+	return [*steps, os.path.realpath(path)]
+
+
+def unstablePlace(path):
+	"""Why a program at path (or at a step of its links) may be removed while this process runs, or None."""
+	for step in linkSteps(path):
+		folder = os.path.dirname(step)
+		if os.path.isfile(os.path.join(os.path.dirname(folder), VENV_FILE)):
+			return f"{step} is in a virtual environment"
+		while folder != os.path.dirname(folder):
+			if folder in TEMP_DIRS:
+				return f"{step} is in the temporary directory {folder}"
+			if os.path.isfile(os.path.join(folder, CACHE_TAG)):
+				return f"{step} is in the cache directory {folder}"
+			folder = os.path.dirname(folder)
+	return None
+
+
+def pythonProblem(path):
+	"""Why the shim and the probe can't be started with path, or None. Its version is not asked: the probe runs the shim."""
+	why = toolProblem(path, PYTHON_KEY)
+	if why:
+		return why
+	place = unstablePlace(path)
+	return place and f"{path} (toolchains tools.{PYTHON_KEY}) can disappear while a process runs: {place}"
 
 
 def sliceLimits(config, cap):
@@ -264,7 +280,7 @@ def probe(guard, limits, config):
 	files must report started under the slice and read back the limits that were set."""
 	channel = guard.channel()
 	try:
-		command = guard.wrap([sys.executable, "-I", "-c", READ_SLICE, config["root"], PROC_CGROUP], channel)
+		command = guard.wrap([guard.python, "-I", "-c", READ_SLICE, config["root"], PROC_CGROUP], channel)
 		ok, out, why = run(command, config, env=guard.env(), pass_fds=channel.passFds)
 		channel.closeWrite()
 		if not ok:
@@ -293,10 +309,10 @@ def problem(config):
 	if cap < 1:
 		return None, f"{cpus} CPU(s) are available and cpu_reserve_count keeps {config['reserve']}"
 	why = (mountProblem(config["root"]) or toolProblem(config["systemdRun"], "systemd-run")
-		or toolProblem(config["systemctl"], "systemctl"))
+		or toolProblem(config["systemctl"], "systemctl") or pythonProblem(config["python"]))
 	if why:
 		return None, why
-	guard = SystemdUserScope(cap, config["systemdRun"], config["slice"], config["root"], config["path"])
+	guard = SystemdUserScope(cap, config)
 	limits = sliceLimits(config, cap)
 	properties = [f"CPUQuota={cap * PERCENT_PER_CPU}%", f"MemoryMax={limits[1]}", f"MemorySwapMax={limits[2]}"]
 	ok, _, why = run([config["systemctl"], "--user", "set-property", "--runtime", config["slice"], *properties], config,

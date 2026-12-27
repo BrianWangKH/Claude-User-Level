@@ -101,7 +101,7 @@ def _createOrRefuse(cwd, branch, target, fetch, flowMode, interactive):
 	try:
 		base = driverGit.homeconfig(mainRoot, "target-branch", ".", *([target] if target else [])).strip()
 	except GitError as error:
-		raise Refused("cannot resolve target branch", f"{error}\n")
+		raise Refused(f"cannot resolve target branch: {error}")
 	local = mode == config.driverValue("driver_fetch_origin_local_mode")
 	baseRef = f"refs/heads/{base}" if local else f"refs/remotes/origin/{base}"
 	if not _verify(mainRoot, baseRef):

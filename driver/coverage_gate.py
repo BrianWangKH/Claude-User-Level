@@ -18,12 +18,14 @@ import pathlib
 import subprocess
 from typing import NamedTuple
 
-from driver import change_source, config, gate_limits
+from driver import change_source, config, gate_limits, git
+from driver.gate_report import contractProblem, parseReport, problemText
 
 PASS = "pass"
 BLOCK = "block"
 ERROR = "error"
 SKIPPED = "skipped"
+REPORT_GATE = "coverage"  # the gate its report names (coverage-gate-core report.rs)
 
 
 class CoverageResult(NamedTuple):
@@ -36,20 +38,12 @@ class CoverageResult(NamedTuple):
 	derivesTargets: bool = None  # the command's targets come from the changed files (the binary's "derives_targets")
 	commandHint: str = ""  # the coverage command's hint for a rule 5 message (commandHint, set by scanChanges); "" when none
 	measured: bool = None  # the binary's "measured": a coverage report was produced and read; None when the tests did not run
+	olderSources: tuple = ()  # changed sources of the home's built programs the tests ran with (given_programs.noted)
 
 
 def binaryPath():
 	"""The configured binary, relative to the home root (the directory that holds config/)."""
 	return str(pathlib.Path(config.CONFIG_DIR).parent / config.driverValue("driver_coverage_gate_binary"))
-
-
-def parseReport(text):
-	"""The JSON object the binary printed, or None when the text is not one."""
-	try:
-		report = json.loads(text)
-	except ValueError:
-		return None
-	return report if isinstance(report, dict) else None
 
 
 def reportTiming(report):
@@ -64,8 +58,8 @@ def reportTiming(report):
 
 
 def coverageFields(report):
-	"""(missing, derivesTargets) the binary reported on a pass. An absent or null key gives () or None (an older binary).
-	A value of the wrong type raises ValueError."""
+	"""(missing, derivesTargets) the binary reported. An absent or null key gives () or None (a skip or an error has none; a
+	pass must have both, passProblem). A value of the wrong type raises ValueError."""
 	missing, derives = report.get("missing_in_report"), report.get("derives_targets")
 	if missing is not None and (not isinstance(missing, list) or not all(isinstance(path, str) for path in missing)):
 		raise ValueError(f"missing_in_report is not a list of paths: {missing!r}")
@@ -76,7 +70,7 @@ def coverageFields(report):
 
 def measuredFlag(report):
 	"""The binary's "measured": true when a coverage report was produced and read, false when the language has no coverage
-	(the tests ran alone). An absent or null key means true: an older binary had no test-only run and always measured."""
+	(the tests ran alone). An absent or null key means true (a pass must have it, passProblem)."""
 	measured = report.get("measured")
 	if measured is None:
 		return True
@@ -96,7 +90,7 @@ def blockMessage(report):
 	reason = report.get("reason")
 	if isinstance(reason, str) and reason.strip():
 		parts.append(reason)
-	findings = report.get("findings") or []
+	findings = report["findings"]
 	if findings:
 		parts.append("coverage-gate findings: " + json.dumps(findings, sort_keys=True))
 	return "\n".join(parts) or "coverage-gate: the tests failed (no reason given)"
@@ -114,13 +108,21 @@ def runCoverageGate(cwd, language, files, outFile, binary=None, *, fullSuite=Fal
 	for path in files:
 		command.extend(["--path", path])
 	try:
-		done = gate_limits.runGateProcess(command, cwd)
-	except (OSError, subprocess.SubprocessError) as error:
+		done = gate_limits.runGateProcess(command, cwd, env=git.programEnv(cwd))  # the binary runs git on the worktree
+	except (git.GitError, OSError, subprocess.SubprocessError) as error:
 		return errorResult(f"coverage-gate: cannot run {program}: {error}")
 	return coverageOutcome(done, outFile)
 
 
+def passProblem(report):
+	"""The keys a pass must have and lacks: what it measured and what it left out. Read as "nothing is missing" they would hide
+	a changed file the run did not cover (crap_gate rule 5)."""
+	lacking = [key for key in ("measured", "missing_in_report", "derives_targets") if report.get(key) is None]
+	return f"a pass without {', '.join(lacking)}" if lacking else ""
+
+
 def coverageOutcome(done, outFile):
+	"""The CoverageResult of one run. A pass, block or skip needs its whole report (gate_report.contractProblem)."""
 	codes = config.exitCodeMap("driver_coverage_gate_exit_codes")
 	report = parseReport(done.stdout)
 	if report is None:
@@ -132,6 +134,12 @@ def coverageOutcome(done, outFile):
 		measured = measuredFlag(report)
 	except ValueError as error:
 		return errorResult(f"coverage-gate: {error}")
+	status = {codes["pass"]: PASS, codes["block"]: BLOCK, codes["skipped"]: SKIPPED}.get(done.returncode)
+	if status is not None:
+		problem = contractProblem(report, REPORT_GATE, status, empty=("problems",) if status == BLOCK else ("findings", "problems"),
+			lists=("findings",) if status == BLOCK else ()) or (passProblem(report) if status == PASS else "")
+		if problem:
+			return errorResult(f"coverage-gate: exit {done.returncode}: {problem}")
 	if done.returncode == codes["pass"]:
 		return passingCoverage(report, outFile, measured, seconds, workers, missing, derives)
 	if done.returncode == codes["skipped"]:
@@ -141,8 +149,7 @@ def coverageOutcome(done, outFile):
 		return CoverageResult(SKIPPED, reason, None, seconds, workers)
 	if done.returncode == codes["block"]:
 		return CoverageResult(BLOCK, blockMessage(report), None, seconds, workers, measured=measured)
-	detail = done.stderr.strip() or json.dumps(report, sort_keys=True)
-	return errorResult(f"coverage-gate: exit {done.returncode}: {detail}")
+	return errorResult(f"coverage-gate: exit {done.returncode}: {problemText(done)}")
 
 
 def passingCoverage(report, outFile, measured, seconds, workers, missing, derives):

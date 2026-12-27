@@ -8,7 +8,7 @@ facts, error gives an error object. merge: done gives merged, refused gives a re
 error. Nothing is guessed: a git failure, a state file that cannot be read, or git output that cannot be trusted (anything
 on stderr of a call that exits 0) is an error, never a fact and never a merge.
 
-Every git call runs with the repository's hooks off (core.hooksPath=/dev/null). A merge runs under the main checkout's lock
+Every git call goes through git.run (the trust boundary) with the repository's hooks off, the merge commit's too. A merge runs under the main checkout's lock
 (<main>/.hook-only/auto-merge/lock), is --no-ff of exactly the checked commit, and must leave the merge commit with exactly
 the target's head before it and the checked commit as its second parent; only then is its record appended.
 """
@@ -20,11 +20,11 @@ import json
 import os
 import re
 import stat
-import subprocess
 from contextlib import contextmanager
 from typing import NamedTuple
 
-from driver import config, merge_checks
+from driver import config, git, merge_checks
+from driver.path_rules import pathMatches
 
 # Protocol names: the auto-merge state that agent-guard, wt_queue and the older hooks read. Not settings.
 STATE_DIR = (".hook-only", "auto-merge")
@@ -79,12 +79,11 @@ class Failed(Exception):
 # ---- git calls -----------------------------------------------------------------------------------------------------
 
 def _call(cwd, args, env=None):
-	"""git -C cwd with the repository's hooks off: the completed process. Failed only when git cannot be started."""
-	fullEnv = {**os.environ, **(env or {})}
+	"""git.run with the repository's hooks off: the completed process. Failed when git cannot be started or may not run
+	on the worktree."""
 	try:
-		return subprocess.run(["git", "-C", str(cwd), "-c", "core.hooksPath=/dev/null", *args], capture_output=True,
-			env=fullEnv, check=False)
-	except OSError as error:
+		return git.run(cwd, "-c", "core.hooksPath=/dev/null", *args, env=env)
+	except (git.GitError, OSError) as error:
 		raise Failed(f"git can't be run: {error}")
 
 
@@ -229,43 +228,6 @@ def _firstParentAfter(worktree, reviewed):
 
 # ---- path rules ----------------------------------------------------------------------------------------------------
 
-def _globRegex(pattern):
-	"""The narrow glob rule as a regular expression: * and ? stay in one segment, **/ is any number of directories
-	(none included), ** elsewhere is anything; "." does not match a newline."""
-	out = []
-	at = 0
-	while at < len(pattern):
-		if pattern.startswith("**/", at):
-			out.append("(?:.*/)?")
-			at += 3
-		elif pattern.startswith("**", at):
-			out.append(".*")
-			at += 2
-		elif pattern[at] == "*":
-			out.append("[^/]*")
-			at += 1
-		elif pattern[at] == "?":
-			out.append("[^/]")
-			at += 1
-		else:
-			out.append(re.escape(pattern[at]))
-			at += 1
-	return "".join(out)
-
-
-def pathMatches(path, pattern):
-	"""The narrow rule (path_matches): a glob, a pattern ending in "/" as a prefix, else the path itself or a directory
-	prefix. A trailing "/" on a glob leaves it unanchored at the end: a prefix of the path that matches is enough."""
-	if "*" in pattern or "?" in pattern:
-		regex = _globRegex(pattern)
-		if pattern.endswith("/"):
-			return re.match(regex, path) is not None
-		return re.fullmatch(regex, path) is not None
-	if pattern.endswith("/"):
-		return path.startswith(pattern)
-	return path == pattern or path.startswith(pattern + "/")
-
-
 def holdMatches(path, pattern):
 	"""A hold pattern against a path: the driver's rule (merge_checks.isHeld, fnmatch where * and ? cross "/") or
 	the narrow rule, whichever holds. Holding more than either alone, never less."""
@@ -345,6 +307,12 @@ def _leftovers(worktree, ignored, placeholders):
 		shown = _asciiText(path) if source is None else f"{_asciiText(source)} -> {_asciiText(path)}"
 		lines.append(f"{code.decode('ascii')} {shown}")
 	return lines
+
+
+def leftoversOf(worktree):
+	"""_leftovers with the configured patterns: what the clean check of a merge counts."""
+	return _leftovers(worktree, config.driverValue("driver_merge_origin_ignored_dirty_patterns"),
+		config.driverValue("driver_local_merge_placeholder_files"))
 
 
 # ---- quality file, guard file and detection ------------------------------------------------------------------------
@@ -659,9 +627,7 @@ def _facts(worktree, main, target, reviewedHead):
 	contained = _isAncestor(worktree, targetRef, "HEAD")
 	mergeRunNeeded = not contained
 	already = _mergeCommitOf(main, targetRef, head)
-	ignored = config.driverValue("driver_merge_origin_ignored_dirty_patterns")
-	placeholders = config.driverValue("driver_local_merge_placeholder_files")
-	leftovers = _leftovers(worktree, ignored, placeholders)
+	leftovers = leftoversOf(worktree)
 	changed = _names(worktree, f"{base}...HEAD")
 	quality = _quality(worktree, base)
 	held = [path for path in changed if any(holdMatches(path, pattern) for pattern in quality.hold)]

@@ -78,6 +78,8 @@ wt status empty-response
 
 Let launch create the branch and worktree. The copied plan in the worktree is under `plans/empty-response.md`. A successful launch means the run started. Check its node, outcome and pending question before taking any action.
 
+To develop the topic in conversation instead of a driver run, type `/new-worktree` with the plan's branch in the main checkout, then `/feature-flow empty-response` in the new worktree. In PR mode, `/pr-conflict empty-response` checks the open PR for conflicts with its target branch after a fresh fetch. After a merge, `/finish-worktree empty-response` reviews the topic's cost and removes its worktree.
+
 ## 4. Inspect the result
 
 Look for the regression case and the implementation change. Check what happened on the original code, which gates ran or skipped, and whether review covered the final revision. In PR mode, inspect and integrate the branch yourself. In local mode check whether the driver merged or requested approval.

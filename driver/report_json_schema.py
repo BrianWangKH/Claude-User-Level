@@ -104,6 +104,14 @@ def mutantSchemaFields():
 	return loadSchema(pathlib.Path(config.CONFIG_DIR).parent / config.driverValue("driver_mutant_schema_file"))
 
 
+def greenMutantsSchema():
+	"""The JSON Schema of the mutants for green cases (green_proof.py): objects with exactly the fields of the file named by
+	driver_green_mutant_schema_file. No limit on their number: each green case needs one."""
+	fields = loadSchema(pathlib.Path(config.CONFIG_DIR).parent / config.driverValue("driver_green_mutant_schema_file"))
+	return {"type": "array",
+		"items": {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}
+
+
 def mutantsSchema():
 	"""The JSON Schema of the optional mutants field: a list of at most driver_mutants_max_count objects, each with exactly
 	the fields and types of the mutant schema file (mutantSchemaFields). The mutation scan's plan is written from them."""
@@ -117,7 +125,7 @@ def mutantsSchema():
 
 def schemaFor(role, schemaFile=None):
 	"""The role's JSON Schema read from schemaFile (default: the configured report-schema.json), or None. A role in
-	driver_mutants_roles also gets the optional mutants field (mutantsSchema) beside its header fields."""
+	driver_mutants_roles also gets the two optional mutants fields (mutantsSchema, greenMutantsSchema) beside its header fields."""
 	path = schemaFile if schemaFile is not None else defaultSchemaPath()
 	out = build(loadSchema(path), role)
 	if out is not None and role == "epic-pm":
@@ -127,12 +135,13 @@ def schemaFor(role, schemaFile=None):
 			"then": {"required": ["tasks"]}}]
 	if out is not None and role in config.driverValue("driver_mutants_roles"):
 		out["properties"][config.driverValue("driver_mutants_field")] = mutantsSchema()
+		out["properties"][config.driverValue("driver_green_mutants_field")] = greenMutantsSchema()
 	return out
 
 
 def violation(schema, value):
 	"""The reason value (a report header) breaks the role's schema, or "" when it fits. It covers exactly the keywords
-	build() and mutantsSchema() emit: an object with properties, required, additionalProperties false; fields of type
+	build(), mutantsSchema() and greenMutantsSchema() emit: an object with properties, required, additionalProperties false; fields of type
 	string (pattern, minLength), integer (minimum, maximum), array (items, minItems, maxItems) and object (the same as the
 	top level), and allOf if/then conditions. Not a general JSON Schema validator; any other value is a violation."""
 	if not isinstance(value, dict):

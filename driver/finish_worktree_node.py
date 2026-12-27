@@ -134,6 +134,9 @@ def _removeOrRefuse(mainRoot, topic, remove, fetch, flowMode, cleanRule):
 		return _goneOrRefuse(mainRoot, topic, remove)
 	if path == mainRoot:
 		raise Refused(f"{topic} is the main checkout")
+	driverGit.trustWorktree(mainRoot, path)  # also for a run from the command line, where no graph node did it
+	if os.path.isdir(path):  # a directory that is gone has no pointer to judge: the mode read below says so
+		driverGit.requireTrusted(path)
 	try:
 		mode = (flowMode or driverGit.flowModeOf)(path)
 	except GitError:

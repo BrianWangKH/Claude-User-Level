@@ -19,7 +19,7 @@
  "unit_suffixes": ["_seconds", "_minutes", "_hours", "_days", "_ms", "_usd", "_pct", "_chars", "_lines", "_kb", "_bytes", "_factor", "_count", "_max", "_usd_per_mtok"],
  "_note_unitless_keys": "C3: numeric keys that have no unit: schema and driver_status_version (format versions), estimate_fixed_quantile (a quantile, 0 to 1).",
  "unitless_keys": ["schema", "driver_status_version", "estimate_fixed_quantile"],
- "_note_forbidden_rules": "Rules of hooks/tools/conformance.py that allow no violation: a violation of one fails conformance.py and its test (hooks/tests/test_conformance.py, not included in the public version) even with --write-snapshot --allow-new, and the snapshot may not list one. A rule joins once its snapshot entries are gone; it never leaves.",
+ "_note_forbidden_rules": "Rules of hooks/tools/conformance.py that allow no violation: a violation of one fails conformance.py and its test (hooks/tests/test_conformance.py) even with --write-snapshot --allow-new, and the snapshot may not list one. A rule joins once its snapshot entries are gone; it never leaves.",
  "forbidden_rules": ["C1", "C3", "H14", "H15", "M3", "T3", "T4"],
  "_note_pure_modules": "H15: the modules that hold pure decisions (plain data in, plain data out). Every listed file must exist and parse; one may import only the modules of pure_allowed_imports and the other listed modules, and may name no builtin of pure_banned_builtins. A module joins the list; none leaves it to pass.",
  "pure_modules": ["hooks/lib/memory_fit.py"],

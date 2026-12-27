@@ -4,7 +4,7 @@
 //! pyrightconfig.json or pyproject.toml is never read. Any diagnostic (error, warning or information) is a finding;
 //! pyright exits 0 on warnings, so a warning with a pass exit is an error (fail closed).
 
-use crate::{invoke, judge, plain_paths, Context, Outcome};
+use crate::{invoke, judge, plain_paths, Context, Outcome, ToolRun};
 use crate::skip::{installed, python_env};
 use gate_runner_core::report::{raw_finding, Finding, Report};
 use serde_json::Value;
@@ -31,7 +31,8 @@ pub fn run(ctx: &Context, targets: &[PathBuf]) -> Outcome {
     args.push("--project".into());
     args.push(rule_file.display().to_string());
     args.extend(targets.iter().map(|t| t.display().to_string()));
-    let output = match invoke(ctx, GATE, args, vec![]) {
+    let run = ToolRun { rule_files: vec![rule_file], ..ToolRun::new(GATE, args, targets) };
+    let output = match invoke(ctx, &run) {
         Ok(output) => output,
         Err(problem) => return Report::error(GATE, problem).into(),
     };
@@ -44,7 +45,7 @@ pub fn run(ctx: &Context, targets: &[PathBuf]) -> Outcome {
         },
         Err(e) => problems.push(format!("pyright output is not JSON ({e})")),
     }
-    judge(ctx, GATE, output.exit_code, findings, problems)
+    judge(ctx, GATE, &output, findings, problems)
 }
 
 fn finding(item: &Value) -> Finding {

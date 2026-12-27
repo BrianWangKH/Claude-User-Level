@@ -5,7 +5,7 @@ skill import it, and a sandboxed session reads scripts/: the standard library, c
 only, never hooks/.
 
 Three rules the quality gates keep in hooks/lib/qg_common.py are mirrored here, each naming the function it
-mirrors; a test (not included in the public version) runs both on the same repos and patterns, so a mirror can't drift
+mirrors; a test runs both on the same repos and patterns, so a mirror can't drift
 silently:
 - diffBase: the merge-base of HEAD with the recorded topic target (homeconfig.integrationBase), the base the
   gates diff against, except while a merge is in

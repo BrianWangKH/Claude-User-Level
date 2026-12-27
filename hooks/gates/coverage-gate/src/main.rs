@@ -4,18 +4,34 @@
 //! only runs its tests, and that pass has `measured` false and writes no --out), 1 block (the tests failed), 2 error (never
 //! a pass), 3 skipped (the language has no test command, or its tool is not on PATH). The profile is `languages.<name>` of <dir>/.claude/quality-gates.json
 //! over the home toolchain profile; the home values come from config/home.json with config/local.json over it.
+//!
+//! coverage-gate --seccomp-exec <bwrap command line> is no coverage run: it is how the Python gates
+//! (`qg_common.sandboxLine`) get the seccomp filter of the gate sandbox. The process becomes the configured
+//! bwrap with the filter added (`sandbox::exec_with_filter`), so the exit code and the output are bwrap's. When it can't,
+//! nothing has run: the reason goes to stderr and the exit code is 126. `--for <path>` before the line asks for the filter
+//! of another sandbox that shares the gates' (`driver/opencode_sandbox.py`: `opencode`), with the differences
+//! `gate_sandbox` names for it. The caller outside the sandbox chooses the path; nothing inside can.
 
-use coverage_gate_core::{home, measure, normalized_json, HomeConfig, ProcessRunner, Report, Request, Status};
+use coverage_gate_core::{home, load_start, measure, normalized_json, sandbox, HomeConfig, ProcessRunner, Report, Request, Status};
+use std::convert::Infallible;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const NAME: &str = "coverage";
 const USAGE: &str = "usage: coverage-gate --repo <dir> --language <name> --out <file> [--output-log <file>] [--path <changed file>]...";
+/// This program's file name in the installed layout (`<home>/hooks/bin/<name>`), by which it finds its home. Not the
+/// `gate` of its report, which is `coverage`.
+const BINARY: &str = "coverage-gate";
+/// The first argument that asks for the sandbox start instead of a coverage run.
+const SECCOMP_EXEC: &str = "--seccomp-exec";
+/// Before the bwrap line: the filter is the one of the path named next.
+const FOR_PATH: &str = "--for";
+/// The shell's code for a program that can't be executed, which `gate_sandbox.not_started_exit_codes` lists.
+const NOT_STARTED: u8 = 126;
 
-/// The parsed command line. `output_log` is the file a red run's whole output goes to: --output-log, else --out with
-/// `.output.log` appended.
+/// The parsed command line. `output_log` is the file the whole output of a red run, or of a run whose exit code is no
+/// result, goes to: --output-log, else --out with `.output.log` appended.
 struct Call {
     repo: PathBuf,
     language: String,
@@ -26,7 +42,10 @@ struct Call {
 
 fn main() -> ExitCode {
     // nosemgrep: args — the CLI intentionally parses argv; it is not used to make a security decision.
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|first| first == SECCOMP_EXEC) {
+        return seccomp_exec(args.split_off(1));
+    }
     let report = execute(&args);
     println!("{}", report.to_json());
     ExitCode::from(report.status.exit_code())
@@ -37,7 +56,7 @@ fn execute(args: &[String]) -> Report {
         Ok(call) => call,
         Err(problem) => return Report::error(problem),
     };
-    let config = match home::home_root(NAME, env!("CARGO_MANIFEST_DIR"))
+    let config = match home::home_root(BINARY, env!("CARGO_MANIFEST_DIR"))
         .and_then(|root| HomeConfig::load(&root))
     {
         Ok(config) => config,
@@ -58,6 +77,22 @@ fn execute(args: &[String]) -> Report {
         },
         _ => measured.report,
     }
+}
+
+/// Becomes the bwrap of `args` (`[--for <path>] <bwrap line>`) under the seccomp filter; returns only when that failed.
+fn seccomp_exec(args: Vec<String>) -> ExitCode {
+    let Err(problem) = home::home_root(BINARY, env!("CARGO_MANIFEST_DIR")).and_then(|root| start_filtered(args, &root));
+    eprintln!("{BINARY} {SECCOMP_EXEC}: {problem}");
+    ExitCode::from(NOT_STARTED)
+}
+
+fn start_filtered(mut args: Vec<String>, root: &Path) -> Result<Infallible, String> {
+    if args.first().is_none_or(|first| first != FOR_PATH) {
+        return sandbox::exec_with_filter(args, &load_start(root, None)?);
+    }
+    let path = args.get(1).ok_or_else(|| format!("{FOR_PATH} needs the name of a path"))?;
+    let settings = load_start(root, Some(path))?;
+    sandbox::exec_with_filter(args.split_off(2), &settings)
 }
 
 fn write_out(out: &Path, cover: &coverage_gate_core::Coverage) -> Result<(), String> {

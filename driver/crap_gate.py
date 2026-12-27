@@ -16,13 +16,15 @@ gate's, ported exactly from hooks/lib/crap-gate-core/src/judge.rs:
 - Rule 5 (judge.rs:154-162, unmeasured_finding): a changed file the coverage run left out (coverage_missing), when the
   targets come from the diff (coverage_derives_targets). Otherwise such a file is named in the result's note only.
 The rules are judged in this order: per file rule 2 then rule 3 or rule 5, then rule 4 over all files.
+A file the repo's guard file names (.claude/guard-paths.json tests and qaConfig, at the diff base) is not judged by any of
+these rules: lint-gate marks it guarded in the facts file. Facts without the mark are judged; a mark that is not true or
+false is an error.
 The limits come from config/home.json quality (ccn_max, crap_max, marker_new_max), overridden by the repo's
 .claude/quality-gates.json limits at the base commit, read as the Rust gates read them (static-gate-core gate/evaluate.rs,
 the limits merge). Every name of a file or key comes from config/home.json driver section; nothing is hard-coded.
 """
 
 import json
-import subprocess
 from typing import NamedTuple
 
 from driver import config, git
@@ -74,6 +76,7 @@ FILE_FACTS = {"path": isStr, "changed_lines": isList(isInt), "marked_lines": isL
 	"functions_now": isList(lambda item: hasFields(item, FUNCTION_NOW)),
 	"functions_base": isList(lambda item: hasFields(item, FUNCTION_BASE))}
 MARKER = {"line": isInt, "has_reason": isBool}
+GUARDED = "guarded"
 FILE_MARKERS = {"markers": isList(lambda item: hasFields(item, MARKER))}
 
 
@@ -97,6 +100,8 @@ def loadFacts(path):
 		if "markers" not in file:
 			raise CrapInputError(f"crap-gate: facts file {path}: {file['path']} has no markers key (the facts predate rule 4; "
 				"rerun the static gate)")
+		if not isBool(file.get(GUARDED, False)):
+			raise CrapInputError(f"crap-gate: facts file {path}: {file['path']}: {GUARDED} is not true or false")
 	if not all(hasFields(file, FILE_MARKERS) for file in data["files"]):
 		raise CrapInputError(f"crap-gate: facts file {path} does not have the static facts shape")
 	return data["files"]
@@ -214,7 +219,7 @@ def judgeCrap(factsPath, coveragePath, ccnMax, crapMax, markerMax, missing=(), d
 	diff (rule 5); commandHint is the coverage command's hint that ends the rule 5 message ("" adds nothing). A pass or a
 	block is a CrapResult; an unreadable or malformed input is an error, never a pass."""
 	try:
-		files = loadFacts(factsPath)
+		files = [file for file in loadFacts(factsPath) if not file.get(GUARDED, False)]
 		cover = loadCoverage(coveragePath)
 	except CrapInputError as error:
 		return CrapResult(ERROR, str(error), "")
@@ -243,14 +248,14 @@ def judgeCrap(factsPath, coveragePath, ccnMax, crapMax, markerMax, missing=(), d
 
 def repoLimits(cwd, baseRef=None):
 	"""The limits object of the repo's quality file at the base commit ({} when the file is not there). The base is
-	merge-base(HEAD, baseRef), as git.readGuard reads it. A renamed limit or a file that is not a JSON object is an error."""
+	git.baseCommit's, as git.readGuard reads it. A renamed limit or a file that is not a JSON object is an error."""
 	base = git.baseCommit(cwd, baseRef)
 	name = config.driverValue("driver_quality_config_file")
-	done = subprocess.run(["git", "-C", cwd, "show", f"{base}:{name}"], capture_output=True, text=True, check=False)
+	done = git.run(cwd, "show", f"{base}:{name}")
 	if done.returncode != 0:
 		return {}
 	try:
-		repo = json.loads(done.stdout)
+		repo = json.loads(done.stdout.decode("utf-8"))
 	except ValueError as error:
 		raise LimitsError(f"{name} is not valid JSON: {error}") from error
 	if not isinstance(repo, dict):

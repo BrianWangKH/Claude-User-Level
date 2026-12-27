@@ -4,14 +4,14 @@ The reviewer runs as the spec-reviewer role through roleNode (evidence, the work
 prompt carries the run, the round, the test plan path and the feature plan path. Its report (agents/spec-reviewer.md):
 STATUS first, then VERDICT (APPROVE or CHANGES REQUESTED), then QUESTIONS (or none), then the numbered findings and one
 Q1: line per question. verdictOf reads it:
-approved (DONE, APPROVE, no question), questions (DONE with open questions: they go to the user first, so they win over
-findings), findings (DONE, CHANGES REQUESTED with findings text; the message is the body), blocked (BLOCKED), or error
+approved (DONE, APPROVE, no question), questions (DONE with open questions: the judge receives only questions,
+while the planner keeps the findings), findings (DONE, CHANGES REQUESTED with findings text; the message is the body), blocked (BLOCKED), or error
 (anything else; CHANGES REQUESTED with no findings text included). An error is never a pass.
 """
 
 from driver import config
 from driver.adapter import STATUS_DONE
-from driver.agent_report import STATUS_BLOCKED, bodyOf, questionTextOf, statusOf
+from driver.agent_report import QUESTION_LINE, STATUS_BLOCKED, bodyOf, questionTextOf, statusOf
 from driver.nodes import personDecisionOf, roleNode, sessionUpdate
 
 APPROVED = "approved"
@@ -51,6 +51,11 @@ def verdictOf(report, role="spec-reviewer"):
 			return ERROR, f"{role} VERDICT CHANGES REQUESTED with no findings text"
 		return FINDINGS, findings
 	return APPROVED, ""
+
+
+def findingsWithoutQuestions(report):
+	"""Keep the reviewer's prose across the judge step without reissuing answered questions."""
+	return "\n".join(line for line in bodyOf(report).splitlines() if not QUESTION_LINE.match(line.strip())).strip()
 
 
 def buildPrompt(run, round_, testPlan, plan):

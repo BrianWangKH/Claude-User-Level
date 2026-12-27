@@ -1,0 +1,8 @@
+{
+  "cases": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+  "file": {"type": "string", "minLength": 1},
+  "line": {"type": "integer", "minimum": 1},
+  "original": {"type": "string"},
+  "mutated": {"type": "string"},
+  "breaks": {"type": "string", "minLength": 1}
+}

@@ -50,9 +50,31 @@ def isIgnored(root, path):
 	return git(root, "check-ignore", "-q", "--no-index", probe).returncode == 0
 
 
+def prepareConfigDir(root):
+	"""Give sandbox write protection an existing directory. Never replace a file or follow a project symlink."""
+	parent = os.path.join(root, ".claude")
+	try:
+		os.mkdir(parent, 0o700)
+	except FileExistsError:
+		pass
+	fd = os.open(parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+	try:
+		try:
+			os.mkdir("config", 0o700, dir_fd=fd)
+		except FileExistsError:
+			pass
+	finally:
+		os.close(fd)
+
+
 def builtIn(root, commonDir, fix):
 	results = []
 	mainRoot = os.path.dirname(commonDir)
+	if fix:
+		try:
+			prepareConfigDir(mainRoot)
+		except OSError as error:
+			results.append(("MISSING", "config-dir", str(error)))
 	worktrees = os.path.join(os.path.dirname(mainRoot), "worktrees")
 	if os.path.isdir(worktrees):
 		results.append(("OK", "worktrees-dir", ""))
@@ -130,7 +152,8 @@ def checksFileOf(argv):
 
 
 def sessionCache():
-	"""Leave cache creation to uv inside the Bash sandbox."""
+	"""The session's private uv cache and Go build cache, made by the tools inside the Bash sandbox. The person's Go cache is
+	read through scripts/go-cache-layer.py (home.json gate_sandbox env_set GOCACHEPROG, the same line the gates use)."""
 	envFile = os.environ.get("CLAUDE_ENV_FILE")
 	if not envFile:
 		return
@@ -139,7 +162,10 @@ def sessionCache():
 
 	found = wheels.environment(homeconfig.load("driver")["driver_wheels"])
 	with open(envFile, "a", encoding="utf-8") as handle:
-		handle.write(f'export UV_CACHE_DIR="${{TMPDIR:?}}/uv-{uuid.uuid4().hex}"\n')
+		session = uuid.uuid4().hex
+		layer = shlex.quote(homeconfig.load("gate_sandbox")["env_set"]["GOCACHEPROG"])
+		handle.write(f'export UV_CACHE_DIR="${{TMPDIR:?}}/uv-{session}" GOCACHE="${{TMPDIR:?}}/go-build-{session}" '
+			f"GOCACHEPROG={layer}\n")
 		handle.writelines(f"export {name}={shlex.quote(value)}\n" for name, value in found.items())
 
 

@@ -6,7 +6,7 @@
 //! Known gap (unverified): golangci-lint honours `//nolint` comments in the checked code; the gate has no flag to switch
 //! that off from config.
 
-use crate::{invoke_in, judge, placeholder_values, plain_paths, render_rule, Context, Scratch, LIMIT_PLACEHOLDER, Outcome};
+use crate::{invoke, judge, placeholder_values, plain_paths, render_rule, Context, Scratch, ToolRun, LIMIT_PLACEHOLDER, Outcome};
 use crate::skip::installed;
 use gate_runner_core::report::{raw_finding, Finding, Report};
 use serde_json::Value;
@@ -48,7 +48,16 @@ pub fn run(ctx: &Context, manifest: &Path) -> Outcome {
     args.push("--config".into());
     args.push(rule_file.display().to_string());
     args.push("./...".into());
-    let output = match invoke_in(ctx, GATE, args, vec![], Some(dir)) {
+    // Its own cache; the default one is in the home, which the run can't write.
+    let cache = scratch.path().join("cache").display().to_string();
+    let checked = [manifest.to_path_buf()];
+    let run = ToolRun {
+        env: vec![("GOLANGCI_LINT_CACHE".to_string(), cache)],
+        working_dir: Some(dir),
+        scratch: Some(scratch.path()),
+        ..ToolRun::new(GATE, args, &checked)
+    };
+    let output = match invoke(ctx, &run) {
         Ok(output) => output,
         Err(problem) => return Report::error(GATE, problem).into(),
     };
@@ -62,7 +71,7 @@ pub fn run(ctx: &Context, manifest: &Path) -> Outcome {
         },
         Err(e) => problems.push(format!("golangci-lint output is not JSON ({e})")),
     }
-    judge(ctx, GATE, output.exit_code, findings, problems)
+    judge(ctx, GATE, &output, findings, problems)
 }
 
 fn finding(item: &Value) -> Finding {

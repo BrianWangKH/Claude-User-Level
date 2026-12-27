@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 gate-runner-core = { path = "../gate-runner-core" }
 regex = "=1.13.2"
+related-tests-core = { path = "../related-tests-core" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 sha2 = "=0.10.9"
 tree-sitter = "=0.27.2"

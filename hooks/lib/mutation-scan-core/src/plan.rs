@@ -1,6 +1,7 @@
 //! The plan: candidate lines, their mutants and the selection. A candidate is a
 //! changed line that the coverage run executed (hits > 0) and that no exclusion marker covers (the facts' marked
-//! lines). A changed file whose language has no syntax profile refuses the whole plan before the baseline runs.
+//! lines). A file the repo's guard file names (the facts' guarded mark) has none. A changed file whose language has no
+//! syntax profile refuses the whole plan before the baseline runs.
 //! A file with no coverage entry gives no mutants and no note. An unreadable input or a bad profile is an error:
 //! nothing is returned for it, so the caller writes nothing.
 
@@ -51,7 +52,7 @@ pub fn plan(inputs: &Inputs) -> Result<Plan, String> {
     }
     let mut all = Vec::new();
     let mut lines_total = 0;
-    for (file, value) in facts.iter().zip(profiles) {
+    for (file, value) in facts.iter().zip(profiles).filter(|(file, _)| !file.guarded) {
         let Some(hits) = coverage.get(&file.path) else {
             continue;
         };

@@ -96,7 +96,8 @@ QUOTA_KIND = "quota-usage"  # state-registry, location home: quota-snapshot.py's
 DRIVER_ROOT = HERE.parent.parent  # the directory that holds the driver package: src/ here, ~/.claude once applied
 WT_CONTROLS = HERE / "wt_controls.py"  # the driver's status is read through its driver-status command (no import: wt_controls imports this module)
 WORKER_CONTROL = HERE / "worker-control.py"
-DRIVER_STATUS_TIMEOUT_SECONDS = 90  # above wt_controls' own driver status timeout (60 s) plus the start of the run
+# Above wt_controls' own driver status timeout (hooks.wt_driver_status_timeout_seconds, 60 s) plus the start of the run.
+DRIVER_STATUS_TIMEOUT_SECONDS = 90
 BUSY_PHASES = ("running", "unknown")
 BRANCH = re.compile(r"^(feature|fix|plannedfix|hotfix)/[a-z0-9]+/([a-z0-9]+(?:-[a-z0-9]+){1,3})$")
 TAG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")

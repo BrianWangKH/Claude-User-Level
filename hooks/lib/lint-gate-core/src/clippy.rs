@@ -10,7 +10,7 @@
 //! scratch directory (the checked repository's `target/` is never written).
 
 use crate::config::CLIPPY_TEMPLATE;
-use crate::{invoke, judge, placeholder_values, plain_paths, render_rule, Context, Scratch, PLACEHOLDERS, Outcome};
+use crate::{invoke, judge, placeholder_values, plain_paths, render_rule, Context, Scratch, ToolRun, CLIPPY_PLACEHOLDERS, Outcome};
 use crate::skip::installed;
 use gate_runner_core::report::{Finding, Report};
 use serde_json::Value;
@@ -21,8 +21,8 @@ const GATE: &str = "clippy";
 /// `cargo clippy --manifest-path <m> --message-format json --offline --locked --all-targets -- <lint flags>`
 #[must_use]
 pub fn run(ctx: &Context, manifest: &Path) -> Outcome {
-    let manifest = manifest.display().to_string();
-    if let Err(problem) = plain_paths("manifest", &[manifest.clone().into()]) {
+    let checked = [manifest.to_path_buf()];
+    if let Err(problem) = plain_paths("manifest", &checked) {
         return Report::error(GATE, problem).into();
     }
     if let Err(outcome) = installed(ctx, GATE, "cargo") {
@@ -37,13 +37,13 @@ pub fn run(ctx: &Context, manifest: &Path) -> Outcome {
         Err(problem) => return Report::error(GATE, problem).into(),
     };
     let values = placeholder_values(ctx.config);
-    if let Err(problem) = render_rule(&template_dir.join(CLIPPY_TEMPLATE), &scratch.path().join("clippy.toml"), &PLACEHOLDERS, &values) {
+    if let Err(problem) = render_rule(&template_dir.join(CLIPPY_TEMPLATE), &scratch.path().join("clippy.toml"), &CLIPPY_PLACEHOLDERS, &values) {
         return Report::error(GATE, problem).into();
     }
     let mut args = vec![
         "clippy".to_string(),
         "--manifest-path".to_string(),
-        manifest,
+        manifest.display().to_string(),
         "--message-format".to_string(),
         "json".to_string(),
         "--offline".to_string(),
@@ -56,12 +56,13 @@ pub fn run(ctx: &Context, manifest: &Path) -> Outcome {
         ("CLIPPY_CONF_DIR".to_string(), scratch.path().display().to_string()),
         ("CARGO_TARGET_DIR".to_string(), scratch.path().join("target").display().to_string()),
     ];
-    let output = match invoke(ctx, "cargo", args, env) {
+    let run = ToolRun { env, scratch: Some(scratch.path()), ..ToolRun::new("cargo", args, &checked) };
+    let output = match invoke(ctx, &run) {
         Ok(output) => output,
         Err(problem) => return Report::error(GATE, problem).into(),
     };
     let (findings, problems) = read_lines(&output.stdout);
-    judge(ctx, GATE, output.exit_code, findings, problems)
+    judge(ctx, GATE, &output, findings, problems)
 }
 
 /// The findings and the problems of clippy's JSON lines (one object per line, the last one `build-finished`).

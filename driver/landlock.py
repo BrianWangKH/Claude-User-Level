@@ -4,46 +4,16 @@ A role process (the claude the adapter starts) gets two lists of roots. Write ro
 under them; read roots get read and execute rights only. Every other path is denied for read, write and execute.
 The driver grants the role its scoped checkout, topic scratch space and selected session state. Shared tools and
 caches are read-only. Git metadata is never writable. ABI 3 is required to mediate file truncation.
-The kernel ABI constants below are fixed by the Linux uapi header <linux/landlock.h>; the paths are not.
+The kernel calls are in landlock_rules.py.
 """
 
-import ctypes
 import functools
 import os
-import stat
 
-from driver import config, git
+from driver import config, git, landlock_rules
+from driver.landlock_rules import MIN_ABI, abiVersion, restrictProcess
 
-SYS_LANDLOCK_CREATE_RULESET = 444  # x86_64 syscall numbers
-SYS_LANDLOCK_ADD_RULE = 445
-SYS_LANDLOCK_RESTRICT_SELF = 446
-CREATE_RULESET_VERSION = 1 << 0
-RULE_PATH_BENEATH = 1
-PR_SET_NO_NEW_PRIVS = 38
-# Filesystem access rights of the uapi (ABI 3 or later).
-ACCESS_EXECUTE = 1 << 0
-ACCESS_READ_FILE = 1 << 2
-ACCESS_READ_DIR = 1 << 3
-ACCESS_TRUNCATE = 1 << 14
-ACCESS_WRITE = (
-	(1 << 1)   # WRITE_FILE
-	| (1 << 4)  # REMOVE_DIR
-	| (1 << 5)  # REMOVE_FILE
-	| (1 << 6)  # MAKE_CHAR
-	| (1 << 7)  # MAKE_DIR
-	| (1 << 8)  # MAKE_REG
-	| (1 << 9)  # MAKE_SOCK
-	| (1 << 10)  # MAKE_FIFO
-	| (1 << 11)  # MAKE_BLOCK
-	| (1 << 12)  # MAKE_SYM
-	| (1 << 13)  # REFER: rename between writable directories (tool environment creation)
-	| ACCESS_TRUNCATE
-)
-ACCESS_READ = ACCESS_READ_FILE | ACCESS_READ_DIR | ACCESS_EXECUTE
-ACCESS_HANDLED = ACCESS_WRITE | ACCESS_READ  # everything not granted by a rule is denied
-ACCESS_FILE_ONLY = ACCESS_READ_FILE | ACCESS_EXECUTE | (1 << 1) | ACCESS_TRUNCATE  # the rights a rule on a plain file may carry
-
-_libc = ctypes.CDLL(None, use_errno=True)
+RULES_FILE = os.path.abspath(landlock_rules.__file__)  # also a program (commandPrefix)
 
 
 class LandlockUnavailable(Exception):
@@ -54,65 +24,8 @@ class GitDirWritable(Exception):
 	"""A git dir lies under a writable root: the limit could not keep a role from writing it."""
 
 
-class RulesetAttr(ctypes.Structure):
-	_fields_ = [("handled_access_fs", ctypes.c_uint64)]
-
-
-class PathBeneathAttr(ctypes.Structure):
-	_pack_ = 1
-	_fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
-
-
-def _syscall(number, *args):
-	result = _libc.syscall(ctypes.c_long(number), *args)
-	if result < 0:
-		error = ctypes.get_errno()
-		raise OSError(error, os.strerror(error))
-	return result
-
-
-def abiVersion():
-	"""The Landlock ABI version, or 0 when the kernel has none."""
-	try:
-		return _syscall(SYS_LANDLOCK_CREATE_RULESET, None, ctypes.c_size_t(0), ctypes.c_uint32(CREATE_RULESET_VERSION))
-	except OSError:
-		return 0
-
-
 def available():
-	return abiVersion() >= 3
-
-
-def _addRule(rulesetFd, path, access):
-	"""Grants access under path. A plain file gets only the file rights (the kernel refuses directory rights on it)."""
-	parentFd = os.open(path, os.O_PATH | os.O_CLOEXEC)
-	try:
-		if not stat.S_ISDIR(os.fstat(parentFd).st_mode):
-			access &= ACCESS_FILE_ONLY
-		rule = PathBeneathAttr(access, parentFd)
-		_syscall(SYS_LANDLOCK_ADD_RULE, ctypes.c_int(rulesetFd), ctypes.c_int(RULE_PATH_BENEATH),
-			ctypes.byref(rule), ctypes.c_uint32(0))
-	finally:
-		os.close(parentFd)
-
-
-def restrictProcess(writablePaths, readablePaths):
-	"""Runs in the child before exec: write, read and execute under writablePaths; read and execute under
-	readablePaths; everything else denied. Raises OSError when the kernel refuses (the child then never execs)."""
-	attr = RulesetAttr(ACCESS_HANDLED)
-	rulesetFd = _syscall(SYS_LANDLOCK_CREATE_RULESET, ctypes.byref(attr), ctypes.c_size_t(ctypes.sizeof(attr)),
-		ctypes.c_uint32(0))
-	try:
-		for path in writablePaths:
-			_addRule(rulesetFd, path, ACCESS_WRITE | ACCESS_READ)
-		for path in readablePaths:
-			_addRule(rulesetFd, path, ACCESS_READ)
-		if _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
-			error = ctypes.get_errno()
-			raise OSError(error, os.strerror(error))
-		_syscall(SYS_LANDLOCK_RESTRICT_SELF, ctypes.c_int(rulesetFd), ctypes.c_uint32(0))
-	finally:
-		os.close(rulesetFd)
+	return abiVersion() >= MIN_ABI
 
 
 def _within(path, root):
@@ -175,6 +88,18 @@ def rootsFor(cwd, tmpDir, extraWrite, readPaths, writeFiles=(), writeCwd=True, w
 		if os.path.exists(expanded):
 			readable = _unique([*readable, os.path.realpath(expanded)])
 	return writable, readable
+
+
+def commandPrefix(python, cwd, tmpDir, extraRead=()):
+	"""The argv in front of a command that must run under these rules although no preexec reaches it: inside the gate sandbox,
+	which cannot be set up from within a Landlock domain. python runs landlock_rules.py, which sets the rules and becomes the
+	command. The grants are rootsFor's from the same configured paths as a role's: write under cwd and tmpDir and to the
+	configured single files, read under driver_landlock_read_paths, plus extraRead. driver_landlock_extra_write_paths is left
+	out: only cwd and tmpDir are writable in the sandbox."""
+	writable, readable = rootsFor(cwd, tmpDir, [], [*config.driverValue("driver_landlock_read_paths"), *extraRead],
+		writeFiles=config.driverValue("driver_landlock_write_file_paths"))
+	grants = [("--rw", path) for path in writable] + [("--ro", path) for path in readable if path not in writable]
+	return [python, "-I", "-S", "-B", RULES_FILE, *(item for grant in grants for item in grant), "--"]
 
 
 def restrictionFor(cwd, tmpDir, extraWrite=(), extraRead=(), writeCwd=True, writeSubdirs=()):

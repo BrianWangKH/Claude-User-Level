@@ -17,7 +17,15 @@ import wt_controls  # noqa: E402
 import wt_topics  # noqa: E402
 
 COMMAND = re.compile(r"^\s*wt\s+(launch|resume|stop)\s+([a-z0-9][a-z0-9-]{0,63})(?:\s+(.+?))?\s*$")  # the decision: resume only
+ANSWER = re.compile(r"^\s*wt\s+(resume)\s+([a-z0-9][a-z0-9-]{0,63})\s+(.+?)\s*$", re.DOTALL)  # an answer may take several lines
 MERGE = re.compile(r"^\s*wt\s+merge\s+([a-z0-9][a-z0-9-]{0,63})\s*$")
+ENVIRONMENT = re.compile(r"^\s*wt\s+env\b")
+# nosemgrep: regex_dos — digits and separators are disjoint and the reason ends the pattern; 100k adversarial tokens took under 50 ms.
+ENVIRONMENT_APPROVE = re.compile(r"^\s*wt\s+env\s+approve\s+([a-z0-9][a-z0-9-]{0,63})(?:\s+([a-z][a-z-]*)(?:\s+(\d+(?:[\s,]+\d+)*))?)?"
+                                 r"\s+--\s+(\S.*)", re.DOTALL)  # a reason may take several lines
+ENVIRONMENT_TEST = re.compile(r"^\s*wt\s+env\s+test\s+([a-z0-9][a-z0-9-]{0,63})\s*$")
+ENVIRONMENT_FORMS = ("wt env approve <topic> -- <reason> (each case red-green); wt env approve <topic> green-green [<numbers>] -- <reason> "
+                     "(only for the cases with these numbers in the list, without numbers for all); wt env test <topic>")
 QUEUE = re.compile(r"^\s*wt\s+queue(?:\s+drop\s+[a-z0-9][a-z0-9-]{0,63}|(?:\s+[a-z0-9][a-z0-9-]{0,63})*)\s*$")
 STATUS = re.compile(r"^\s*wt\s+status(?:\s+([a-z0-9][a-z0-9-]{0,63}))?\s*$")
 def done(context=None, block=None):
@@ -90,7 +98,7 @@ def driveRun(action, topic, decision, mainDir):
     (--background); a run waiting at an interrupt gets answer with the person's decision text after the topic.
     stop: the driver's stop (synchronous: its grace period)."""
     if action == "stop":
-        code, out, err = wt_controls.driverCommand(mainDir, ["stop", "--topic", topic], wt_controls.STOP_TIMEOUT_SECONDS)
+        code, out, err = wt_controls.driverCommand(mainDir, ["stop", "--topic", topic], wt_controls.STOP_TIMEOUT)
         if code != 0:
             done(block=f"stop {topic}: {(err or out).strip()[-400:]}")
         done(context=f"stop {topic}:\n{out.strip()}")
@@ -106,7 +114,7 @@ def driveRun(action, topic, decision, mainDir):
         args, why = wt_controls.driverStartArgs(mainDir, topic)
         if args is None:
             done(block=f"launch {topic}: {why}; nothing was started")
-        code, out, err = wt_controls.driverCommand(mainDir, args, wt_controls.START_TIMEOUT_SECONDS)
+        code, out, err = wt_controls.driverCommand(mainDir, args, wt_controls.START_TIMEOUT)
         if code != 0:
             done(block=f"launch {topic}: {(err or out).strip()[-400:]}")
         done(context=f"launch {topic}:\n{out.strip()}")
@@ -118,16 +126,17 @@ def driveRun(action, topic, decision, mainDir):
         done(block=f"resume {topic}: the run is running (wt status {topic}); wt stop {topic} ends it")
     if state == "stopped":
         code, out, err = wt_controls.driverCommand(mainDir, ["resume", "--topic", topic, "--background"],
-            wt_controls.START_TIMEOUT_SECONDS)
+            wt_controls.START_TIMEOUT)
         if code != 0:
             done(block=f"resume {topic}: {(err or out).strip()[-400:]}")
         done(context=f"resume {topic}:\n{out.strip()}")
     if state != "waiting":
         done(block=f"resume {topic}: the run is {state}: nothing to resume")
     if not decision:
-        done(block=f"resume {topic}: the run waits at {doc.get('node')}; type wt resume {topic} <decision>")
+        done(block="\n".join([f"resume {topic}: the run waits at {doc.get('node')}; type wt resume {topic} <decision>",
+            *doc.get("answers", [])]))
     code, out, err = wt_controls.driverCommand(mainDir, ["answer", "--topic", topic, f"--decision={decision}", "--background"],
-        wt_controls.START_TIMEOUT_SECONDS)
+        wt_controls.START_TIMEOUT)
     if code != 0:
         done(block=f"resume {topic}: {(err or out).strip()[-400:]}")
     done(context=f"resume {topic}:\n{out.strip()}")
@@ -150,6 +159,10 @@ def statusCommand(topic, mainDir):
             lines.append(f"waiting for: {doc['waiting_for']}")
         if doc.get("message"):
             lines.append(f"message: {doc['message']}")
+        if doc.get("answers"):
+            lines += [f"answers (wt resume {name} <answer>):", *(f"  {line}" for line in doc["answers"])]
+        for gate, text in sorted((doc.get("gate_warnings") or {}).items()):
+            lines.append(f"not checked: {gate}: {text}")
         if doc.get("outcome"):
             lines.append(f"outcome: {doc['outcome']}")
         views.append("\n".join(lines))
@@ -166,11 +179,35 @@ def merge_command(topic, main_dir):
     if doc is None:
         done(block=f"merge {topic}: no driver run to approve ({why})")
     code, out, err = wt_controls.driverCommand(main_dir, ["merge", "--topic", topic, "--background"],
-        wt_controls.START_TIMEOUT_SECONDS)
+        wt_controls.START_TIMEOUT)
     if code != 0:
         done(block=f"merge {topic}: {(err or out).strip()[-400:]}")
     done(context=f"merge {topic}:\n{out.strip()}")
 
+
+def environmentCommand(prompt, main_dir):
+    """`wt env approve <topic> ...` and `wt env test <topic>`: the person's approval of the environment tests a stop lists, and
+    the start of the approved ones. The driver decides both (environment_node.py): its refusal is the block. A text that is
+    neither form starts nothing and shows the forms."""
+    approval, test = ENVIRONMENT_APPROVE.match(prompt), ENVIRONMENT_TEST.match(prompt)
+    if approval:
+        topic, mode, cases, reason = approval.groups()
+        reason = reason.rstrip()
+        args = ["environment-approve", "--topic", topic, *([f"--mode={mode}"] if mode else []),
+                *([f"--cases={','.join(re.findall('[0-9]+', cases))}"] if cases else []), f"--reason={reason}"]
+    elif test:
+        topic = test.group(1)
+        args = ["environment-test", "--topic", topic]
+    else:
+        done(block=f"env: not a form of this command: {ENVIRONMENT_FORMS}")
+    checkedFlowMode(topic, main_dir, "env")
+    doc, why = wt_controls.driverStatus(main_dir, topic)
+    if doc is None:
+        done(block=f"env {topic}: no driver run ({why})")
+    code, out, err = wt_controls.driverCommand(main_dir, [*args, "--background"], wt_controls.START_TIMEOUT)
+    if code != 0:
+        done(block=f"env {topic}: {(err or out).strip()[-400:]}")
+    done(context=f"env {topic}:\n{out.strip()}")
 
 
 def main():
@@ -211,7 +248,9 @@ def answerPrompt(data):
     merging = MERGE.match(data.get("prompt", ""))
     if merging:
         merge_command(merging.group(1), Path(data["cwd"]).resolve())
-    match = COMMAND.match(data.get("prompt", ""))
+    if ENVIRONMENT.match(prompt):
+        environmentCommand(prompt, Path(data["cwd"]).resolve())
+    match = COMMAND.match(prompt) or ANSWER.match(prompt)
     if not match:
         sys.exit(0)
     action, topic, decision = match.groups()

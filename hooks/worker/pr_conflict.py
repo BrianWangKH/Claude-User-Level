@@ -10,11 +10,12 @@ checkConflict) fetches origin first in origin flow mode, and a failed fetch is a
 denies the Bash call, so the command never runs in the sandbox; the deny reason carries the script's exit code and full
 output and tells the session not to run it again.
 
-Reads: the hook input (tool_name, command); CLAUDE_PROJECT_DIR. The 120 s timeout is a constant in code, as in finish_worktree.py.
+Reads: the hook input (tool_name, command); CLAUDE_PROJECT_DIR; the run's time limit, home.json
+hooks.worktree_script_timeout_seconds (hookio.setting; as in finish_worktree.py and new_worktree.py).
 Writes: nothing itself (the check adds only unreferenced objects to the repo's object store, through git merge-tree).
 Output: check(data) returns the PreToolUse deny, or None for any call that is not the exact command.
-Fails: closed - an error of the step itself (or a timeout) still denies the call, with the error, so the command does not
-run in the sandbox either.
+Fails: closed - an error of the step itself (a time limit that can't be read included, or a timeout) still denies the
+call, with the error, so the command does not run in the sandbox either.
 Kind: flow - fetches origin and checks a topic in place of the sandboxed session
 """
 import os
@@ -31,7 +32,7 @@ COMMAND = re.compile(
 	r"^bash (?:~|%s)/\.claude/scripts/pr-conflict\.sh ([A-Za-z0-9][A-Za-z0-9/_-]*)$"
 	% re.escape(os.path.expanduser("~"))
 )
-TIMEOUT_SECONDS = 120
+TIMEOUT_KEY = "worktree_script_timeout_seconds"  # hooks section: how long the script may run
 AGAIN = "Do not run the command again."
 
 
@@ -51,10 +52,11 @@ def topicOf(data):
 
 def run(data, topic):
 	root = hookio.Hook(data).root()
+	timeout = hookio.setting(TIMEOUT_KEY)
 	try:
-		result = subprocess.run(["bash", SCRIPT, topic], cwd=root, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+		result = subprocess.run(["bash", SCRIPT, topic], cwd=root, capture_output=True, text=True, timeout=timeout)
 	except subprocess.TimeoutExpired:
-		return deny(f"check stopped after {TIMEOUT_SECONDS}s outside the sandbox. {AGAIN}")
+		return deny(f"check stopped after {timeout}s outside the sandbox. {AGAIN}")
 	output = (result.stdout + result.stderr).strip()
 	return deny(f"ran this command outside the sandbox (exit {result.returncode}); this is its result:\n"
 		f"{output}\n{AGAIN}")

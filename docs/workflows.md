@@ -50,6 +50,10 @@ Parent        -> mutation -> independent review -> resolve findings
 
 The [implementation graph](../driver/implementation.py) accepts QA, development or both. A development-only repair skips the QA stage. A QA-only round still checks the whole topic, including changes already committed.
 
+QA can change only test files, so the static gate before the tests' commit blocks QA only for findings in those files. A finding in another file is recorded with the gate result as deferred, which is not a pass. The tests are committed and the developer runs next with the finding in the prompt, even in a QA-only round. The developer's static gate judges the whole topic, so the finding must be gone before the implementation commit. The QA checks of a merge conflict round follow the same rule. A gate error, or a finding that can't be tied to a file, holds up QA as before.
+
+A rewritten test may pass before the change. See [tests that pass before the change](quality.md#tests-that-pass-before-the-change).
+
 Suppose a coverage repair adds a test for malformed JSON. If that test exposes a swallowed error, the developer can fix it without asking QA to rewrite the test. When CRAP asks for more coverage, the pending implementation stays in the checkout while QA works. Mutation waits until the implementation round succeeds.
 
 Hot fix has no automatic red check against the base. The [hot fix graph](../driver/hot_fix.py) routes both kinds of repairs to its worker. It runs security, static analysis, the suite with coverage and CRAP before a combined commit. An independent reviewer follows mutation. A broken scanner needs attention, not another speculative edit.

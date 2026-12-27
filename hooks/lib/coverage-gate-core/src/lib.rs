@@ -13,9 +13,9 @@ pub mod run;
 pub mod text;
 pub mod tools;
 
-pub use config::HomeConfig;
+pub use config::{load_start, HomeConfig};
 pub use coverage::Coverage;
-pub use gate_runner_core::{home, ledger, runner, sandbox};
+pub use gate_runner_core::{home, ledger, runner, sandbox, seccomp};
 pub use report::{normalized_json, Report, Status};
 pub use run::{measure, measure_on, Machine, Measured, Request};
 pub use gate_runner_core::runner::{ProcessRunner, Runner};

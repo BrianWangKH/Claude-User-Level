@@ -17,7 +17,7 @@ hooks/ by role (hooks/RULES.md H13):
 - budget: time, cost and usage
 - worker: the worker lifecycle and the wt commands
 - tools:  developer tools, not hooks
-Module basenames are unique across these directories, scripts/ and config/ (the layout test, not included in the public version), so the order
+Module basenames are unique across these directories, scripts/ and config/ (the layout test), so the order
 of the entries never decides which file an import finds. The entries are this tree's own: a test that loads
 another tree's homepath first gets that tree's directories (sys.modules keeps the first one).
 """

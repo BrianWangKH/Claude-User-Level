@@ -36,7 +36,7 @@ import traceback
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from driver import config, git, merge_queue, minor_fix_run, static_gate, todo_node
+from driver import config, git, merge_queue, minor_fix_run, static_gate, todo_node, topic_tmp
 from driver.fakes import FakeAdapter
 
 SRC_DIR = pathlib.Path(config.CONFIG_DIR).parent
@@ -323,11 +323,11 @@ class Workspace:
 		if name == "crap-gate":
 			return lambda facts, coverage, missing, derivesTargets, commandHint: resultOf(gate.next(facts), note="")
 		if name == "red-check":
-			return lambda cwd, base, files, cases: resultOf(gate.next(cwd), passing=())
+			return lambda cwd, base, files, cases: resultOf(gate.next(cwd, tuple(cases)), passing=())
 		if name == "verify":
 			def verifyResult(state):
 				status, message = gate.next(state)
-				return {"passed": status == PASS, "checks": [] if status == PASS else [{"name": "scripted", "why": message, "ok": False}]}
+				return {"passed": status == PASS, "checks": [{"name": "scripted", "why": message, "ok": status == PASS}]}
 			return verifyResult
 		if name in ("mutation", "review-mutant"):
 			return lambda cwd, *args: mutationResultOf(gate.next(cwd))
@@ -375,13 +375,19 @@ def environmentFor(root):
 
 @contextlib.contextmanager
 def environmentOf(root):
-	saved = dict(os.environ)
-	os.environ.update(environmentFor(root))
+	saved, savedTemp, savedRoot = dict(os.environ), tempfile.tempdir, topic_tmp.tmpRoot
+	environment = environmentFor(root)
+	os.environ.update(environment)
+	# The driver deliberately keeps role files outside TMPDIR in production.
+	topic_tmp.tmpRoot = lambda: os.path.join(environment["TMPDIR"], "roles")
+	tempfile.tempdir = None  # its cached directory: read again from this root's TMPDIR
 	try:
 		yield
 	finally:
 		os.environ.clear()
 		os.environ.update(saved)
+		tempfile.tempdir = savedTemp
+		topic_tmp.tmpRoot = savedRoot
 
 
 def noFetch(cwd):
@@ -764,12 +770,12 @@ UPTO_REVIEW = ["create_worktree", "plan_setup"] + BOTH
 QA_GROUP = ("security_qa", "static_qa")
 DEV_GROUP = ("coverage_gate", "security_dev", "static_dev")
 MERGE_DEV_GROUP = ("merge_security", "merge_static", "merge_coverage")
-HAPPY = UPTO_REVIEW + ["code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge",
+HAPPY = UPTO_REVIEW + ["code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "environment_gate", "facts", "local_merge",
 	"finish_worktree", "todo_write"]
 DEVELOPER_ROUND = ENTER + DEV_WORK + EXIT
 MERGE_STAGE = ["merge_start", MERGE_DEV_GROUP, "merge_dev_join", "merge_crap", "mutation_gate"]
 MOVED = UPTO_REVIEW + ["code_reviewer", "review_mutant", "merge_origin"] + MERGE_STAGE + ["code_reviewer", "review_mutant",
-	"merge_origin", "mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]  # the target moved before the merge
+	"merge_origin", "mode_check", "verify_merge", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]  # the target moved before the merge
 LANDED = {"worktree_removed": True, "branch_kept": True, "merged": True, "plan_removed": True, "run_deleted": True}
 
 
@@ -815,7 +821,7 @@ def conflictDeveloper(ws, cwd, number):
 
 FEATURE_START = ["create_worktree", "plan_setup", "spec_planner", "spec_review"]
 ACCEPTANCE = ["code_reviewer", "review_mutant", "verify", "verifier"]
-FEATURE_END = ACCEPTANCE + ["merge_origin", "mode_check", "facts", "local_merge", "finish_worktree", "todo_write"]
+FEATURE_END = ACCEPTANCE + ["merge_origin", "mode_check", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]
 
 HOT_WORK = ["worker_snapshot", "worker", "worker_guard", "worker_gates"]
 HOT_START = ["create_worktree", "plan_setup"] + ENTER
@@ -839,7 +845,7 @@ SCENARIOS = [
 		script=dict(PLAIN, **{"code-reviewer": [approve()]}),
 		gates={"static-gate": [(PASS, ""), (BLOCK, "static: finding in the developer's change"), (PASS, "")]},
 		expectedRoutes={"run": UPTO_REVIEW[:-2] + DEV_WORK + EXIT + ["code_reviewer", "review_mutant", "merge_origin",
-			"mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
+			"mode_check", "verify_merge", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-gate"), **{"gate.static-gate.calls": 3})),
 	Scenario("review-must-fix-role", "reviewer must-fix goes to the flow judge, which routes qa, then the developer", reviewBody,
 		topics=("rehearse-review",),
@@ -849,14 +855,14 @@ SCENARIOS = [
 				{"STATUS": "DONE", "BODY": "DECISION: must-fix developer F3 rename it"}]}),
 		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "judge_route", "count_to_qa"] + BOTH + ["code_reviewer", "judge_route",
 			"count_to_developer"] + DEVELOPER_ROUND + ["code_reviewer", "review_mutant", "merge_origin", "mode_check",
-			"verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
+			"verify_merge", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=landed("rehearse-review")),
 	Scenario("review-qa-only-skips-developer", "reviewer must-fix the judge routes to qa alone: qa runs, the developer does not",
 		namedBody("rehearse-qaonly"), topics=("rehearse-qaonly",),
 		script=dict(PLAIN, **{"code-reviewer": [changes(**{"FIX-DEVELOPER": "F2", "FIX-QA": "F1"}), approve()],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: must-fix qa F1 add the case"}]}),
 		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "judge_route", "count_to_qa_only"] + ENTER + QA_ROUND + ["dev_gates"] + EXIT + [
-			"code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge",
+			"code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "environment_gate", "facts", "local_merge",
 			"finish_worktree", "todo_write"]},
 		expectedEnd=landed("rehearse-qaonly")),
 	Scenario("mutation-survivors-judged-qa-then-developer", "mutation survivors go to the flow judge, which routes qa, then the developer",
@@ -866,7 +872,7 @@ SCENARIOS = [
 				"remove the dead branch"}]}),
 		gates={"mutation": [(BLOCK, "mutation-scan findings: one survivor"), (PASS, "")]},
 		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "review_mutant", "judge_route", "count_to_qa"] + BOTH + ["code_reviewer",
-			"review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
+			"review_mutant", "merge_origin", "mode_check", "verify_merge", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-survivors"), **{"gate.mutation.calls": 2})),
 	Scenario("crap-repair", "CRAP returns to QA before the implementation commit and mutation",
 		namedBody("rehearse-crap"), topics=("rehearse-crap",),
@@ -879,7 +885,7 @@ SCENARIOS = [
 		script=dict(PLAIN, **{"code-reviewer": [approve(**{"FOLLOW-UP": "F1"})],
 			"flow-judge": [{"STATUS": "DONE", "BODY": "DECISION: todo I1 record the cleanup for later"}]}),
 		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "review_followups", "review_mutant", "merge_origin", "mode_check",
-			"verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
+			"verify_merge", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-followup"), **{"rehearse-followup.todo": [
 			f"- [rehearse-followup] {REHEARSAL_DATE} record the cleanup for later"]})),
 	Scenario("main-moved", "main moved before the merge: the gates and the reviewer run again", movedBody,
@@ -896,7 +902,7 @@ SCENARIOS = [
 		expectedRoutes={"run": UPTO_REVIEW + ["code_reviewer", "review_mutant", "merge_origin", "conflict_route",
 			"conflict_next", "developer_snapshot", "developer", "developer_guard", "conflict_next", "qa_start", QA_GROUP,
 			"qa_join", "dev_start", DEV_GROUP, "dev_join", "crap_gate", "merge_complete"]
-			+ MERGE_STAGE + ["code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge",
+			+ MERGE_STAGE + ["code_reviewer", "review_mutant", "merge_origin", "mode_check", "verify_merge", "environment_gate", "facts", "local_merge",
 			"finish_worktree", "todo_write"]},
 		expectedEnd=landed("rehearse-conflict")),
 	Scenario("two-topics-move-front", "two topics ready together: the third moves to the front of the merge queue",
@@ -918,20 +924,20 @@ SCENARIOS = [
 		expectedRoutes={
 			"stop": UPTO_REVIEW[:UPTO_REVIEW.index("developer_guard") + 1] + ["judge", "needs_decision"],
 			"answer": ["needs_decision"] + DEVELOPER_ROUND + ["code_reviewer", "review_mutant", "merge_origin", "mode_check",
-				"verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
+				"verify_merge", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-answer"), **{"answer finished": True, "answer in developer prompt": True})),
 	Scenario("held-merge-command-finish", "a merge held for review: the person's merge command merges it and finishes", heldBody,
 		topics=("rehearse-held",), script=dict(PLAIN, **{"code-reviewer": [approve()]}), hooks={"developer": heldSettings},
 		expectedRoutes={
 			"stop": HAPPY[:HAPPY.index("local_merge") + 1] + ["needs_decision"],
-			"merge": ["needs_decision", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
+			"merge": ["needs_decision", "merge_origin", "mode_check", "verify_merge", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-held"), **{"merge finished": True, "judge calls": 0})),
 	Scenario("held-merge-target-moved", "a held merge whose target moved: the approval merges the target in, reruns the gates and the reviewer, then merges", heldMovedBody,
 		topics=("rehearse-held-moved",), script=dict(PLAIN, **{"code-reviewer": [approve(), approve()]}), hooks={"developer": heldSettings},
 		expectedRoutes={
 			"stop": HAPPY[:HAPPY.index("local_merge") + 1] + ["needs_decision"],
 			"merge": ["needs_decision", "merge_origin"] + MERGE_STAGE + ["code_reviewer",
-				"review_mutant", "merge_origin", "mode_check", "verify_merge", "facts", "local_merge", "finish_worktree", "todo_write"]},
+				"review_mutant", "merge_origin", "mode_check", "verify_merge", "environment_gate", "facts", "local_merge", "finish_worktree", "todo_write"]},
 		expectedEnd=dict(landed("rehearse-held-moved"), **{"merge finished": True, "judge calls": 0})),
 	Scenario("feature-flow-spec-revision", "feature-flow revises the plan after a spec review, then completes", featureBody,
 		topics=("rehearse-feature-revision",), branchType="feature", script=dict(PLAIN, **{"code-reviewer": [approve()],

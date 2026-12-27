@@ -8,7 +8,7 @@ pub(super) fn field_text<'a>(node: Node<'_>, field: &str, source: &'a str) -> &'
         .unwrap_or("")
 }
 
-pub(super) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
+pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
     node.utf8_text(source.as_bytes()).unwrap_or("")
 }
 
@@ -69,7 +69,7 @@ pub(super) fn canonical_go_type(mut node: Node<'_>, source: &str) -> String {
     }
 }
 
-pub(super) fn receiver_name(node: Node<'_>, source: &str) -> String {
+pub(crate) fn receiver_name(node: Node<'_>, source: &str) -> String {
     let mut cursor = node.walk();
     let type_node = node
         .named_children(&mut cursor)

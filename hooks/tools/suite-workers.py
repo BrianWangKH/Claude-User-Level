@@ -8,7 +8,7 @@ Usage: suite-workers.py [--meminfo PATH]
   from /proc/meminfo, --meminfo another file; home.json hooks suite_memory_share_factor and suite_worker_memory_kb;
   the memory the suites running now have reserved): min(cpus, max(1, floor(min(MemTotal x share - reserved,
   MemAvailable x share) / suite_worker_memory_kb))). Nothing is held: the suite started with the count reserves it
-  itself (the test configuration, not included in the public version). Memory bounds the count because a worker that runs out of it can take the run (and
+  itself (the test configuration). Memory bounds the count because a worker that runs out of it can take the run (and
   other sessions) down; the CPU count only caps it, since a worker beyond it adds memory and processes without speed.
 Exit 0 the count printed, 1 meminfo or a setting can't be used, 2 usage.
 Fails: closed — no readable MemAvailable or an invalid setting is exit 1 with the reason, never a guessed count.

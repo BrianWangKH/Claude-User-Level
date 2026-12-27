@@ -6,7 +6,7 @@
 //! cognitive-complexity limit into a scratch directory, which is passed with `--config-path`, so the checked tree's
 //! biome.json or biome.jsonc is never read.
 
-use crate::{invoke, judge, placeholder_values, plain_paths, render_rule, Context, Scratch, LIMIT_PLACEHOLDER, Outcome};
+use crate::{invoke, judge, placeholder_values, plain_paths, render_rule, Context, Scratch, ToolRun, LIMIT_PLACEHOLDER, Outcome};
 use crate::skip::installed;
 use gate_runner_core::report::{raw_finding, Finding, Report};
 use serde_json::Value;
@@ -39,7 +39,8 @@ pub fn run(ctx: &Context, targets: &[PathBuf]) -> Outcome {
     args.push("--config-path".into());
     args.push(scratch.path().display().to_string());
     args.extend(targets.iter().map(|t| t.display().to_string()));
-    let output = match invoke(ctx, GATE, args, vec![]) {
+    let run = ToolRun { scratch: Some(scratch.path()), ..ToolRun::new(GATE, args, targets) };
+    let output = match invoke(ctx, &run) {
         Ok(output) => output,
         Err(problem) => return Report::error(GATE, problem).into(),
     };
@@ -52,7 +53,7 @@ pub fn run(ctx: &Context, targets: &[PathBuf]) -> Outcome {
         },
         Err(e) => problems.push(format!("biome output is not JSON ({e})")),
     }
-    judge(ctx, GATE, output.exit_code, findings, problems)
+    judge(ctx, GATE, &output, findings, problems)
 }
 
 fn finding(item: &Value) -> Finding {

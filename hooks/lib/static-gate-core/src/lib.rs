@@ -1,5 +1,6 @@
 //! Profile-driven static analysis for the quality gates.
 
+pub mod cases;
 pub mod complexity;
 pub mod gate;
 pub mod dup;

@@ -12,6 +12,7 @@ header is parsed from the result text. The adapter reads system, assistant, rate
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import queue
@@ -153,7 +154,9 @@ def killProcessGroup(process):
 
 
 def killSessionProcesses(sessionId):
-	"""Kills non-leader processes in sessionId, including reparented children, through identity-bound pidfds."""
+	"""Kills non-leader processes in sessionId, including reparented children, through identity-bound pidfds; how many
+	live ones it found."""
+	found = 0
 	try:
 		entries = os.listdir("/proc")
 	except OSError as error:
@@ -179,6 +182,7 @@ def killSessionProcesses(sessionId):
 				fields = stream.read().rsplit(")", 1)[1].split()
 			# After comm: state, ppid, pgrp, session. The pidfd keeps this identity stable after inspection.
 			if int(fields[3]) == sessionId and fields[0] != "Z":
+				found += 1
 				try:
 					signal.pidfd_send_signal(pidfd, signal.SIGKILL)
 				except ProcessLookupError:
@@ -196,6 +200,56 @@ def killSessionProcesses(sessionId):
 				errors.append(f"cannot close pidfd for process {pid}: {error}")
 	if errors:
 		raise ProcessCleanupError("; ".join(errors))
+	return found
+
+
+def endSession(sessionId):
+	"""Kills what is left of a session whose leader has ended, scanning again until a scan finds nothing alive (a leftover
+	may fork while it is scanned). ProcessCleanupError when something is still alive after driver_stop_grace_seconds."""
+	deadline = time.monotonic() + config.driverValue("driver_stop_grace_seconds")
+	while killSessionProcesses(sessionId):
+		if time.monotonic() >= deadline:
+			raise ProcessCleanupError(f"processes of session {sessionId} are still running after they were killed")
+		time.sleep(config.driverValue("driver_stop_poll_seconds"))
+
+
+class LeftoverWatch:
+	"""Ends what a process (started with start_new_session) leaves running when it exits by itself. A thread waits for the
+	leader's exit without reaping it, so a leftover that holds the output pipe cannot keep the driver waiting for the end of
+	the output; finish(), called once the leader is reaped, returns only when nothing of the session is left. A process that
+	made its own session (setsid) is outside: only a pid namespace (the gate sandbox) reaches it."""
+
+	def __init__(self, process):
+		self.pid = process.pid
+		self.thread = threading.Thread(target=self.watch, daemon=True)
+		self.thread.start()
+
+	def watch(self):
+		try:
+			os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOWAIT)
+			endSession(self.pid)
+		except (ChildProcessError, ProcessCleanupError):
+			pass  # reaped already, or a scan that failed: finish() scans again and raises
+
+	def finish(self):
+		self.thread.join()
+		endSession(self.pid)
+
+
+def roleEnvironment(own=None):
+	"""The whole environment of a Claude role process: of the driver's own variables only the names in
+	driver_role_env_names, then own (what the driver sets for this role). The key variable of every configured provider
+	(driver_runtime_profiles providers, auth.env) is left out even when a list names it: it is the driver's alone."""
+	allowed = {name: os.environ[name] for name in config.driverValue("driver_role_env_names") if name in os.environ}
+	providers = config.runtimeValue("driver_runtime_profiles").get("providers", {})
+	keys = {provider["auth"].get("env") for provider in providers.values()}
+	return {name: value for name, value in {**allowed, **(own or {})}.items() if name not in keys}
+
+
+def textOf(stream):
+	"""A role's output pipe as text, line by line. Bytes that are not UTF-8 are read with replacement characters: a strict
+	reader stops at the first one, and the lines after it, the result among them, would be lost without a word."""
+	return io.TextIOWrapper(stream, encoding="utf-8", errors="replace")
 
 
 def pumpLines(stream, out):
@@ -241,25 +295,27 @@ def registerProcess(process, hooks):
 
 
 def runProcessDefault(argv, cwd, timeoutSeconds, preexec=None, env=None, onLine=None):
-	"""Runs argv in its own session (a process group); env (when given) is added to the inherited environment. A failing
-	preexec (the Landlock limit) is a process that never ran: Completed with no returncode, never a run without the limit.
+	"""Runs argv in its own session (a process group) with the environment of a role (roleEnvironment: the allowlist, and env
+	when given). A failing preexec (the Landlock limit) is a process that never ran: Completed with no returncode, never a
+	run without the limit.
 	stdout is read line by line as the process writes it: each line goes to onLine (when given) as it arrives, and
-	Completed.stdout holds all of them. At timeoutSeconds of wall-clock time the whole group is killed and the result is
+	Completed.stdout holds all of them (textOf). At timeoutSeconds of wall-clock time the whole group is killed and the result is
 	Completed with no returncode and no output: a timed-out role never yields a partial result. Any other exit of the
-	wait (an interrupt) kills the group too."""
-	fullEnv = None if env is None else {**os.environ, **env}
+	wait (an interrupt) kills the group too, and what a role that ended by itself left running is killed (LeftoverWatch)."""
+	fullEnv = roleEnvironment(env)
 	try:
 		with registeringProcess() as hooks:
 			# nosemgrep: dangerous-subprocess-use-audit — launches the configured Claude CLI with argv and shell=False.
 			process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-				stderr=subprocess.PIPE, text=True, preexec_fn=preexec, env=fullEnv, start_new_session=True)
+				stderr=subprocess.PIPE, preexec_fn=preexec, env=fullEnv, start_new_session=True)
 			registerProcess(process, hooks)
 	except (OSError, subprocess.SubprocessError) as error:
 		return Completed(None, "", f"cannot start {argv[0]}: {error}")
+	leftovers = LeftoverWatch(process)
 	lines = queue.Queue()
 	errors = []
-	threading.Thread(target=pumpLines, args=(process.stdout, lines), daemon=True).start()
-	errReader = threading.Thread(target=readStderr, args=(process.stderr, errors), daemon=True)
+	threading.Thread(target=pumpLines, args=(textOf(process.stdout), lines), daemon=True).start()
+	errReader = threading.Thread(target=readStderr, args=(textOf(process.stderr), errors), daemon=True)
 	errReader.start()
 	deadline = time.monotonic() + timeoutSeconds
 	collected = []
@@ -286,22 +342,29 @@ def runProcessDefault(argv, cwd, timeoutSeconds, preexec=None, env=None, onLine=
 		except ProcessCleanupError as cleanup:
 			raise primary from cleanup
 		raise
+	leftovers.finish()
 	errReader.join(timeout=max(deadline - time.monotonic(), 0))
 	return Completed(process.returncode, "".join(collected), errors[0] if errors else "")
 
 
-def runGateProcess(argv, cwd, preexec=None, env=None):
+def runGateProcess(argv, cwd, preexec=None, env=None, passFds=(), onStarted=None):
 	"""Runs one gate program in cwd, in its own session (a process group), with no time limit: it returns when the process
 	ends. env (when given) is added to the inherited environment; a failing preexec (the Landlock limit) raises, as a start
-	failure does (OSError). The group is recorded through PROCESS_STARTED_HOOKS, so a stop of the run reaches it. An
-	interrupt while waiting kills the group and is raised again."""
+	failure does (OSError). Output that is not UTF-8 is read with replacement characters: a gate's bytes never raise here,
+	since the callers know only start failures. The group is recorded through PROCESS_STARTED_HOOKS, so a stop of the run
+	reaches it. An interrupt while waiting kills the group and is raised again; what a gate that ended by itself left running
+	is killed (LeftoverWatch). passFds: descriptors the process keeps; onStarted() is called once it runs (a contained run
+	closes its own end of the report pipe there, qg_common.contained)."""
 	fullEnv = None if env is None else {**os.environ, **env}
 	with registeringProcess() as hooks:
 		# nosemgrep: dangerous-subprocess-use-audit — launches the configured gate executable with argv and shell=False.
-		process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-			preexec_fn=preexec, env=fullEnv, start_new_session=True)
+		process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+			preexec_fn=preexec, env=fullEnv, start_new_session=True, pass_fds=passFds)
 		registerProcess(process, hooks)
+	leftovers = LeftoverWatch(process)
 	try:
+		if onStarted is not None:
+			onStarted()
 		stdout, stderr = process.communicate()
 	except BaseException as primary:
 		try:
@@ -309,7 +372,13 @@ def runGateProcess(argv, cwd, preexec=None, env=None):
 		except ProcessCleanupError as cleanup:
 			raise primary from cleanup
 		raise
-	return Completed(process.returncode, stdout, stderr)
+	leftovers.finish()
+	return Completed(process.returncode, outputText(stdout), outputText(stderr))
+
+
+def outputText(data):
+	"""A gate's output as text, with the line ends a text pipe would give ("\\r\\n" and "\\r" are "\\n")."""
+	return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def shortText(value, limit):
@@ -698,7 +767,7 @@ class RoleRunner:
 	"""
 
 	def __init__(self, cli, restrict, executor=None, timeoutSeconds=None, roleTimeouts=None, progressFor=None,
-			rolePrompt=None, restrictReadOnly=None, restrictScoped=None):
+			rolePrompt=None, restrictReadOnly=None, restrictScoped=None, brokerFor=None):
 		self.cli = cli
 		self.restrict = restrict
 		self.executor = executor if executor is not None else runProcessDefault
@@ -713,6 +782,9 @@ class RoleRunner:
 		# A read-only role with a restrict but no restrictReadOnly fails closed: it never runs with write access.
 		# A scoped role with no restrictScoped fails closed too: it never runs with the whole worktree writable.
 		self.rolePrompt = rolePrompt  # (role, cwd, tmpDir) -> the rules file's path, or "" (rolePromptFile in production)
+		# brokerFor(role, cwd, tmpDir): the TestBroker that runs the role's test requests while it runs, or None
+		# (test_broker.brokerFor in production; None: no broker for any role).
+		self.brokerFor = brokerFor
 
 	def timeoutOf(self, role):
 		"""The wall-clock seconds one process of role may run: its own entry in driver_role_timeout_seconds_by_role,
@@ -763,12 +835,31 @@ class RoleRunner:
 		executorExtra = {}
 		if limits.env is not None:  # the executor keeps its 4-argument form when there is no environment to set
 			executorExtra["env"] = limits.env
-		recorder = self.recorderFor(role, cwd)
-		if recorder is not None:
-			executorExtra["onLine"] = recorder.feed
-			recorder.begin(resumeSession, effort=agentEffort(role, cwd), override=bool(repairModelArgs(upgraded)))
-		completed = self.executor(argv, cwd, self.timeoutOf(role), limits.preexec, **executorExtra)
+		try:
+			broker = self.startBroker(role, cwd, limits)
+		except Exception as error:  # noqa: BLE001 - a role told to ask the driver for its tests never runs without it
+			return RoleResult(ok=False, message=f"{role}: cannot serve the role's test runs: {error}")
+		try:  # from here on the broker is stopped on every way out, the progress record's setup included
+			if broker is not None:
+				executorExtra["env"] = {**limits.env, config.driverValue("driver_test_broker_env_var"): broker.clientPath}
+			recorder = self.recorderFor(role, cwd)
+			if recorder is not None:
+				executorExtra["onLine"] = recorder.feed
+				recorder.begin(resumeSession, effort=agentEffort(role, cwd), override=bool(repairModelArgs(upgraded)))
+			completed = self.executor(argv, cwd, self.timeoutOf(role), limits.preexec, **executorExtra)
+		finally:
+			if broker is not None:
+				broker.stop()
 		return self.cli.normalize(role, completed.returncode, completed.stdout, completed.stderr)
+
+	def startBroker(self, role, cwd, limits):
+		"""The started TestBroker of role (brokerFor), or None when the role has none or there is no environment."""
+		if self.brokerFor is None or limits.env is None:
+			return None
+		broker = self.brokerFor(role, cwd, limits.env.get("TMPDIR", ""))
+		if broker is not None:
+			broker.start()
+		return broker
 
 
 def productionLimits(executor):
@@ -785,9 +876,11 @@ def productionRunner():
 	"""The default CLI uses role_limits.executorLimits. A local builder uses a private OpenCode sandbox.
 	A limit that cannot be applied makes the role not ok (a RoleResult the graph routes on), never an unrestricted run.
 	The progress record goes to progressSinkFor (under the common git dir, which the role cannot write)."""
+	from driver import test_broker
 	from driver.opencode import OpenCodeRunner, RuntimeRunner
 	cli = ClaudeCliAdapter()
-	runner = RuntimeRunner(cli,progressFor=progressSinkFor, rolePrompt=rolePromptFile, **productionLimits(cli.command))
+	runner = RuntimeRunner(cli, progressFor=progressSinkFor, rolePrompt=rolePromptFile, brokerFor=test_broker.brokerFor,
+		**productionLimits(cli.command))
 	for role, profile in config.runtimeProfiles().items():
 		if profile["runtime"] == "opencode":
 			if (role not in ("qa", "developer") or role in config.driverValue("driver_read_only_roles")

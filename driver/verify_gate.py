@@ -1,7 +1,10 @@
 """The verify gate of the driver: the topic's real-data checks (plans/verify/<topic>.json), run by the script layer.
 
-The driver runs hooks/gates/verify.py as a subprocess using driver_verify_command. It writes its result to <worktree>/<driver_verify_result_path>; this module reads that
-file and maps it to a gate status: pass, block (a check failed; the names and reasons go to the message), error (the
+The driver runs hooks/gates/verify.py as a subprocess using driver_verify_command, as every gate program
+(adapter.runGateProcess): in its own session, which a stop of the run ends, and with no time limit of its own. Each check
+has its limit (verify_check_timeout_seconds or the spec's timeout_seconds), so a total would only fail a spec whose checks
+all kept to theirs. The script writes its result to <worktree>/<driver_verify_result_path>; this module reads that file and
+maps it to a gate status: pass, block (a check failed; the names and reasons go to the message), error (the
 script could not run, its result is unreadable or contradicts itself), or skipped (the topic has no real-data spec:
 verify_planned is False, so nothing runs). An error is never a pass.
 
@@ -11,9 +14,9 @@ verifier judges the same topic is the verifier node's business, not this gate's.
 
 import json
 import os
-import subprocess
+import pathlib
 
-from driver import config
+from driver import adapter, config
 
 PASS = "pass"
 BLOCK = "block"
@@ -27,17 +30,22 @@ class VerifyScanError(Exception):
 
 
 def statusOf(result):
-	"""(status, message) of a verify result (the script's JSON object, or None when there is no spec)."""
+	"""(status, message) of a verify result (the script's JSON object, or None when there is no spec). The script writes error only
+	when it could not judge, and otherwise at least one check, each with ok true or false: any other shape is an error."""
 	if result is None:
 		return SKIPPED, ""
 	if not isinstance(result, dict):
 		return ERROR, "verify result is not an object"
-	if result.get("error"):
-		return ERROR, str(result["error"])
+	if "error" in result:
+		return ERROR, str(result["error"] or "verify result has an error with no text")
 	checks = result.get("checks")
 	if not isinstance(checks, list):
 		return ERROR, "verify result has no checks list"
-	failed = [check for check in checks if isinstance(check, dict) and check.get("ok") is False]
+	if not checks:
+		return ERROR, "verify result lists no check"
+	if not all(isinstance(check, dict) and isinstance(check.get("ok"), bool) for check in checks):
+		return ERROR, "verify result has a check without ok true or false"
+	failed = [check for check in checks if not check["ok"]]
 	passed = result.get("passed")
 	if passed is True and not failed:
 		return PASS, ""
@@ -64,22 +72,24 @@ def resultPathOf(cwd, run):
 	return os.path.join(cwd, config.driverValue("driver_verify_result_path").format(run=run))
 
 
-def scanVerify(cwd, topic, run, mainDir, command=None, timeout=None):
+def scanVerify(cwd, topic, run, mainDir, command=None):
 	"""Runs the verify script for the worktree cwd and returns its result object. Raises VerifyScanError when the script
 	cannot run, exits nonzero, writes no result or writes an unreadable one. The script reads the main checkout from
-	WT_MAIN_DIR."""
+	WT_MAIN_DIR. A run verifies more than once under one result path, so an earlier result is removed first: the script exits 0
+	without writing when the spec is gone, and the old pass must not answer for this content."""
 	argv = commandOf(cwd, topic, run) if command is None else fillOf(command, cwd, topic, run)
-	env = {**os.environ, "WT_MAIN_DIR": str(mainDir)}
-	limit = timeout if timeout is not None else config.driverValue("driver_verify_timeout_seconds")
+	path = resultPathOf(cwd, run)
 	try:
-		# nosemgrep: dangerous-subprocess-use-audit — runs the plan's explicit check argv directly; shell parsing is disabled.
-		done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=limit, check=False)
-	except (OSError, subprocess.SubprocessError) as error:
+		pathlib.Path(path).unlink(missing_ok=True)
+	except OSError as error:
+		raise VerifyScanError(f"the earlier verify result at {path} cannot be removed: {error}") from error
+	try:
+		done = adapter.runGateProcess(argv, cwd, env={"WT_MAIN_DIR": str(mainDir)})
+	except OSError as error:
 		raise VerifyScanError(f"verify script cannot run: {error}") from error
 	if done.returncode != 0:
 		detail = done.stderr.strip() or done.stdout.strip() or "no output"
 		raise VerifyScanError(f"verify script exited {done.returncode}: {detail}")
-	path = resultPathOf(cwd, run)
 	if not os.path.isfile(path):
 		raise VerifyScanError(f"verify script wrote no result at {path}")
 	try:
@@ -91,8 +101,9 @@ def scanVerify(cwd, topic, run, mainDir, command=None, timeout=None):
 
 def verifyGateNode(scan):
 	"""The verify gate node. scan(state) returns the verify result (or raises VerifyScanError). A topic with no real-data spec
-	(verify_planned False) is skipped without scanning. The update: gate (name, status, message) and verify_outcome, the
-	status (merge_checks reads it: pass passes the real-data check)."""
+	(verify_planned False) is skipped without scanning. The update: gate (name, status, message), message (why it failed, for
+	the stop the person reads; "" on a pass) and verify_outcome, the status (merge_checks reads it: pass passes the real-data
+	check)."""
 	def node(state):
 		if not state.get("verify_planned"):
 			return {"gate": {"name": GATE, "status": SKIPPED, "message": ""}, "verify_outcome": SKIPPED}
@@ -100,6 +111,6 @@ def verifyGateNode(scan):
 			status, message = statusOf(scan(state))
 		except (VerifyScanError, OSError, ValueError) as error:
 			status, message = ERROR, f"verify: {error}"
-		return {"gate": {"name": GATE, "status": status, "message": message}, "verify_outcome": status}
+		return {"gate": {"name": GATE, "status": status, "message": message}, "verify_outcome": status, "message": message}
 
 	return node

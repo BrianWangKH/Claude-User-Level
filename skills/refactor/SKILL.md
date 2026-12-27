@@ -27,7 +27,7 @@ When the change replaces a decision (which mode, which branch, which registratio
 - Check the transcription against the real old code first, on a sample of the matrix, before trusting it as the baseline.
 - Build the matrix from every input dimension and its edge values (absent, empty, garbage, each valid value, conflicting sources) and run old and new on every cell. For decisions with multiple callers and configuration sources, include each combination.
 - Classify every cell: same answer, or a change with a named reason. A change no reason explains fails the test. Print the counts per reason so the report can quote them.
-- A registration or table that replaces an older one: keep the old one as a snapshot and assert every old entry is replaced or listed as removed with a reason, and every replacement names a real old entry. Example: `hooks/tests/old-registrations.json` with `test_every_old_registration_is_replaced_or_listed_as_removed` in `hooks/tests/test_hook_entries.py` (these test files are not included in the public version).
+- A registration or table that replaces an older one: keep the old one as a snapshot and assert every old entry is replaced or listed as removed with a reason, and every replacement names a real old entry.
 - Reading code incrementally instead of whole: include every boundary in the cut points (mid-line, after a newline, a last line without a newline).
 - Equivalence proves the migration, not that each behaviour is protected; section 1 does that.
 

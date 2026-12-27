@@ -5,25 +5,30 @@ import hashlib
 import json
 import re
 
-from driver import config, run_cost
+from driver import config, run_cost, verification_modes
 
 CHECKS = frozenset(config.driverValue("driver_gate_kinds"))
 REVIEWS = {"code_reviewer": "review_outcome", "spec_review": "spec_review_outcome",
 	"verify": "verify_outcome", "verifier": "verifier_outcome", "acceptance": "outcome", "epic_review": "outcome"}
 VERDICTS = {"approved": "pass", "awaiting-approval": "pass", "fail": "block", "findings": "block",
 	"revise": "block", "questions": "questions", "needs-decision": "needs-decision", "limit": "limit"}
+OLDER = "older_build_sources"
 JUDGMENTS = {"clear", "ask-user", "must-fix", "todo-only", "error", "limit", "deferred"}
 
 
-def check(name, status, seconds=None):
-	status = VERDICTS.get(status, status if status in ("pass", "block", "skipped", "error") else "unknown")
-	return {"name": name, "status": status, "seconds": seconds}
+def check(name, status, seconds=None, gate=None):
+	"""gate: the gate's own result, for the sources its tests' built programs are older than (given_programs.py)."""
+	status = VERDICTS.get(status, status if status in ("pass", "block", "skipped", "error", "deferred") else "unknown")
+	older = (gate or {}).get(OLDER)
+	return {"name": name, "status": status, "seconds": seconds, **({OLDER: older} if older else {})}
 
 
 def implementationCheck(gate):
-	item = check(gate["name"], gate["status"], gate["seconds"])
+	item = check(gate["name"], gate["status"], gate["seconds"], gate)
 	if gate["name"] == "red-check" and "cases" in gate:
 		item["cases"] = gate["cases"]
+	if gate.get("deferred"):
+		item["deferred"] = len(gate["deferred"])
 	return item
 
 
@@ -34,12 +39,13 @@ def gateChecks(node, update):
 	if node in REVIEWS:
 		return [check(node, update.get(REVIEWS[node]))]
 	if node == "review_mutant":
-		return [check(node, update.get("review_mutation", {}).get("status"))]
+		result = update.get("review_mutation", {})
+		return [check(node, result.get("status"), gate=result)]
 	sources = update.get("branch_results", {}).values()
 	if node in ("crap_gate", "merge_crap", "mutation_gate"):
 		sources = [update]
 	gates = [source.get("gate", {}) for source in sources]
-	return [check(g["name"], g.get("status")) for g in gates if g.get("name") in CHECKS]
+	return [check(g["name"], g.get("status"), gate=g) for g in gates if g.get("name") in CHECKS]
 
 
 def taskResult(node, payload):
@@ -51,11 +57,47 @@ def taskResult(node, payload):
 	result = {"checks": gateChecks(node, update)}
 	result.update(decisions(node, update))
 	result.update(revisionFacts(update))
+	result.update(environmentFacts(node, update))
+	result.update(greenFacts(node, update))
 	if node == "mutation_gate" and update.get("mutation_results"):
 		items = update["mutation_results"]
 		result["mutants"] = mutationCounts(items)
 		result["reused_mutants"] = sum(item.get("reused") is True for item in items)
 	return result
+
+
+def environmentFacts(node, update):
+	"""The person's approval of environment tests and the outcome of their judged run, per kind: they outlive the record, so
+	the report still says which mode each case had and why, and which marked tests were taken out (verification_modes.reportOf)."""
+	items = {}
+	if node == "needs_decision" and update.get("environment_answered") == "approved":
+		items = {kind: verification_modes.reportOf(approval) for kind, approval in update["environment_approval"].items()}
+	elif node == "environment_gate":
+		items = {kind: keptOf(item) for kind, item in (update.get("environment_result") or {}).items()}
+	return {"environment": [{"kind": kind, **item} for kind, item in sorted(items.items())]} if items else {}
+
+
+def greenFacts(node, update):
+	"""The test cases that pass on the base (green_proof.py): the topic's list after a qa round, how each one ended at the reviewer's
+	mutants, and what the flow judge answered for one that was not proven."""
+	if node == "qa_gates" and update.get("green_cases") is not None:
+		return {"green_listed": list(update["green_cases"])}
+	if node in ("review_mutant", "judge_route") and (update.get("review_mutation") or {}).get("green") is not None:
+		return {"green": [{key: item[key] for key in ("case", "proven", "detail", "judged", "reason") if key in item}
+			for item in update["review_mutation"]["green"]]}
+	return {}
+
+
+def greenSummary(rows):
+	"""The newest state of each listed case; one no mutants ran for since the list was made has only its id."""
+	cases = []
+	for row in rows:
+		cases = row.get("green", [{"case": case} for case in row["green_listed"]] if "green_listed" in row else cases)
+	return cases
+
+
+def keptOf(result):
+	return {key: result[key] for key in ("approved_at", "cases", "removed", "outcome", "head", "seconds") if key in result}
 
 
 def mutationCounts(items):
@@ -123,13 +165,22 @@ def checksOf(rows):
 	return gates
 
 
+def olderBuilds(rows):
+	"""{gate: the sources of the home's built programs its tests ran with that the topic had changed}."""
+	found = {}
+	for item in (item for row in rows for item in row.get("checks", []) if OLDER in item):
+		found.setdefault(item["name"], set()).update(item[OLDER])
+	return {name: sorted(files) for name, files in found.items()}
+
+
 def summarize(rows, snapshot):
 	if rows[0].get("metrics_version") != 1:
 		return {"advanced": None}
 	attempts = snapshot.get("attempts", [])
 	stats = activity(rows)
 	stats.update(mutations=mutationSummary(rows), stopped=Counter(r["stopped"] for r in rows if "stopped" in r))
-	stats.update(usage_current=snapshot is rows[-1], checks=checksOf(rows), attempts=attempts,
+	stats.update(environment=[item for row in rows for item in row.get("environment", [])], green=greenSummary(rows))
+	stats.update(usage_current=snapshot is rows[-1], checks=checksOf(rows), older_builds=olderBuilds(rows), attempts=attempts,
 		repair_overrides=overrides(attempts) if snapshot is rows[-1] else None)
 	return {"advanced": {**stats, **delivery(rows, stats)}}
 
@@ -173,6 +224,31 @@ def lines(data):
 		output.append(f"Mutants {dict(stats['mutations']['outcomes'])}  Score {display(stats['mutations']['score'])}")
 	for name, counts in stats["checks"].items():
 		output.append(f"{name}: " + ", ".join(f"{key} {count}" for key, count in counts.items()))
+	output += [f"{name}: ran with the home's built programs, older than the topic's change of {', '.join(files)}"
+		for name, files in stats.get("older_builds", {}).items()]
+	return output + environmentLines(stats.get("environment", [])) + greenLines(stats.get("green", []))
+
+
+def greenLines(items):
+	output = ["Test cases that pass on the base commit:"] if items else []
+	for item in items:
+		if "proven" not in item:
+			output.append(f"  {item['case']}: not run with a mutant")
+		elif item["proven"]:
+			output.append(f"  {item['case']}: proven: {item['detail']}")
+		else:
+			judged = f"; flow judge: {item['judged']} ({item['reason']})" if "judged" in item else ""
+			output.append(f"  {item['case']}: not proven: {item['detail']}{judged}")
+	return output
+
+
+def environmentLines(items):
+	output = []
+	for item in items:
+		ended = f"run of {item['head'][:12]} {item['outcome']} in {item['seconds']}s, " if "outcome" in item else ""
+		output.append(f"Environment tests {item['kind']}: {ended}approved {item['approved_at']}")
+		output += [f"  {case['id']} {case['mode']} ({case['reason']})" for case in item["cases"]]
+		output += [f"  {case['id']} removed ({case['reason']})" for case in item.get("removed", [])]
 	return output
 
 

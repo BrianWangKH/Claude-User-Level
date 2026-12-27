@@ -1,5 +1,5 @@
 //! The `--facts FILE` output: for each changed file the check analysed, its changed lines and the functions the
-//! CCN rule read now and on the base.
+//! CCN rule read now and on the base, and whether the guard file names it (guard.rs).
 
 use super::*;
 
@@ -38,6 +38,7 @@ fn file_json(file: &FileFacts) -> Value {
         "language": file.language,
         "changed_lines": file.changed_lines.iter().collect::<Vec<_>>(),
         "marked_lines": file.marked_lines.iter().collect::<Vec<_>>(),
+        "guarded": file.guarded,
         "markers": file.markers.iter().map(|m| json!({
             "line": m.line,
             "has_reason": m.has_reason,

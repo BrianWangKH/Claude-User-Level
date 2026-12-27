@@ -1,5 +1,6 @@
 //! Profile-driven static analysis for the quality gates: the rule run over a checkout's changed files, for
-//! lint-gate's `own` (`install`, then `check_rules`).
+//! lint-gate's `own` (`install`, then `check_rules`), and the same diff base for a caller that compares findings with the
+//! base itself (`change_base`, lint-gate's `ruff`).
 
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -19,6 +20,7 @@ use crate::static_rules::{
 };
 
 mod base;
+mod baseline;
 mod commands;
 mod consts;
 mod corpus;
@@ -28,6 +30,7 @@ mod error;
 mod evaluate;
 mod facts;
 mod git;
+mod guard;
 mod host;
 mod languages;
 mod limits;
@@ -38,6 +41,7 @@ mod rules;
 mod settings;
 mod tools;
 
+pub use baseline::{change_base, BaseFile, ChangeBase, Hunk, LineMap};
 pub use entry::check_rules;
 pub use host::{install, Host};
 
@@ -50,6 +54,7 @@ use error::*;
 use evaluate::*;
 use facts::*;
 use git::*;
+use guard::attach_guarded;
 use host::*;
 use languages::*;
 use limits::*;

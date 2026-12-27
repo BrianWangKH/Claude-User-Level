@@ -5,6 +5,7 @@
 //! empty or names no file) or a type checker whose environment is missing is skipped instead, with a warning that says
 //! what was not checked (`skip`). Tool paths, rule files, flags and exit codes all come from config.
 
+pub mod baseline;
 pub mod biome;
 pub mod clippy;
 pub mod config;
@@ -13,6 +14,7 @@ pub mod load;
 pub mod own;
 pub mod pyright;
 pub mod ruff;
+pub mod sandbox;
 pub mod skip;
 pub mod tsc;
 
@@ -20,7 +22,8 @@ pub mod tsc;
 pub use gate_runner_core::{report, runner, validate};
 
 use config::Config;
-use gate_runner_core::report::{decide, Finding, Report};
+use gate_runner_core::report::{decide, Finding, Report, Status};
+use sandbox::Isolation;
 use runner::{Invocation, Output, RunError, Runner};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -37,8 +40,13 @@ pub const PARAMS_PLACEHOLDER: &str = "__PARAMS_MAX__";
 /// The placeholder for the block-nesting limit (`quality.nesting_max`): clippy's excessive-nesting-threshold, whose value
 /// is the limit plus one, because clippy counts the function body as the first level (see `placeholder_values`).
 pub const NESTING_PLACEHOLDER: &str = "__NESTING_MAX__";
+/// The placeholder for the line-length limit (`quality.line_length_max`): ruff's E501 `max-line-length`.
+pub const LINE_LENGTH_PLACEHOLDER: &str = "__LINE_LENGTH_MAX__";
 /// Every placeholder a rule template may hold.
-pub const PLACEHOLDERS: [&str; 4] = [LIMIT_PLACEHOLDER, LINES_PLACEHOLDER, PARAMS_PLACEHOLDER, NESTING_PLACEHOLDER];
+pub const PLACEHOLDERS: [&str; 5] =
+    [LIMIT_PLACEHOLDER, LINES_PLACEHOLDER, PARAMS_PLACEHOLDER, NESTING_PLACEHOLDER, LINE_LENGTH_PLACEHOLDER];
+/// The placeholders the clippy rule template holds: every one but the line length, which clippy has no rule for here.
+pub const CLIPPY_PLACEHOLDERS: [&str; 4] = [LIMIT_PLACEHOLDER, LINES_PLACEHOLDER, PARAMS_PLACEHOLDER, NESTING_PLACEHOLDER];
 
 /// What a gate needs from its caller: the config, the tool runner, and what the skip probes see (`skip`).
 pub struct Context<'a> {
@@ -97,51 +105,59 @@ impl Outcome {
     }
 }
 
-/// Runs the configured tool `tool` (a key of `lint_gate.tools`) with the configured environment
-/// allowlist and the spawn-retry count. `env` is set on top of the allowlisted caller variables; nothing else of the
-/// caller's environment reaches the tool.
-///
-/// # Errors
-///
-/// The tool path is not usable (see `Config::tool`), or the run fails: it could not start, was killed, or
-/// got no complete input.
-pub fn invoke(ctx: &Context, tool: &str, args: Vec<String>, env: Vec<(String, String)>) -> Result<Output, String> {
-    invoke_in(ctx, tool, args, env, None)
+/// One run of a configured tool. `new` leaves out everything a linter does not always need.
+pub struct ToolRun<'a> {
+    /// The tool's key in `lint_gate.tools`.
+    pub tool: &'a str,
+    pub args: Vec<String>,
+    /// Set on top of the allowlisted caller variables; nothing else of the caller's environment reaches the tool.
+    pub env: Vec<(String, String)>,
+    /// Where the tool runs; None is the gate's own working directory.
+    pub working_dir: Option<PathBuf>,
+    /// The targets or the manifest: the tool may read their checkout.
+    pub checked: &'a [PathBuf],
+    /// The run's scratch directory, which the tool may write.
+    pub scratch: Option<&'a Path>,
+    /// Rule files the tool reads where they are installed (a rendered one is in the scratch directory).
+    pub rule_files: Vec<PathBuf>,
 }
 
-/// `invoke` in a given working directory (golangci-lint must run in its module's directory).
+impl<'a> ToolRun<'a> {
+    #[must_use]
+    pub fn new(tool: &'a str, args: Vec<String>, checked: &'a [PathBuf]) -> ToolRun<'a> {
+        ToolRun { tool, args, env: vec![], working_dir: None, checked, scratch: None, rule_files: vec![] }
+    }
+}
+
+/// Runs a tool with the configured environment allowlist and spawn-retry count, in the sandbox unless the config was made
+/// for a library caller (`sandbox::Isolation`). The one place a linter is started.
 ///
 /// # Errors
 ///
-/// The same as `invoke`.
-pub fn invoke_in(
-    ctx: &Context,
-    tool: &str,
-    args: Vec<String>,
-    env: Vec<(String, String)>,
-    working_dir: Option<PathBuf>,
-) -> Result<Output, String> {
-    let program = ctx.config.tool(tool)?;
-    ctx.runner
-        .run_with_input(
-            &Invocation {
-                program,
-                args,
-                env,
-                timeout: None,
-                inherit_env: ctx.config.env_allowlist().to_vec(),
-                spawn_retries: ctx.config.spawn_busy_retries_count(),
-                working_dir,
-                stdout_file: None,
-            },
-            None,
-        )
-        .map_err(|e| match e {
-            RunError::Start(message) => format!("{tool} could not start: {message}"),
-            RunError::Timeout => format!("{tool} timed out"),
-            RunError::Killed => format!("{tool} was killed by a signal"),
-            RunError::Input(message) => format!("{tool} got no complete input: {message}"),
-        })
+/// The tool path is not usable (see `Config::tool`), or the run fails: the sandbox can't be made, the tool could not
+/// start, was killed, or got no complete input.
+pub fn invoke(ctx: &Context, run: &ToolRun) -> Result<Output, String> {
+    let invocation = Invocation {
+        program: ctx.config.tool(run.tool)?,
+        args: run.args.clone(),
+        env: run.env.clone(),
+        timeout: None,
+        inherit_env: ctx.config.env_allowlist().to_vec(),
+        spawn_retries: ctx.config.spawn_busy_retries_count(),
+        working_dir: run.working_dir.clone(),
+        stdout_file: None,
+    };
+    let result = match &ctx.config.isolation {
+        Isolation::Sandboxed(sandbox) => sandbox.run(ctx, run, invocation),
+        Isolation::Unsandboxed => ctx.runner.run_with_input(&invocation, None),
+    };
+    let tool = run.tool;
+    result.map_err(|e| match e {
+        RunError::Start(message) => format!("{tool} could not start: {message}"),
+        RunError::Timeout => format!("{tool} timed out"),
+        RunError::Killed => format!("{tool} was killed by a signal"),
+        RunError::Input(message) => format!("{tool} got no complete input: {message}"),
+    })
 }
 
 /// A private directory for one tool run, made 0700 under the system temp directory and removed on drop. A clippy
@@ -176,16 +192,17 @@ impl Drop for Scratch {
 }
 
 /// The values of the placeholders, all read from config: the cognitive-complexity limit (`lint_gate`), the function-length,
-/// parameter-count and nesting limits (the home's `quality` section). Each rule file renders the ones it holds.
+/// parameter-count, nesting and line-length limits (the home's `quality` section). Each rule file renders the ones it holds.
 #[must_use]
-pub fn placeholder_values(config: &Config) -> [(&'static str, u64); 4] {
+pub fn placeholder_values(config: &Config) -> [(&'static str, u64); 5] {
     [
         (LIMIT_PLACEHOLDER, config.cognitive_complexity_max()),
-        (LINES_PLACEHOLDER, config.function_lines_max()),
-        (PARAMS_PLACEHOLDER, config.params_max()),
+        (LINES_PLACEHOLDER, config.quality().function_lines),
+        (PARAMS_PLACEHOLDER, config.quality().params),
         // clippy's excessive-nesting-threshold counts the function body as one level (probe: threshold 4 passes three
         // nested ifs and flags four), so the threshold that allows `nesting_max` nested blocks is one more.
-        (NESTING_PLACEHOLDER, config.nesting_max() + 1),
+        (NESTING_PLACEHOLDER, config.quality().nesting + 1),
+        (LINE_LENGTH_PLACEHOLDER, config.quality().line_length),
     ]
 }
 
@@ -235,12 +252,23 @@ pub fn plain_paths(what: &str, paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// The longest part of a tool's stderr an error report carries, in characters.
+const STDERR_MAX_CHARS: usize = 1000;
+
 /// The outcome of a tool run that happened. A block exit with no finding is an error (the report cannot explain the block).
+/// An error with no finding gets the end of the tool's stderr as its last problem: that is where a tool names a missing
+/// dependency or toolchain.
 #[must_use]
-pub fn judge(ctx: &Context, gate: &str, exit: i32, findings: Vec<Finding>, mut problems: Vec<String>) -> Outcome {
-    let codes = ctx.config.exit_codes(gate);
+pub fn judge(ctx: &Context, gate: &str, output: &Output, findings: Vec<Finding>, mut problems: Vec<String>) -> Outcome {
+    let (codes, exit) = (ctx.config.exit_codes(gate), output.exit_code);
     if problems.is_empty() && codes.block.contains(&exit) && findings.is_empty() {
         problems.push(format!("{gate} exited {exit} (block) but its report has no finding"));
     }
-    decide(gate, exit, &codes, findings, problems).into()
+    let mut report = decide(gate, exit, &codes, findings, problems);
+    let stderr = output.stderr.trim();
+    if report.status == Status::Error && report.findings.is_empty() && !stderr.is_empty() {
+        let skipped = stderr.chars().count().saturating_sub(STDERR_MAX_CHARS);
+        report.problems.push(format!("{gate} stderr: {}", stderr.chars().skip(skipped).collect::<String>()));
+    }
+    report.into()
 }

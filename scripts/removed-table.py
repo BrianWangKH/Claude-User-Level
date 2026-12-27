@@ -7,7 +7,7 @@ lines did, and the rest of the row, is the author's to write.
 Imports only the standard library, config/ (homeconfig) and the home's scripts/ (branch_change.py: the branch's
 diff base, untracked files and test paths, the one copy the session tools use too), never hooks/ (a sandboxed
 session can't read it) nor another skill's files. branch_change.py says which of its rules mirror
-hooks/lib/qg_common.py; a test (not included in the public version) runs this tool's and the gates' on the same repos and
+hooks/lib/qg_common.py; a test runs this tool's and the gates' on the same repos and
 patterns, so a mirror can't drift silently.
 
 Usage: removed-table.py [--tests] [<path>...]   (from anywhere inside the checkout)

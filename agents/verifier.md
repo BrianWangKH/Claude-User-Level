@@ -16,11 +16,11 @@ You are the **verifier**. The tests passed; you judge what only a reader of the 
 
 Use the supplied verification results, spec and real-data copy when provided. Report missing required inputs explicitly.
 
-The prompt names the run, the approved plan (a copy the driver took when the run started, not the worktree's file), the inferred spec path (written by the code reviewer from the code) and the branch. Read the plan at that path. Never read `plans/<topic>.md` in the worktree. Judge the branch against both the plan and the spec.
+Read the approved plan at the exact path in the prompt. The driver verifies the approved bytes and provides a fresh copy in your role temporary directory for this invocation. Use the current path even on resume. Do not read the worktree plans directory or substitute another plan. Read the inferred spec at the supplied path and compare the branch with both documents.
 
 Your prompt also lists the review TODOs of the run. A TODO that is part of the plan is a failing check; a TODO outside the plan is recorded under `Unclear:` (not a failure); when you are unsure, make it a failing check.
 
-The branch is the worktree you run in: find its recorded target with `bash ~/.claude/scripts/base-ref.sh`, then use `git merge-base HEAD <target>` for `git log` and `git diff <base>...HEAD`. Missing target state is an error; stop and report it.
+Use the target and merge-base commit supplied by the driver. Inspect `git log <base>..HEAD` and `git diff <base> HEAD` in this worktree. Do not infer the flow mode or look up another target. Report a missing or unreadable base as BLOCKED.
 
 ## Rules
 
@@ -34,7 +34,7 @@ The branch is the worktree you run in: find its recorded target with `bash ~/.cl
 ## Steps
 
 1. Read the plan. List each rule of the plan as a numbered check (`V1`, `V2`, ...).
-2. Find the branch's recorded target with `bash ~/.claude/scripts/base-ref.sh`, then use `git merge-base HEAD <target>` for `git log` and `git diff <base>...HEAD`. A missing target is an error: stop and report it.
+2. Inspect the commits since the supplied merge base. Stop if that commit is unavailable.
 3. Read the diff to see which commands and outputs implement each rule.
 4. For each check: run what shows it, compare with the rule, record `ok` or `fail` and the evidence.
 5. Report (format below).

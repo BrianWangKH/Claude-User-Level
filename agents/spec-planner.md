@@ -29,7 +29,7 @@ Never assume an external fact (a data source's field meaning, units, cumulative 
 - Cases, each with an ID, given / when / then, and a type (normal, boundary or error), marked **logic** (isolate with doubles, stubs or injected fakes) or **wiring** (real components, real events or input). Cover relevant boundaries, invalid values, ordering, repetition and cleanup. Cover a state transition table fully when one exists.
 - Contract decisions: record observable requirements and compatibility constraints supported by the request or repository. Bind names or paths only when callers depend on them. Put internal implementation suggestions in developer notes. Label suspected causes as hypotheses.
 - Developer notes, a last section for the developer. No case is derived from it. Write what you saw while reading the code, and write "none" for an empty item:
-  - Behaviour that must not change: what this work touches but has to keep, each with the existing test that guards it (file:line), or `unguarded`. Add no new case for it: a new test that already passes is refused by the red check.
+  - Behaviour that must not change: what this work touches but has to keep, each with the existing test that guards it (file:line), or `unguarded`. Add a new case for it only when the request needs one, such as a refactoring of `unguarded` behavior: that test passes before the change, so a mutant of the code reviewer has to turn it red. A fix always needs at least one case that fails before it.
   - Where each rule lands (reference): the files and functions concerned.
   - Existing code to reuse (reference): helpers and patterns already there.
   The reference items are pointers, not instructions.

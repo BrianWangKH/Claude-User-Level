@@ -1,25 +1,26 @@
 //! The shared input layer of the gates: it turns either input form into the files a tool scans, and a map from each file
-//! back to the paths (and commits) it came from. Form `--path`: every regular file under each given path (a file, or a
-//! directory tree, never through a link), each numbered and reported under its original path, plus one numbered
-//! file-names listing per given path. Form `--repo` `--range`: every blob a commit of the range adds or changes (each
-//! distinct blob once), the raw object of every enumerated commit (gitleaks only, `with_commits`), and one names listing
-//! of every distinct path those commits add or change. Every input is copied into the scratch directory, read as it is,
+//! back to the paths (and commits) it came from. Form `--path`: every file under each given path (a file, a link, or a
+//! directory tree), each numbered and reported under its original path, plus one numbered file-names listing per given
+//! path. Form `--repo` `--range`: every blob a commit of the range adds or changes (each distinct blob once), the raw
+//! object of every enumerated commit (gitleaks only, `with_commits`), and one names listing of every distinct path those
+//! commits add or change. A symlink is the same in both forms: its content is its own text (where it points), as git
+//! stores it, and it is never followed (`entry.rs`). Every input is copied into the scratch directory, read as it is,
 //! with the caps checked before the first copy and git run in an isolated environment (no hooks, no replacement objects,
 //! no index or worktree). A shallow repository is refused. Problems stop the materialisation before any tool runs.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
+use super::entry::{self, Entry, Identity, Kind as EntryKind};
 use super::invoke_to_file;
 use crate::report::{Finding, Report, Status};
 use crate::{validate, Context};
 
 /// One input form of a gate call.
 pub enum Input<'a> {
-    /// The given paths: files, or directory trees walked in name order.
+    /// The given paths: files, links, or directory trees walked in name order.
     Paths(&'a [PathBuf]),
     /// A commit range `<a>..<b>` or a single rev (all history reachable from it), in the repository at `repo`.
     Range { repo: &'a Path, range: &'a str },
@@ -33,7 +34,7 @@ pub fn materialise(ctx: &Context, input: &Input, scan: &Path, with_commits: bool
                 return Err("no path given".into());
             }
             for path in paths.iter() {
-                validate::plain_arg("path", &path.display().to_string()).and_then(|()| reject_links(path))?;
+                validate::plain_arg("path", &path.display().to_string())?;
             }
             materialise_paths(ctx, paths, scan)
         }
@@ -50,11 +51,8 @@ const RANGE_NAMES: &str = "commit range file names";
 /// The tree mode of a submodule entry: its content is another repository's and is not scanned.
 const SUBMODULE_MODE: &str = "160000";
 
-/// `open(2)` flags for reading a path given to `--path`, Linux values: O_NOFOLLOW makes a symlink an error (never
-/// followed), O_NONBLOCK keeps a fifo from waiting for a writer (the file type is checked after the open).
-const O_NOFOLLOW: i32 = 0o400000;
-
-const O_NONBLOCK: i32 = 0o4000;
+/// The tree mode of a symlink: its blob is the link's text.
+const LINK_MODE: &str = "120000";
 
 /// Environment of every git call: no system or global configuration, no replacement objects, no grafts (a
 /// `.git/info/grafts` file would rewrite the history scanned), no lazy fetch of missing objects (a partial clone's
@@ -75,6 +73,18 @@ const GIT_ENV: [(&str, &str); 6] = [
 pub struct Origin {
     pub commit: Option<String>,
     pub path: String,
+    /// The path is a symlink, and the file holds its text: no content of a file named like it.
+    pub link: bool,
+}
+
+impl Origin {
+    /// The path, and the commit when it has one, as a message names it.
+    fn shown(&self) -> String {
+        match &self.commit {
+            Some(commit) => format!("{} at commit {commit}", self.path),
+            None => self.path.clone(),
+        }
+    }
 }
 
 /// What a materialise step wrote: the origins by file number, and problems (content that is not scanned).
@@ -167,6 +177,7 @@ fn materialise_git(
             let origin = Origin {
                 commit: Some(commit.clone()),
                 path: entry.path,
+                link: entry.mode == LINK_MODE,
             };
             if !origins.contains(&origin) {
                 origins.push(origin);
@@ -197,11 +208,13 @@ fn materialise_git(
         vec![Origin {
             commit: Some(commit.clone()),
             path: format!("commit {commit}"),
+            link: false,
         }]
     }));
     origins.push(vec![Origin {
         commit: None,
         path: RANGE_NAMES.into(),
+        link: false,
     }]);
     Ok(Materialised {
         origins,
@@ -397,14 +410,13 @@ fn split_objects(raw: &Path, ids: &[String], kind: Kind, scan: &Path, first: usi
     Ok(())
 }
 
-/// One regular file to materialise: where it is read, its path for the report, and its size when it was walked.
+/// One file or link to materialise: its path, and the state it was in when it was walked.
 struct Source {
-    read: PathBuf,
-    original: PathBuf,
-    size: u64,
+    path: PathBuf,
+    identity: Identity,
 }
 
-/// Walks every given path into the flat copy: the regular files, each numbered and reported under its original path.
+/// Walks every given path into the flat copy: the files and links, each numbered and reported under its original path.
 /// Each given path also gets one extra numbered file listing the original paths of its files, one per line, reported as
 /// `<given path> file names`: the file names are scanned too (a secret in a name is a leak), so a finding there is
 /// reported on that line. The walk and the caps (names files included) are checked before the first copy, so a refused
@@ -419,10 +431,10 @@ fn materialise_paths(ctx: &Context, paths: &[PathBuf], scan: &Path) -> Result<Ma
     let mut listings: Vec<(String, Vec<u8>)> = Vec::with_capacity(paths.len());
     for path in paths {
         let first = walk.sources.len();
-        walk.collect(path, path)?;
+        walk.collect(&Entry::open(path)?)?;
         let listing: String = walk.sources[first..]
             .iter()
-            .map(|source| format!("{}\n", source.original.display()))
+            .map(|source| format!("{}\n", source.path.display()))
             .collect();
         listings.push((format!("{} file names", path.display()), listing.into_bytes()));
     }
@@ -432,10 +444,11 @@ fn materialise_paths(ctx: &Context, paths: &[PathBuf], scan: &Path) -> Result<Ma
     let sources = walk.sources;
     let mut origins = Vec::with_capacity(sources.len() + listings.len());
     for (number, source) in sources.iter().enumerate() {
-        copy_source(source, &scan.join(number.to_string()))?;
+        let link = copy_source(source, &scan.join(number.to_string()))?;
         origins.push(vec![Origin {
             commit: None,
-            path: source.original.display().to_string(),
+            path: source.path.display().to_string(),
+            link,
         }]);
     }
     let listed = listings.len();
@@ -445,6 +458,7 @@ fn materialise_paths(ctx: &Context, paths: &[PathBuf], scan: &Path) -> Result<Ma
         origins.push(vec![Origin {
             commit: None,
             path: name,
+            link: false,
         }]);
     }
     Ok(Materialised {
@@ -454,7 +468,7 @@ fn materialise_paths(ctx: &Context, paths: &[PathBuf], scan: &Path) -> Result<Ma
     })
 }
 
-/// The walk state: the regular files found so far and their total size. Each file is checked against the caps as it
+/// The walk state: the files and links found so far and their total size. Each one is checked against the caps as it
 /// is found, so the walk stops at the first overflow (it never lists a whole tree first).
 struct Walk<'a> {
     caps: &'a Caps,
@@ -463,98 +477,57 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// Walks `path` without following links: a regular file is a source, a directory contributes its entries in name
-    /// order (one directory is listed at a time). Anything else is an error: a symlink, a socket, a fifo or device, or
-    /// a path that is missing or unreadable.
-    fn collect(&mut self, path: &Path, original: &Path) -> Result<(), String> {
-        let meta = fs::symlink_metadata(path).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => format!("{} does not exist", original.display()),
-            _ => format!("{} can't be read ({e})", original.display()),
-        })?;
-        let kind = meta.file_type();
-        if kind.is_file() {
-            self.sources.push(Source {
-                read: path.to_path_buf(),
-                original: original.to_path_buf(),
-                size: meta.len(),
-            });
-            self.total = self.total.saturating_add(meta.len());
-            self.caps.files(self.sources.len())?;
-            self.caps.bytes(self.total)
-        } else if kind.is_dir() {
-            let entries = fs::read_dir(path).map_err(|e| format!("{} can't be listed ({e})", original.display()))?;
-            let mut names = Vec::new();
-            for entry in entries {
-                let entry = entry.map_err(|e| format!("{} can't be listed ({e})", original.display()))?;
-                names.push(entry.file_name());
+    /// Walks `entry`: a regular file or a link is a source, a directory contributes its entries in name order (one
+    /// directory is listed at a time, and a link in it is never followed). Anything else is an error: a socket, a fifo
+    /// or device, or an entry that is missing or unreadable.
+    fn collect(&mut self, entry: &Entry) -> Result<(), String> {
+        match entry.kind() {
+            EntryKind::File | EntryKind::Link(_) => {
+                self.sources.push(Source {
+                    path: entry.path().to_path_buf(),
+                    identity: entry.identity(),
+                });
+                self.total = self.total.saturating_add(entry.identity().size());
+                self.caps.files(self.sources.len())?;
+                self.caps.bytes(self.total)
             }
-            names.sort();
-            for name in names {
-                self.collect(&path.join(&name), &original.join(&name))?;
+            EntryKind::Directory => {
+                for name in entry.names()? {
+                    self.collect(&entry.child(&name)?)?;
+                }
+                Ok(())
             }
-            Ok(())
-        } else {
-            Err(Self::special_error(kind, original))
-        }
-    }
-
-    /// The error for anything that is neither a regular file nor a directory: a symlink (never followed) or a special
-    /// file (socket, fifo, device), whose content can't be read safely.
-    fn special_error(kind: fs::FileType, original: &Path) -> String {
-        if kind.is_symlink() {
-            format!("{} is a symlink: symlinks are not followed or scanned", original.display())
-        } else {
-            format!(
+            EntryKind::Special => Err(format!(
                 "{} is not a regular file or directory (a socket, fifo or device): its content can't be read safely",
-                original.display()
-            )
+                entry.path().display()
+            )),
         }
     }
 }
 
-/// Refuses a given path with a symlink in any of its components (a trailing slash, `/.`, or a link in the middle
-/// included): every prefix of the path is checked with `symlink_metadata`, so the walk never goes through a link.
-pub fn reject_links(path: &Path) -> Result<(), String> {
-    let mut prefix = PathBuf::new();
-    for component in path.components() {
-        prefix.push(component);
-        let meta = fs::symlink_metadata(&prefix).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => format!("{} does not exist", path.display()),
-            _ => format!("{} can't be read ({e})", path.display()),
-        })?;
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "{} goes through a symlink ({}): links are not followed or scanned",
-                path.display(),
-                prefix.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Copies one walked file into `dest`, byte for byte. The open refuses a symlink (O_NOFOLLOW) and never waits on a
-/// fifo (O_NONBLOCK); the opened file must still be a regular file of the walked size, and no bytes may follow it.
-fn copy_source(source: &Source, dest: &Path) -> Result<(), String> {
-    let shown = source.original.display();
-    let mut input = OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(&source.read)
-        .map_err(|e| format!("{shown} can't be read ({e})"))?;
-    let meta = input.metadata().map_err(|e| format!("{shown} can't be read ({e})"))?;
-    if !meta.is_file() || meta.len() != source.size {
-        return Err(format!("{shown} changed while it was being read"));
+/// Copies one walked file, or the text of one walked link, into `dest`, byte for byte; returns whether it is a link. The
+/// path is opened anew, again without following a link, and must lead to the entry that was walked, in the state it was
+/// in; the state must be the same after the last byte is read.
+fn copy_source(source: &Source, dest: &Path) -> Result<bool, String> {
+    let entry = Entry::open(&source.path)?;
+    if entry.identity() != source.identity {
+        return Err(entry::changed(&source.path));
     }
     let mut out = File::create(dest).map_err(|e| format!("can't create a scan file ({e})"))?;
-    let copied = io::copy(&mut (&mut input).take(source.size), &mut out)
-        .map_err(|e| format!("{shown} can't be read ({e})"))?;
-    let mut probe = [0u8; 1];
-    let more = input.read(&mut probe).map_err(|e| format!("{shown} can't be read ({e})"))?;
-    if copied != source.size || more != 0 {
-        return Err(format!("{shown} changed while it was being read"));
+    if let EntryKind::Link(text) = entry.kind() {
+        out.write_all(text).map_err(|e| format!("can't write a scan file ({e})"))?;
+        return Ok(true);
     }
-    Ok(())
+    // One byte more than the size, so a file that grew is noticed.
+    let size = source.identity.size();
+    let copied = io::copy(&mut entry.reader()?.take(size.saturating_add(1)), &mut out)
+        .map_err(|e| format!("{} can't be read ({e})", source.path.display()))?;
+    entry.check_unchanged()?;
+    if copied == size {
+        Ok(false)
+    } else {
+        Err(entry::changed(&source.path))
+    }
 }
 
 /// One git plumbing call on `repo`, its stdout read as bytes. Isolated: no system or global config, no hooks,
@@ -619,11 +592,30 @@ pub struct Item {
     pub origins: Vec<Origin>,
 }
 
+/// Which files of an input a tool reads by name.
+pub enum Wanted<'a> {
+    /// Every file, as source code. The text of a link is no source code: a link is left out, with a note.
+    Sources,
+    /// The dependency lists with one of these names (None: every file is one). The text of a link is no list, and
+    /// nobody read the list it points to: a link with such a name is a problem.
+    Lists(Option<&'a [String]>),
+}
+
+impl Wanted<'_> {
+    fn has(&self, name: &str) -> bool {
+        match self {
+            Wanted::Sources | Wanted::Lists(None) => true,
+            Wanted::Lists(Some(names)) => names.iter().any(|wanted| wanted == name),
+        }
+    }
+}
+
 /// The staged input of one gate call: the named copies, removed when the value is dropped.
 pub struct Staged {
     root: PathBuf,
     dir: PathBuf,
     items: Vec<Item>,
+    notes: Vec<String>,
 }
 
 impl Staged {
@@ -634,6 +626,11 @@ impl Staged {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// What was left out of the copies, for the report's notes.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
     }
 
     /// The item a tool reported under `reported` (a path inside the copies): its number is the directory name.
@@ -654,10 +651,12 @@ pub fn file_name_of(path: &str) -> Option<String> {
     Path::new(path).file_name().and_then(|name| name.to_str()).map(str::to_string)
 }
 
-/// Materialises `input` and copies every file of it (the file-name listings excluded) into `<root>/files/<n>/<name>`,
-/// for a tool that reads files by name. With `names`, only the files whose original name is one of them. The copies
-/// are removed when the returned value is dropped; the caps and every safety rule of `materialise` apply.
-pub fn stage(ctx: &Context, gate: &str, input: &Input, names: Option<&[String]>) -> Result<Staged, Vec<String>> {
+/// Materialises `input` and copies every wanted file of it (the file-name listings excluded) into
+/// `<root>/files/<n>/<name>`, for a tool that reads files by name. Content that git stores once for several names gets one
+/// copy per name, each for the paths of that name: a tool judges a file by its name too. No copy holds the text of a link.
+/// The copies are removed when the returned value is dropped; the caps (for the copies too) and every safety rule of
+/// `materialise` apply.
+pub fn stage(ctx: &Context, gate: &str, input: &Input, wanted: &Wanted) -> Result<Staged, Vec<String>> {
     let root = ctx.scratch.join(format!("{gate}-input"));
     let _ = fs::remove_dir_all(&root);
     let flat = root.join("flat");
@@ -669,31 +668,53 @@ pub fn stage(ctx: &Context, gate: &str, input: &Input, names: Option<&[String]>)
         root: root.clone(),
         dir: dir.clone(),
         items: Vec::new(),
+        notes: Vec::new(),
     };
     let mat = materialise(ctx, input, &flat, false).map_err(|e| vec![e])?;
     if !mat.problems.is_empty() {
         return Err(mat.problems);
     }
+    let is_wanted = |origin: &Origin| file_name_of(&origin.path).filter(|name| wanted.has(name));
     let files = mat.origins.len() - mat.listings;
-    let mut items = Vec::new();
-    for (number, origins) in mat.origins.iter().take(files).enumerate() {
-        let wanted = |name: &String| names.is_none_or(|list| list.iter().any(|n| n == name));
-        let Some(name) = origins.iter().filter_map(|o| file_name_of(&o.path)).find(wanted) else {
-            continue;
-        };
-        let copy_dir = dir.join(number.to_string());
-        fs::create_dir_all(&copy_dir).map_err(|e| io_problem(&format!("can't create {}", copy_dir.display()), e))?;
-        let file = copy_dir.join(&name);
-        fs::copy(flat.join(number.to_string()), &file).map_err(|e| io_problem(&format!("can't copy {}", name), e))?;
-        items.push(Item {
-            number,
-            file,
-            origins: origins.clone(),
-        });
+    let caps = Caps::of(ctx);
+    let mut copied = 0;
+    let mut unread_lists = Vec::new();
+    for (flat_number, origins) in mat.origins.into_iter().take(files).enumerate() {
+        let (links, regular): (Vec<Origin>, Vec<Origin>) = origins.into_iter().partition(|origin| origin.link);
+        for link in links.iter().filter(|link| is_wanted(link).is_some()) {
+            match wanted {
+                Wanted::Sources => staged.notes.push(format!(
+                    "{} is a symlink: its text is not read as source code, and what it points to was not scanned here",
+                    link.shown()
+                )),
+                Wanted::Lists(_) => unread_lists.push(format!(
+                    "{} is a symlink with the name of a dependency list: the list it points to was not read",
+                    link.shown()
+                )),
+            }
+        }
+        let mut by_name: BTreeMap<String, Vec<Origin>> = BTreeMap::new();
+        for origin in regular {
+            if let Some(name) = is_wanted(&origin) {
+                by_name.entry(name).or_default().push(origin);
+            }
+        }
+        for (name, origins) in by_name {
+            let number = staged.items.len();
+            let copy_dir = dir.join(number.to_string());
+            fs::create_dir_all(&copy_dir).map_err(|e| io_problem(&format!("can't create {}", copy_dir.display()), e))?;
+            let file = copy_dir.join(&name);
+            copied += fs::copy(flat.join(flat_number.to_string()), &file).map_err(|e| io_problem(&format!("can't copy {name}"), e))?;
+            staged.items.push(Item { number, file, origins });
+            caps.files(staged.items.len()).and(caps.bytes(copied)).map_err(|e| vec![e])?;
+        }
     }
     let _ = fs::remove_dir_all(&flat);
-    staged.items = items;
-    Ok(staged)
+    if unread_lists.is_empty() {
+        Ok(staged)
+    } else {
+        Err(unread_lists)
+    }
 }
 
 /// A finding a tool reported under a path of the staged copies, mapped to the paths it stands for: one finding per

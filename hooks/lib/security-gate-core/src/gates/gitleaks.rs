@@ -8,9 +8,11 @@
 //!   message, one file each, reported as `commit <sha>`), and one names file listing every distinct path those
 //!   commits add or change (reported as `commit range file names`). A range is `<a>..<b>` or a single `<rev>` (all
 //!   history reachable from it);
-//! - paths (`run_paths`): every regular file under each given path (a file, or a directory tree), read as it is and
+//! - paths (`run_paths`): every file under each given path (a file, a symlink, or a directory tree), read as it is and
 //!   reported under its original path, plus one more file per given path listing those original paths (scanned too,
-//!   reported as `<given path> file names`). No path may go through a symlink in any component.
+//!   reported as `<given path> file names`). No path may go through a symlink: only its last component may be one.
+//!
+//! Both read a symlink as its own text (where it points), the blob git stores for it, and never follow it.
 //!
 //! The run writes a JSON array of leaks to a report file; the exit code decides pass or block. Nothing the
 //! scanned content holds can change the rules or suppress a leak: see `execute`.
@@ -63,19 +65,10 @@ pub fn run(ctx: &Context, repo: &Path, range: &str) -> Outcome {
     scanned(ctx, |scan| input::materialise(ctx, &Input::Range { repo: &repo, range }, scan, true))
 }
 
-/// `gitleaks` over the given paths: every regular file under each of them, each reported under its original path
-/// (the given path joined with the file's relative path). A symlink, socket, fifo, device, missing or unreadable
-/// path is an error.
+/// `gitleaks` over the given paths: every regular file and the text of every symlink under each of them, each reported
+/// under its original path (the given path joined with the file's relative path). A socket, fifo, device, missing or
+/// unreadable path, or a path through a symlink, is an error.
 pub fn run_paths(ctx: &Context, paths: &[PathBuf]) -> Outcome {
-    if paths.is_empty() {
-        return Report::error(GATE, "no path given".into()).into();
-    }
-    for path in paths {
-        if let Err(problem) = validate::plain_arg("path", &path.display().to_string()).and_then(|()| input::reject_links(path))
-        {
-            return Report::error(GATE, problem).into();
-        }
-    }
     scanned(ctx, |scan| input::materialise(ctx, &Input::Paths(paths), scan, true))
 }
 

@@ -82,6 +82,7 @@ def _check(cwd, target, local, fetch, flowMode):
 	path, branch = driverGit.worktreeFor(cwd, target)
 	if not path:
 		raise Refused(f"no worktree for {target}")
+	driverGit.trustWorktree(os.path.dirname(common), path)
 	base = driverGit.targetBranchOf(cwd, path)
 	if base is None:
 		raise Refused("cannot find the target branch (base-ref.sh)")

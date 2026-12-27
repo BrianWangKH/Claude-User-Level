@@ -23,3 +23,7 @@ path = "../../tests/coverage_gate_cli_tests.rs"
 [[test]]
 name = "profile"
 path = "../../tests/coverage_gate_profile_tests.rs"
+
+[[test]]
+name = "seccomp_exec"
+path = "../../tests/coverage_gate_seccomp_exec_tests.rs"

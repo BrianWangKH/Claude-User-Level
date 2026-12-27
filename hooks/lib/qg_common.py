@@ -42,9 +42,11 @@ red_expected_exit_codes, home.json toolchains) is favourable; a language without
 Commands run in bwrap (home.json gate_sandbox settings, homeconfig.load; runCommand): read-only /, an empty $HOME with
 only the configured tool paths put back, other homes and /mnt hidden, a fresh /tmp on disk (a directory under
 gate_sandbox tmp_dir inside the first writable root, removed when the command ends), no network, a
-cleared environment. Hooks run
+cleared environment, no new user namespace (USERNS_LIMIT), and the seccomp filter the Rust gates use, which
+hooks/bin/coverage-gate adds when it starts bwrap (sandboxLine). Only a run whose end bwrap itself reports
+has an outcome (BwrapStatus); any other is NotStarted, whatever its exit code and output. Hooks run
 with the user's full access (code.claude.com/docs/en/sandboxing), and these commands run code agents
-wrote. No usable bwrap -> SandboxError; the command is never run unsandboxed.
+wrote. No usable bwrap, or no built coverage-gate -> SandboxError; the command is never run unsandboxed or unfiltered.
 bwrap is the absolute path home.json gate_sandbox bwrap_path names (never a PATH lookup), checked to be an
 executable file before every use (fail closed). No environment variable turns the sandbox off, not even while pytest runs: a repo's settings env reaches the
 hooks, so such a switch would let a repo run its own tests with the person's full access. Inside every root a command reads or writes, the gate_sandbox
@@ -119,6 +121,7 @@ import cgroup_guard  # noqa: E402
 import clock  # noqa: E402
 import homeconfig  # noqa: E402
 import hookonly  # noqa: E402
+import report_pipe  # noqa: E402
 from path_patterns import globRegex, isGlob, pathMatches  # noqa: E402,F401  (scripts/: shared with the session tools)
 from rlimit_within_hard import setWithinHard  # noqa: E402  (scripts/: the one cap-to-the-hard-limit rule)
 import sandbox_placeholder  # noqa: E402
@@ -267,7 +270,7 @@ def loadConfig(root):
 		return None, None
 	text = baseText(root, base, CONFIG_FILE)
 	config = {} if text is None else json.loads(text)
-	listed, off = repoLanguages(config.get("languages"))
+	listed, off = enabledLanguages(config)
 	detected = [lang for lang in detectLanguages(root, base, config.get("exclude") or [])
 		if lang not in listed and lang not in off]
 	if text is None and not detected:
@@ -293,7 +296,7 @@ def loadConfig(root):
 def setLanguages(config, listed, detected):
 	"""Sets config["languages"] (those whose tools were found: splitMissingTools), config["unmeasured"] (only when there is one) and the
 	origins (markOrigins) from the repo's listed languages and the detected ones; returns the profiles' scratch_exclude."""
-	languages, profileScratch = languageConfigs(listed, tolerateMissing=True)
+	languages, profileScratch = languageConfigs(listed, tolerateMissing=True, chosen=chosenProfile(config))
 	for lang in detected:
 		languages[lang], scratch = detectedConfig(lang)
 		profileScratch += [p for p in scratch if p not in profileScratch]
@@ -339,10 +342,27 @@ def repoLanguages(entries):
 	return listed, off
 
 
+def enabledLanguages(config):
+	"""repoLanguages of the repo's config, with the language it chooses (chosenProfile) enabled unless it is turned off."""
+	listed, off = repoLanguages(config.get("languages"))
+	chosen = chosenProfile(config)
+	if chosen and chosen not in off:
+		listed.setdefault(chosen, {})
+		config.setdefault("languages", {})
+	return listed, off
+
+
 def homeProfiles():
 	"""{lang: profile} of the home toolchain profiles, "_" keys left out."""
 	profiles = homeconfig.load("toolchains").get("languages") or {}
 	return {lang: profile for lang, profile in profiles.items() if not lang.startswith("_")}
+
+
+def chosenProfile(config):
+	"""The language a repo's config names with its key language, when the home has a profile for a repo that names it (toolchains
+	chosen_languages); else None. Such a profile counts for no other repo, whatever files it holds or lists."""
+	name = config.get("language")
+	return name if isinstance(name, str) and name in (homeconfig.load("toolchains").get("chosen_languages") or {}) else None
 
 
 def detectionFiles(root, base):
@@ -441,9 +461,15 @@ def resolveTools(value, tools, where, resolved=None, runtime=RUNTIME_PLACEHOLDER
 	return PLACEHOLDER.sub(substitute, value)
 
 
-def languageConfigs(repoLanguages, tolerateMissing=False):
+def profilesFor(toolchains, chosen):
+	profiles = toolchains.get("languages") or {}
+	return {**profiles, chosen: toolchains["chosen_languages"][chosen]} if chosen else profiles
+
+
+def languageConfigs(repoLanguages, tolerateMissing=False, chosen=None):
 	"""(languages, scratch_exclude): the repo's languages.<lang> entries laid over the home toolchain
 	profiles, and the profiles' scratch_exclude for the listed languages (used when the repo has none).
+	chosen: the one language whose profile is that of chosen_languages (chosenProfile).
 
 	Every reader of the languages config gets it through loadConfig, which calls this. Per language: the
 	profile's keys ("_" comments and scratch_exclude aside), then the repo's, each replacing the profile's
@@ -455,7 +481,7 @@ def languageConfigs(repoLanguages, tolerateMissing=False):
 	With tolerateMissing (loadConfig), a language whose tool is a bare name not on PATH (ToolMissing) doesn't fail the load: its
 	entry is {"unmeasured": <the error text>, "extensions": ...} (splitMissingTools); any other error still raises."""
 	toolchains = homeconfig.load("toolchains")
-	tools, profiles = toolPrograms(toolchains), toolchains.get("languages") or {}
+	tools, profiles = toolPrograms(toolchains), profilesFor(toolchains, chosen)
 	languages, scratch, resolved = {}, [], {}
 	for lang, entry in (repoLanguages or {}).items():
 		profile = {k: v for k, v in (profiles.get(lang) or {}).items() if not k.startswith("_")}
@@ -550,9 +576,11 @@ def zeroCoverageCcn(crapMax):
 def mergedEntry(config, lang):
 	"""(the repo's entry for lang laid over the home profile's keys, the repo's entry alone); raises for a config that is no
 	mapping (unmeasuredReason catches)."""
-	entry = ((config or {}).get("languages") or {}).get(lang)
+	config = config or {}
+	entry = (config.get("languages") or {}).get(lang)
 	entry = entry if isinstance(entry, dict) else {}
-	return {**{k: v for k, v in (homeProfiles().get(lang) or {}).items() if not k.startswith("_")}, **entry}, entry
+	profiles = homeconfig.load("toolchains")["chosen_languages"] if chosenProfile(config) == lang else homeProfiles()
+	return {**{k: v for k, v in (profiles.get(lang) or {}).items() if not k.startswith("_")}, **entry}, entry
 
 
 def unmeasuredReason(config, lang):
@@ -565,7 +593,7 @@ def unmeasuredReason(config, lang):
 		merged, entry = mergedEntry(config, lang)
 		if (reason := noCommandsReason(lang, merged)):
 			return reason
-		languageConfigs({lang: entry})
+		languageConfigs({lang: entry}, chosen=lang if chosenProfile(config or {}) == lang else None)
 	except homeconfig.ConfigError as error:
 		return str(error)
 	except Exception as error:  # a config the probe can't read is unmeasured, never a failure of the gate asking
@@ -1303,14 +1331,58 @@ def startProblem(program, cwd, env):
 
 
 def startFailed(code, output, settings):
-	"""Whether a finished command's result means its program never started (gate_sandbox not_started_*)."""
+	"""Whether the result of a command that bwrap ran means that its program never started (gate_sandbox not_started_*): a
+	launcher between bwrap and the program says so with its exit code. That bwrap itself failed is BwrapStatus's to tell."""
 	if code is None or code == 0:
 		return False
 	return code in settings["not_started_exit_codes"] or any(p in output for p in settings["not_started_patterns"])
 
 
-def sandboxArgv(argv, cwd, env, writable, readable, settings, home, outer, protect=(), tmpDir=None, launcher=None):
-	"""The bwrap command line for argv (pure, so it can be tested without bwrap).
+SECCOMP_EXEC = "--seccomp-exec"  # the coverage-gate option that starts a bwrap line under the seccomp filter
+# No new user namespace inside (sandbox.rs USERNS_LIMIT): bwrap sets the kernel's limit, or fails and starts nothing. Fixed
+# here, not a setting, so no configuration turns it off. bwrap accepts the second option only together with the first.
+USERNS_LIMIT = ("--unshare-user", "--disable-userns")
+
+
+class BwrapStatus(report_pipe.ReportPipe):
+	"""bwrap's own report on one run (`--json-status-fd`), the one evidence that the command ran. bwrap 0.9.0 writes
+	`{ "exit-code": N }` only when its exec of the command succeeded and the command ended: every failure before that
+	(namespaces, mounts, the user namespace limit, the filter, the exec) and a bwrap that is killed leave it out. The
+	sandbox's side closes the descriptor before anything else, so the command can't write the report. The output's text can't
+	show it: a bwrap that the command starts and that is refused prints the same message. Rust twin: bwrap_status.rs."""
+
+	def commandEnded(self):
+		"""Whether bwrap, which has ended, reported the end of the command. One JSON object a line, whose other members and
+		other objects mean nothing here (man bwrap); what follows a broken line is not trusted."""
+		for line in self.lines():
+			try:
+				report = json.loads(line)
+			except ValueError:
+				return False
+			if isinstance(report, dict) and type(report.get("exit-code")) is int:
+				return True
+		return False
+
+
+def coverageGate():
+	"""The path of this home's coverage-gate binary (driver.driver_coverage_gate_binary, relative to the home root), the
+	one source of the gate sandbox's seccomp filter."""
+	return os.path.join(homepath.HOME_ROOT, homeconfig.load("driver")["driver_coverage_gate_binary"])
+
+
+def coverageGateProblem(path):
+	"""Why the binary at path can't start the sandbox, or None."""
+	if os.path.isfile(path) and os.access(path, os.X_OK):
+		return None
+	return (f"{path}, which adds the seccomp filter, is not an executable file "
+		"(build it: python3 hooks/tools/build-gates.py coverage-gate)")
+
+
+def sandboxArgv(argv, cwd, env, writable, readable, settings, home, outer, protect=(), tmpDir=None, launcher=None,
+		starter=(), statusFd=None):
+	"""The bwrap command line for argv (pure, so it can be tested without bwrap). starter goes in front of it: the program
+	and option that start bwrap under the seccomp filter (sandboxLine, checkSandbox). statusFd: the descriptor bwrap writes
+	its report to (BwrapStatus), None for the probe, whose own output shows that it ran.
 
 	/tmp is tmpDir bound read-write when given (runCommand: a fresh directory on disk, gate_sandbox tmp_dir), else an
 	empty tmpfs (the probe). Mount order matters, later mounts cover earlier ones: read-only /, then /tmp, the
@@ -1323,7 +1395,8 @@ def sandboxArgv(argv, cwd, env, writable, readable, settings, home, outer, prote
 	def full(path):
 		return os.path.abspath(os.path.expanduser(path)) if path.startswith("~") else os.path.abspath(path)
 
-	args = [settings["bwrap_path"], "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+	report = [] if statusFd is None else ["--json-status-fd", str(statusFd)]
+	args = [*starter, settings["bwrap_path"], *report, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
 		*(["--bind", full(tmpDir), "/tmp"] if tmpDir else ["--tmpfs", "/tmp"])]
 	for path in settings.get("hide") or []:
 		if os.path.isdir(path):
@@ -1361,7 +1434,7 @@ def sandboxArgv(argv, cwd, env, writable, readable, settings, home, outer, prote
 			path != root and (root == os.sep or path.startswith(root + os.sep))
 			for root in map(full, [*readable, *writable])):
 			args += ["--tmpfs", path]
-	args += ["--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--clearenv"]
+	args += [*USERNS_LIMIT, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--clearenv"]
 	values = {name: outer[name] for name in settings.get("env_pass") or [] if name in outer}
 	values.update({"HOME": home, **(settings.get("env_set") or {}), **(env or {})})
 	for name, value in values.items():
@@ -1406,6 +1479,7 @@ def pinnedLauncher(stack, settings, home):
 
 
 _probed = []
+PROBE_WORD = "gate-sandbox-probe"  # what the probe's command prints: a program that never ran it prints something else
 
 
 def bwrapProblem(settings):
@@ -1420,14 +1494,15 @@ def bwrapProblem(settings):
 
 
 def checkSandbox(settings, home):
-	"""Raises SandboxError unless the configured bwrap (bwrapProblem) starts with the same options a real run uses;
-	once per process."""
-	problem = bwrapProblem(settings)
+	"""Raises SandboxError unless the coverage-gate binary (coverageGateProblem) starts the configured bwrap (bwrapProblem)
+	under the seccomp filter with the same options a real run uses; the start is tried once per process."""
+	binary = coverageGate()
+	problem = bwrapProblem(settings) or coverageGateProblem(binary)
 	if problem:
 		raise SandboxError(f"bwrap unavailable: {problem}")
 	if _probed:
 		return
-	probe = sandboxArgv(["true"], "/", {}, [], [], settings, home, {})
+	probe = sandboxArgv(["echo", PROBE_WORD], "/", {}, [], [], settings, home, {}, starter=(binary, SECCOMP_EXEC))
 	try:
 		# nosemgrep: dangerous-subprocess-use-audit — starts the configured bwrap probe with a fixed argv vector.
 		result = subprocess.run(probe, capture_output=True, stdin=subprocess.DEVNULL,
@@ -1435,7 +1510,10 @@ def checkSandbox(settings, home):
 	except (OSError, subprocess.TimeoutExpired) as error:
 		raise SandboxError(f"bwrap unavailable: {error}") from error
 	if result.returncode != 0:
-		raise SandboxError("bwrap unavailable: " + result.stderr.decode("utf-8", "replace").strip()[-500:])
+		said = (result.stderr.strip() or result.stdout.strip()).decode("utf-8", "replace")[-500:]
+		raise SandboxError(f"bwrap unavailable: started by {binary}: {said}")
+	if result.stdout.decode("utf-8", "replace").strip() != PROBE_WORD:
+		raise SandboxError(f"bwrap unavailable: {binary} did not run the probe in the sandbox")
 	_probed.append(True)
 
 
@@ -1454,7 +1532,7 @@ def limitsPreexec(limits):
 def startSandboxed(command, cwd, env, argv, limits, passFds=()):
 	"""The Popen of the sandboxed command in its own session, limits (limitsPreexec) set on it; NotStarted when it
 	or the limits can't be set (a failed preexec_fn only reaches Python as a SubprocessError). passFds: the
-	descriptors the process keeps (the containment's report pipe, which the shim never hands on)."""
+	descriptors the process keeps (the report pipes: the containment's, which the shim never hands on, and bwrap's)."""
 	try:
 		# nosemgrep: dangerous-subprocess-use-audit — executes the sandbox argv produced by sandboxArgv; shell=False is required.
 		return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -1604,7 +1682,8 @@ def communicate(proc, timeout, cancel, pollSeconds, what):
 def waitForRun(proc, channel, timeout, capped, cancel, settings, what):
 	"""(output, exit code or None on the command's own timeout, the containment's Verdict or None without a channel) of a
 	started proc. On a timeout the verdict is read before the process group is killed (its scope is gone after); the
-	gate's deadline (capped) raises DeadlineReached instead, as without a containment."""
+	gate's deadline (capped) raises DeadlineReached instead, as without a containment. Any other way out of the wait (an
+	interrupt) kills the process group before it is raised again: the sandboxed command never outlives its gate."""
 	try:
 		out, _ = communicate(proc, timeout, cancel, None if cancel is None else settings["cancel_poll_seconds"], what)
 		return out, proc.returncode, channel and channel.endedVerdict()
@@ -1615,40 +1694,119 @@ def waitForRun(proc, channel, timeout, capped, cancel, settings, what):
 		if capped:  # the gate's deadline, not the command's own timeout: never read as a timed-out mutant
 			raise deadlineError(what)
 		return out, None, verdict
+	except Cancelled:
+		raise  # communicate killed the group
+	except BaseException:
+		with contextlib.suppress(ProcessLookupError):
+			os.killpg(proc.pid, signal.SIGKILL)
+		proc.communicate()
+		raise
 
 
-def runSandboxed(guard, command, cwd, argv, limits, ledgerWorkers, timeout, capped, cancel, settings):
-	"""waitForRun's result for the sandbox line `command` started under the containment `guard` (cgroup_guard): wrapped in
-	its scope with a report channel, and the environment systemd's programs get, or started as it is (the hook's PATH).
-	The channel is closed on every exit; a start that fails is NotStarted whatever the guard, never a rerun without it."""
+class ContainedLine:
+	"""What contained hands out: command (the sandbox line, in its scope when the containment is on), env (the environment
+	systemd's programs get, None without a scope), passFds (what the process must keep open: the pipes of the scope's and of
+	bwrap's report) and channel (the scope's report, None without one). The caller starts command, calls started(), waits, then
+	asks verdict() before the block ends."""
+
+	def __init__(self, guard, line, channel):
+		self.command, self.env, self.channel = guard.wrap(line.command, channel, line.status.passFds), guard.env(), channel
+		self.pipes = [line.status] if channel is None else [channel, line.status]
+		self.passFds = tuple(fd for pipe in self.pipes for fd in pipe.passFds)
+
+	def started(self):
+		"""The process runs and holds the write ends; this process lets go of its own."""
+		for pipe in self.pipes:
+			pipe.closeWrite()
+
+	def verdict(self):
+		"""The Verdict of the run that ended, for runOutcome; None without a containment."""
+		return None if self.channel is None else self.channel.endedVerdict()
+
+
+@contextlib.contextmanager
+def contained(guard, line, ledgerWorkers, who):
+	"""The one way a sandbox line gets into the containment `guard` (cgroup_guard): a ContainedLine for the SandboxLine, with
+	ledgerWorkers held in the suite ledger while the block runs. runSandboxed starts it for the hooks' gates,
+	driver/red_check.py for the red-check. The channel is closed on every exit."""
 	channel = guard.channel()
 	try:
-		env = guard.env() or {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-		with suite_ledger.heldOrWarned(ledgerWorkers, "qg_common.runCommand"):
-			proc = startSandboxed(guard.wrap(command, channel), cwd, env, argv, limits,
-				**({} if channel is None else {"passFds": channel.passFds}))
-			if channel is not None:
-				channel.closeWrite()
-			return waitForRun(proc, channel, timeout, capped, cancel, settings, argv[0])
+		with suite_ledger.heldOrWarned(ledgerWorkers, who):
+			yield ContainedLine(guard, line, channel)
 	finally:
 		if channel is not None:
 			channel.close()
 
 
-def runOutcome(program, code, verdict, tail, settings):
+def runSandboxed(guard, line, cwd, limits, ledgerWorkers, timeout, capped, cancel):
+	"""waitForRun's result for the SandboxLine started under the containment `guard` (contained), or started as it is (the
+	hook's PATH). A start that fails is NotStarted whatever the guard, never a rerun without it."""
+	with contained(guard, line, ledgerWorkers, "qg_common.runCommand") as run:
+		env = run.env or {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+		proc = startSandboxed(run.command, cwd, env, line.argv, limits, passFds=run.passFds)
+		run.started()
+		return waitForRun(proc, run.channel, timeout, capped, cancel, line.settings, line.argv[0])
+
+
+def runOutcome(program, code, verdict, tail, line):
 	"""The outcome of a run that ended: Exited, TimedOut, or NoResult (a verdict of the containment that the run is not an
-	observation); NotStarted when its program never started (startFailed), or, with a containment, when its scope never
-	reported a start. code: the exit code, None on the command's own timeout; verdict: cgroup_guard's Verdict or None
-	(no containment: the exit code alone decides). With a verdict the code is the one the shim reported."""
+	observation); NotStarted when bwrap did not report the command's end (line.status, BwrapStatus: its start failed, or it was
+	killed; exit 0 is no exception, nothing would show that the command ran), when its program never started (startFailed), or,
+	with a containment, when its scope never reported a start. line: the SandboxLine that ran. code: the exit code, None on the
+	command's own timeout; verdict: cgroup_guard's Verdict or None (no containment). With a verdict the code is the one the shim
+	reported."""
 	if verdict is not None:
 		if verdict.kind == cgroup_guard.NOT_STARTED:
 			raise NotStarted(f"{program!r} didn't start in its scope: " + " | ".join(tail.strip().splitlines()[-2:])[:300])
 		if verdict.kind == cgroup_guard.NO_RESULT:
 			return NoResult(verdict.reason)
 		code = verdict.code
-	if startFailed(code, tail, settings):
-		raise NotStarted(f"{program!r} didn't start (exit {code}): " + " | ".join(tail.strip().splitlines()[-2:])[:300])
-	return TimedOut() if code is None else Exited(code)
+	if code is None:
+		return TimedOut()
+	ended = line.status.commandEnded()
+	if not ended or startFailed(code, tail, line.settings):
+		why = "" if ended else "bwrap did not report that it ran to its end: "
+		raise NotStarted(f"{program!r} didn't start (exit {code}): {why}" + " | ".join(tail.strip().splitlines()[-2:])[:300])
+	return Exited(code)
+
+
+class SandboxLine:
+	"""What sandboxLine hands out: argv (the command as it runs inside), command (the bwrap line that runs it), settings
+	(the gate_sandbox section it was built from) and status (the BwrapStatus the line names: whoever starts command passes
+	status.passFds on, or bwrap starts nothing)."""
+
+	def __init__(self, argv, command, settings, status):
+		self.argv, self.command, self.settings, self.status = argv, command, settings, status
+
+
+@contextlib.contextmanager
+def sandboxLine(argv, cwd, env=None, writable=(), readable=(), protect=()):
+	"""The one way a gate command gets into the sandbox: a SandboxLine for argv in cwd, valid while the block runs (its /tmp
+	and the pinned launcher's copy are removed and its report pipe is closed at the end). runCommand runs it for the hooks' gates, driver/red_check.py for
+	the red-check. The line is `coverage-gate --seccomp-exec <bwrap line>`: that binary adds the seccomp filter the Rust gates
+	use (gate_sandbox seccomp_denied_syscalls) and becomes bwrap, so the process, its group and its exit code are bwrap's. It
+	comes right before bwrap, after systemd-run and the shim of a containment, because the shim closes every descriptor that
+	is not named to it and the filter is one. SandboxError when the sandbox can't be used and NotStarted when the program can't start: never a line
+	without the sandbox or without the filter. The process that runs command must hold no secret in its own environment: bwrap stays the first
+	process of the namespace, where the command can read /proc/1/environ."""
+	argv = [os.path.expanduser(argv[0]), *argv[1:]]
+	cwd = os.path.abspath(cwd)
+	writable = [os.path.abspath(p) for p in writable]
+	readable = [os.path.abspath(p) for p in readable if p]
+	settings = wheels.mounted(homeconfig.load("gate_sandbox"), homeconfig.load("driver")["driver_wheels"])
+	problem = startProblem(argv[0], cwd, env)
+	if problem:
+		raise NotStarted(problem)
+	home = os.path.expanduser("~")
+	checkSandbox(settings, home)
+	roots = writable or [cwd]
+	with contextlib.ExitStack() as stack:
+		launcher = pinnedLauncher(stack, settings, home)
+		tmpDir = stack.enter_context(commandTmp(roots[0], settings))
+		status = stack.enter_context(contextlib.closing(BwrapStatus()))
+		yield SandboxLine(argv, sandboxArgv(argv, cwd, env, roots, readable, settings, home, os.environ, protect, tmpDir,
+			starter=(coverageGate(), SECCOMP_EXEC), statusFd=status.writeFd,
+			**({} if launcher is None else {"launcher": launcher})), settings, status)
 
 
 def runCommand(argv, cwd, env=None, timeout=None, writable=(), readable=(), protect=(), limits=None, ledgerWorkers=1,
@@ -1661,7 +1819,7 @@ def runCommand(argv, cwd, env=None, timeout=None, writable=(), readable=(), prot
 	process group is killed on timeout. Within a gate (startDeadline) the timeout is at most what is left of the
 	deadline, and running out of it raises DeadlineReached instead of returning None. Runs in bwrap (sandboxArgv) with writable and readable put back;
 	raises SandboxError rather than run unsandboxed, and NotStarted when the program can't start (checked
-	before the run, and from the result: startFailed). limits (limitsPreexec) are set on the sandbox process itself,
+	before the run, and from bwrap's report and the result: runOutcome). limits (limitsPreexec) are set on the sandbox process itself,
 	from numbers worked out by the caller on the host: a count taken inside the pid namespace would be too low.
 	ledgerWorkers (default 1: one test process) are held in the machine-wide suite ledger while the command runs
 	(suite_ledger.heldOrWarned, never waited for, failing open), so suites started meanwhile count its memory: the
@@ -1682,26 +1840,11 @@ def runCommand(argv, cwd, env=None, timeout=None, writable=(), readable=(), prot
 			raise deadlineError(argv[0])
 		if timeout is None or left < timeout:
 			timeout, capped = left, True
-	argv = [os.path.expanduser(argv[0]), *argv[1:]]
 	cwd = os.path.abspath(cwd)
-	writable = [os.path.abspath(p) for p in writable]
-	readable = [os.path.abspath(p) for p in readable if p]
-	settings = wheels.mounted(homeconfig.load("gate_sandbox"), homeconfig.load("driver")["driver_wheels"])
-	problem = startProblem(argv[0], cwd, env)
-	if problem:
-		raise NotStarted(problem)
-	home = os.path.expanduser("~")
-	checkSandbox(settings, home)
-	roots = list(writable) or [cwd]
-	with contextlib.ExitStack() as stack:
-		launcher = pinnedLauncher(stack, settings, home)
-		tmpDir = stack.enter_context(commandTmp(roots[0], settings))
-		command = sandboxArgv(argv, cwd, env, roots, readable, settings, home, os.environ, protect, tmpDir,
-			**({} if launcher is None else {"launcher": launcher}))
-		out, code, verdict = runSandboxed(containment(), command, cwd, argv, limits, ledgerWorkers, timeout, capped, cancel,
-			settings)
-	tail = out.decode("utf-8", "replace")[-4000:]
-	outcome = runOutcome(argv[0], code, verdict, tail, settings)
+	with sandboxLine(argv, cwd, env, writable, readable, protect) as line:
+		out, code, verdict = runSandboxed(containment(), line, cwd, limits, ledgerWorkers, timeout, capped, cancel)
+		tail = out.decode("utf-8", "replace")[-4000:]
+		outcome = runOutcome(line.argv[0], code, verdict, tail, line)
 	if outputFile is not None:
 		with open(outputFile, "wb") as f:
 			f.write(out)

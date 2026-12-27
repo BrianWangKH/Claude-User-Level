@@ -125,6 +125,11 @@ export function markOf(row: Control | undefined): string | undefined {
     .join('|')
 }
 
+// What the person types to answer a wait: the environment tests have commands of their own, any other wait takes a decision.
+export function answerCommandOf(row: Control): string {
+  return row.driver?.environment?.commands.join(' or ') || `wt resume ${row.topic} <decision>`
+}
+
 // The button a row offers: the merge approval and the promote come before the run's own action; a row with a wait
 // offers none (its question and the typed `wt resume` say what to do).
 export function buttonOf(row: Control): { action: string; text: string; prompt: string } | undefined {
@@ -174,7 +179,7 @@ export function queueLimitsText(limits: QueueLimits | undefined): string | undef
 
 export type WtEvent = { t?: string; kind?: string; topic?: string; text?: string }
 
-// wt_events.py ATTENTION (a test, not included in the public version, checks the two lists agree).
+// wt_events.py ATTENTION (a test checks the two lists agree).
 const ATTENTION = new Set(['queue-failed', 'setting-loosened', 'setting-invalid', 'cgroup-off'])
 
 export function needsYou(event: WtEvent): boolean {

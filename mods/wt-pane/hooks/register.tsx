@@ -20,7 +20,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Armed, Control, Notices, Pending, PlannedRow, QueueRow, View } from '../types'
 import {
-  addNotices, buttonOf, isPersonal, label, localCommand, markOf, newEvents, noticeLine, noticeOf, parseControls, pressOf, runningGraphs,
+  addNotices, answerCommandOf, buttonOf, isPersonal, label, localCommand, markOf, newEvents, noticeLine, noticeOf, parseControls, pressOf, runningGraphs,
   queueAllText, queueLimitsText, needsYou, sentOutcome, settle, toastMs, toastOf, type Controls, type LocalCommand,
 } from './control'
 import { elapsed, JUDGE_ROLE, sceneOf, type Files, type Scene } from './model'
@@ -30,9 +30,7 @@ import { encode, hex } from './sprite'
 const PANE = 'wt-pane'
 const TOGGLE = /^\s*wt\s+pane\s*$/
 const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-// The mod's settings: ../config.json, read on every load (loadConfig). DEFAULTS is the same file, kept equal
-// by hand (~/.claude/hooks/tests/test_mirrors.py, not included in the public version, fails while they differ), used
-// when the file can't be read: change both.
+// loadConfig reads ../config.json on every load. Keep DEFAULTS in sync for when the file is unreadable.
 type Config = {
   poll_seconds: number
   spinner_ms: number
@@ -361,6 +359,49 @@ async function switchLocal($: EngineInterface, command: LocalCommand | 'toggle',
     : 'wt local: off — new topics use origin and PRs; running topics keep their mode'
 }
 
+function noticeLabel(notices: Notices, waiting: number): string {
+  return notices.open ? 'hide notices' : `notices${waiting ? ` · ${waiting} waiting` : ''}${notices.unread > 0 ? ` (${notices.unread} new)` : ''}`
+}
+
+function noticePanel($: EngineInterface, ui: ReturnType<EngineInterface['ui']['resolve']>, notices: Notices, controls: Control[]) {
+  const { Box, Button, Text } = ui
+  // Current questions come from driver status, not the event log. Keep them out of persisted notice history.
+  const waiting = controls.filter(item => item.decision?.length)
+
+  const toggleNotices = async () => {
+    await update($, noticesAtom, old => ({ ...old, open: !old.open, unread: 0 }))
+    redrawBand($)
+  }
+
+  return (
+    <Box flexDirection="column">
+      <Box flexDirection="row">
+        <Button key="notices" onPress={() => void toggleNotices()}>
+          <Text color={notices.unread > 0 ? 'yellow' : 'cyan'}>
+            {noticeLabel(notices, waiting.length)}
+          </Text>
+        </Button>
+      </Box>
+      {/* nosemgrep: jsx-not-internationalized — this operator pane has no localization API; labels use English command vocabulary. */}
+      {notices.open && waiting.length === 0 && notices.items.length === 0 && <Text dimColor>No notices yet.</Text>}
+      {notices.open && waiting.map(item => (
+        <Box key={`waiting-${item.topic}`} flexDirection="column">
+          <Text bold>{item.topic}</Text>
+          {item.decision?.map((question, index) => (
+            <Text key={index} color="yellow">{question.name}: {question.text}</Text>
+          ))}
+        </Box>
+      ))}
+      {notices.open &&
+        notices.items.map((item, index) => (
+          <Text key={`notice-${index}`} color={item.needs ? 'yellow' : undefined}>
+            {noticeLine(item)}
+          </Text>
+        ))}
+    </Box>
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await loadConfig($)
@@ -442,7 +483,6 @@ export const register: Register = on => {
     const busy = await read($, sent)
     const held = await read($, armed)
     const notices = await read($, noticesAtom)
-
     const colorOf = (role: string) => hex(config.colors[role] ?? config.colors.other, 0x9aa0a6)
     const tabs = rows.map((item, index) => {
       return (
@@ -522,11 +562,11 @@ export const register: Register = on => {
     // A wait: the question, and the typed command the answer takes (the pane has no text input: the button says so).
     const answer = (item: Control) => {
       if (!item.decision || item.decision.length === 0) return undefined
-      const command = `wt resume ${item.topic} <decision>`
+      const command = answerCommandOf(item)
       return (
         <Box flexDirection="column">
           {item.decision.map((question, index) => (
-            <Text key={`ask-${item.topic}-${index}`} color="yellow" wrap="truncate-end">
+            <Text key={`ask-${item.topic}-${index}`} color="yellow">
               {question.name}: {question.text}
             </Text>
           ))}
@@ -603,11 +643,6 @@ export const register: Register = on => {
     const queued = state.queue ?? []
     const planned = state.planned ?? []
 
-    const toggleNotices = async () => {
-      await update($, noticesAtom, old => ({ ...old, open: !old.open, unread: 0 }))
-      redrawBand($)
-    }
-
     return (
       <Box flexDirection="column">
         {state.error && <Text color="red">{state.error}</Text>}
@@ -621,7 +656,7 @@ export const register: Register = on => {
         )}
         {row && (
           <Box flexDirection="column">
-            <Text bold wrap="truncate-end">
+            <Text bold>
               {spin} {runLine(row, scene)}
             </Text>
             {drawn}
@@ -631,7 +666,7 @@ export const register: Register = on => {
                 {scene?.judge ? ' · flow-judge runs' : ''}
               </Text>
             )}
-            {row.human?.line && <Text dimColor wrap="truncate-end">{row.human.line}</Text>}
+            {row.human?.line && <Text dimColor>{row.human.line}</Text>}
             {row.why && <Text dimColor wrap="truncate-end">{row.why}</Text>}
             {row.status_error && <Text color="red">{row.status_error}</Text>}
             {answer(row)}
@@ -680,21 +715,7 @@ export const register: Register = on => {
             {planned.map(plannedRow)}
           </Box>
         )}
-        <Box flexDirection="row">
-          <Button key="notices" onPress={() => void toggleNotices()}>
-            <Text color={notices.unread > 0 ? 'yellow' : 'cyan'}>
-              {notices.open ? 'hide notices' : `notices${notices.unread > 0 ? ` (${notices.unread} new)` : ''}`}
-            </Text>
-          </Button>
-        </Box>
-        {/* nosemgrep: jsx-not-internationalized — this operator pane has no localization API; labels use English command vocabulary. */}
-        {notices.open && notices.items.length === 0 && <Text dimColor>No notices yet.</Text>}
-        {notices.open &&
-          notices.items.map((item, index) => (
-            <Text key={`notice-${index}`} color={item.needs ? 'yellow' : undefined}>
-              {noticeLine(item)}
-            </Text>
-          ))}
+        {noticePanel($, ui, notices, state.controls)}
       </Box>
     )
   })

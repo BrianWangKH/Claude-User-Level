@@ -31,6 +31,7 @@ extern "C" {
 }
 
 const F_SETFD: i32 = 2;
+const F_DUPFD_CLOEXEC: i32 = 1030;
 
 #[derive(Clone, Debug)]
 pub struct Invocation {
@@ -68,6 +69,13 @@ pub enum RunError {
     Input(String),
 }
 
+/// An open file that a tool gets as descriptor `number` in its process.
+#[derive(Clone, Copy, Debug)]
+pub struct Descriptor<'a> {
+    pub file: &'a File,
+    pub number: i32,
+}
+
 pub trait Runner {
     /// Runs the tool with no standard input (see [`Runner::run_with_input`]).
     ///
@@ -86,19 +94,18 @@ pub trait Runner {
     /// it runs past the deadline, `Input` when the input can't be written, and `Killed` when a signal ends it.
     fn run_with_input(&self, invocation: &Invocation, input: Option<&[u8]>) -> Result<Output, RunError>;
 
-    /// Runs the tool with `descriptor` open as file descriptor `number` in the tool's process (the sandbox passes its
-    /// seccomp filter to bwrap this way). The caller keeps and closes its own copy.
+    /// Runs the tool with each of `descriptors` open, at its start, under its number in the tool's process (the sandbox
+    /// passes bwrap its seccomp filter and the file for its report this way). The caller keeps and closes its own copies.
     ///
     /// # Errors
     ///
-    /// Returns `RunError::Start` when the descriptor can't be rewound, otherwise the errors of
+    /// Returns `RunError::Start` when a descriptor can't be rewound, otherwise the errors of
     /// [`Runner::run_with_input`].
-    fn run_with_descriptor(
+    fn run_with_descriptors(
         &self,
         invocation: &Invocation,
         input: Option<&[u8]>,
-        descriptor: &File,
-        number: i32,
+        descriptors: &[Descriptor],
     ) -> Result<Output, RunError>;
 }
 
@@ -106,33 +113,34 @@ pub struct ProcessRunner;
 
 impl Runner for ProcessRunner {
     fn run_with_input(&self, invocation: &Invocation, input: Option<&[u8]>) -> Result<Output, RunError> {
-        Self::run_inherited(invocation, input, None)
+        Self::run_inherited(invocation, input, vec![])
     }
 
-    fn run_with_descriptor(
+    fn run_with_descriptors(
         &self,
         invocation: &Invocation,
         input: Option<&[u8]>,
-        descriptor: &File,
-        number: i32,
+        descriptors: &[Descriptor],
     ) -> Result<Output, RunError> {
-        // The child shares this open file description, so a tool that reads the descriptor to its end (bwrap reading
+        // The child shares these open file descriptions, so a tool that reads a descriptor to its end (bwrap reading
         // the seccomp filter) leaves the offset there; the next run of the same descriptor must start at byte 0.
-        let mut rewind: &File = descriptor;
-        rewind
-            .seek(SeekFrom::Start(0))
-            .map_err(|error| RunError::Start(format!("cannot rewind the inherited descriptor ({error})")))?;
-        Self::run_inherited(invocation, input, Some((descriptor.as_raw_fd(), number)))
+        for descriptor in descriptors {
+            let mut rewind: &File = descriptor.file;
+            rewind
+                .seek(SeekFrom::Start(0))
+                .map_err(|error| RunError::Start(format!("cannot rewind the inherited descriptor ({error})")))?;
+        }
+        Self::run_inherited(invocation, input, descriptors.iter().map(|d| (d.file.as_raw_fd(), d.number)).collect())
     }
 }
 
 impl ProcessRunner {
-    /// The one spawn path. `inherited` is a descriptor (from, to): it is copied onto number `to` in the tool's process
+    /// The one spawn path. `inherited` holds descriptors (from, to): each is copied onto number `to` in the tool's process
     /// before exec, and the copy is not close-on-exec.
     fn run_inherited(
         invocation: &Invocation,
         input: Option<&[u8]>,
-        inherited: Option<(RawFd, i32)>,
+        mut inherited: Vec<(RawFd, i32)>,
     ) -> Result<Output, RunError> {
         let stdout = match &invocation.stdout_file {
             Some(path) => Stdio::from(
@@ -159,10 +167,10 @@ impl ProcessRunner {
         for (key, value) in &invocation.env {
             command.env(key, value);
         }
-        if let Some((from, to)) = inherited {
-            // nosemgrep: unsafe-usage — SAFETY: place_fd makes fd calls only, between fork and exec; `from` stays open in the caller.
+        if !inherited.is_empty() {
+            // nosemgrep: unsafe-usage — SAFETY: place_fds makes fd calls only, between fork and exec; each `from` stays open in the caller.
             unsafe {
-                command.pre_exec(move || place_fd(from, to));
+                command.pre_exec(move || place_fds(&mut inherited));
             }
         }
         let mut child = spawn_retrying_busy(&mut command, invocation.spawn_retries)?;
@@ -223,9 +231,24 @@ impl ProcessRunner {
     }
 }
 
+/// Puts each `from` on its number `to` in the child before exec. A `to` may be the number another `from` has, so all are
+/// first copied above every `to`. Allocates nothing: it runs between fork and exec.
+fn place_fds(inherited: &mut [(RawFd, i32)]) -> std::io::Result<()> {
+    let above = inherited.iter().map(|(_, to)| to + 1).max().unwrap_or(0);
+    for (from, _) in inherited.iter_mut() {
+        // nosemgrep: unsafe-usage — SAFETY: a plain fd call on a descriptor the caller holds open.
+        let copy = unsafe { fcntl(*from, F_DUPFD_CLOEXEC, above) };
+        if copy < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        *from = copy;
+    }
+    inherited.iter().try_for_each(|&(from, to)| place_fd(from, to))
+}
+
 /// Puts `from` on descriptor number `to` in the child before exec. dup2 leaves the copy without close-on-exec; when
 /// `from` already is `to`, only close-on-exec is cleared.
-fn place_fd(from: RawFd, to: i32) -> std::io::Result<()> {
+pub(crate) fn place_fd(from: RawFd, to: i32) -> std::io::Result<()> {
     // nosemgrep: unsafe-usage — SAFETY: plain fd calls on descriptors the caller holds open.
     let ok = unsafe {
         if from == to {

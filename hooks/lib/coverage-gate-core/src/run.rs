@@ -1,7 +1,9 @@
 //! One coverage run (qg_common.measureCoverage, mapped to the verdicts of the gate). The coverage command runs in its
 //! cwd through the shared runner, with the report and coverage data in a fresh temporary directory (removed at the end).
 //! Verdict by exit code: 0 passes; a code in failed_exit_codes is a test failure (block); any other code, a
-//! start failure or a signal is no result (error). On a pass the report file is read and parsed: LCOV, or a Go coverprofile
+//! start failure or a signal is no result (error). A block and an error of an unlisted code write the command's whole
+//! output to the request's output log, which lives outside the run directory; the error's message also shows the
+//! output's last lines. On a pass the report file is read and parsed: LCOV, or a Go coverprofile
 //! with coverage_format "gocover" (qg_common.parseLcov, parseGoCover).
 //! A profile with a test command but no coverage command runs only the test command, through the same sandbox and
 //! verdicts: a pass or a block with no coverage map (measured false, no --out file). A profile with coverage but no test
@@ -20,7 +22,7 @@ use crate::coverage::{parse_go_cover, parse_lcov, Coverage};
 use gate_runner_core::ledger::parse::MEMINFO;
 use gate_runner_core::ledger::{Grant, Ledger, LedgerError, Reservation, SystemClock};
 use gate_runner_core::runner::{Invocation, Output, RunError, Runner};
-use gate_runner_core::sandbox::{run_sandboxed, Policy};
+use gate_runner_core::sandbox::{run_sandboxed_keeping, Policy, Unfinished};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -47,7 +49,8 @@ impl Machine {
 }
 
 /// One call: the repo, the language's name, its changed repo-relative paths (they fill {changed_dirs}), and the file the
-/// whole output of a red run is written to (None: the block message says the output is not kept).
+/// whole output of a red run, or of a run whose exit code is no result, is written to (None: the message says the
+/// output is not kept).
 #[derive(Clone, Debug)]
 pub struct Request {
     pub repo: PathBuf,
@@ -78,7 +81,9 @@ impl From<String> for Stop {
 /// Measures the coverage of one language in `request.repo`. The report carries the timing of the coverage command when
 /// it ran (Report::timed); a skip or an error before the run has none.
 pub fn measure(home: &HomeConfig, request: &Request, runner: &dyn Runner) -> Measured {
-    let execute = |invocation: &Invocation, policy: &Policy| run_sandboxed(runner, invocation, None, &home.sandbox, policy);
+    let execute = |invocation: &Invocation, policy: &Policy| {
+        run_sandboxed_keeping(runner, invocation, None, &home.sandbox, policy)
+    };
     measure_on(home, request, &Machine::system(), &execute)
 }
 
@@ -88,7 +93,7 @@ pub fn measure_on(
     home: &HomeConfig,
     request: &Request,
     machine: &Machine,
-    execute: &dyn Fn(&Invocation, &Policy) -> Result<Output, RunError>,
+    execute: &dyn Fn(&Invocation, &Policy) -> Result<Output, Unfinished>,
 ) -> Measured {
     let mut ran = None;
     let measured = match run(home, request, machine, execute, &mut ran) {
@@ -109,7 +114,7 @@ fn run(
     home: &HomeConfig,
     request: &Request,
     machine: &Machine,
-    execute: &dyn Fn(&Invocation, &Policy) -> Result<Output, RunError>,
+    execute: &dyn Fn(&Invocation, &Policy) -> Result<Output, Unfinished>,
     ran: &mut Option<(f64, u32)>,
 ) -> Result<Measured, Stop> {
     let lang = request.language.as_str();
@@ -148,7 +153,7 @@ fn run(
 struct Stage<'a> {
     home: &'a HomeConfig,
     machine: &'a Machine,
-    execute: &'a dyn Fn(&Invocation, &Policy) -> Result<Output, RunError>,
+    execute: &'a dyn Fn(&Invocation, &Policy) -> Result<Output, Unfinished>,
     profile: &'a Profile,
     lang: &'a str,
     repo: String,
@@ -191,8 +196,9 @@ fn run_tests(stage: &Stage, ran: &mut Option<(f64, u32)>) -> Result<Measured, St
 }
 
 /// Runs `argv`, the command of `key` ("coverage" or "test"), once in the run directory. Ok on exit 0. A code the profile
-/// lists in failed_exit_codes is a block; any other code, a timeout, a start failure or a signal is an error. The worker
-/// grant is held while the command runs, also when it failed.
+/// lists in failed_exit_codes is a block; any other code, a timeout, a start failure or a signal is an error. A block
+/// and an error of an unlisted code keep the whole output in the output log (keep_output). The worker grant is held
+/// while the command runs, also when it failed.
 fn run_command(stage: &Stage, key: &str, argv: &[String], ran: &mut Option<(f64, u32)>) -> Result<(), Stop> {
     let (home, lang) = (stage.home, stage.lang);
     let out = stage.dir.out();
@@ -227,7 +233,7 @@ fn run_command(stage: &Stage, key: &str, argv: &[String], ran: &mut Option<(f64,
     let result = (stage.execute)(&invocation, &policy);
     *ran = Some((started.elapsed().as_secs_f64(), workers));
     drop(held); // the grant lasts for the command's run (qg_common.runGranted's with-block), also when it failed
-    let output = result.map_err(|error| run_stop(error, key))?;
+    let output = result.map_err(|unfinished| unfinished_stop(stage, unfinished, key))?;
     match output.exit_code {
         0 => {
             remove_stale_log(stage.output_log.as_deref())?;
@@ -237,9 +243,8 @@ fn run_command(stage: &Stage, key: &str, argv: &[String], ran: &mut Option<(f64,
             let whole = format!("{}{}", output.stdout, output.stderr);
             Err(Stop::Block(failed_reason(stage, key, code, &whole)?))
         }
-        code => Err(Stop::Error(format!(
-            "the {key} command exited {code}, which languages.{lang}.failed_exit_codes does not list: only exit 0 is a result"
-        ))),
+        // No result, but the output says why (pytest's INTERNALERROR traceback): it is kept as a red run's is.
+        code => Err(Stop::Error(no_result_reason(stage, key, code, &output))),
     }
 }
 
@@ -253,12 +258,47 @@ fn failed_reason(stage: &Stage, key: &str, code: i32, output: &str) -> Result<St
         profile.text("failed_count_pattern")?.as_deref(),
     )?;
     let head = format!("the {key} command exited {code}: its tests failed\n{}", failures::listing(&failed, stage.home.reason_max_chars));
+    match keep_output(stage, output) {
+        Ok(line) => Ok(format!("{head}\n{line}")),
+        Err(line) => Err(Stop::Error(format!("{head}\n{line}"))),
+    }
+}
+
+/// The message of a run whose exit code is neither 0 nor listed in failed_exit_codes: the old first line, the last
+/// lines of the output (failures::tail, quality.error_tail_chars) and the file the whole output is written to, the
+/// output log a red run uses. It stays an error whether or not that file can be written.
+fn no_result_reason(stage: &Stage, key: &str, code: i32, output: &Output) -> String {
+    let lang = stage.lang;
+    let head = format!(
+        "the {key} command exited {code}, which languages.{lang}.failed_exit_codes does not list: \
+         only exit 0 is a result"
+    );
+    format!("{head}\n{}", diagnostics(stage, output))
+}
+
+/// The lines an error adds for a run's output: its last lines (failures::tail, quality.error_tail_chars) and the
+/// output log that keeps stdout then stderr whole (keep_output), or why it is not kept.
+fn diagnostics(stage: &Stage, output: &Output) -> String {
+    let whole = format!("{}{}", output.stdout, output.stderr);
+    // The log first: the whole output is kept whatever the summary step does.
+    let line = keep_output(stage, &whole).unwrap_or_else(|line| line);
+    let summary = match failures::tail(&whole, stage.home.error_tail_chars) {
+        tail if tail.is_empty() => "the command printed nothing".to_string(),
+        tail => format!("last lines of the output:\n{tail}"),
+    };
+    format!("{summary}\n{line}")
+}
+
+/// Writes the whole output of a run to the request's output log. Ok: the message line naming the file (or saying no
+/// path was given); Err: the line saying the file can't be written.
+/// The output is text: the shared runner decodes it lossily (invalid UTF-8 becomes U+FFFD), so the log is no byte copy.
+fn keep_output(stage: &Stage, output: &str) -> Result<String, String> {
     let Some(path) = &stage.output_log else {
-        return Ok(format!("{head}\nfull output not kept: no output log path was given"));
+        return Ok("full output not kept: no output log path was given".to_string());
     };
     match fs::write(path, output) {
-        Ok(()) => Ok(format!("{head}\nfull output: {}", path.display())),
-        Err(error) => Err(Stop::Error(format!("{head}\nthe full output can't be written to {} ({error})", path.display()))),
+        Ok(()) => Ok(format!("full output: {}", path.display())),
+        Err(error) => Err(format!("the full output can't be written to {} ({error})", path.display())),
     }
 }
 
@@ -304,13 +344,24 @@ fn tool_stop(error: ToolError) -> Stop {
     }
 }
 
-fn run_stop(error: RunError, key: &str) -> Stop {
-    Stop::Error(match error {
+/// The error of a run with no result (run_problem). A bwrap run that ended without one (the program didn't start by
+/// the not-started codes or patterns, or bwrap did not report its end) still has output: it is kept as an unlisted
+/// exit's is (diagnostics). The verdict stays the runner's error.
+fn unfinished_stop(stage: &Stage, unfinished: Unfinished, key: &str) -> Stop {
+    let problem = run_problem(unfinished.error, key);
+    match unfinished.output {
+        Some(output) => Stop::Error(format!("{problem}\n{}", diagnostics(stage, &output))),
+        None => Stop::Error(problem),
+    }
+}
+
+fn run_problem(error: RunError, key: &str) -> String {
+    match error {
         RunError::Timeout => format!("the {key} command timed out and was killed"),
         RunError::Start(message) => format!("the {key} command can't start: {message}"),
         RunError::Killed => format!("the {key} command was ended by a signal: no result"),
         RunError::Input(message) => format!("the {key} command's input failed: {message}"),
-    })
+    }
 }
 
 /// Whether the command uses the {workers} field: only then is a count granted from the ledger (Python's workerPlan).

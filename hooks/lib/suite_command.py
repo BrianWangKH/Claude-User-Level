@@ -83,7 +83,7 @@ def suiteWorkers(meminfo=MEMINFO):
 	ledger would grant now (suite_ledger.peek: the memory share of MemTotal less what the suites running now have
 	reserved, and of MemAvailable; suite_cpu_share_factor of the CPUs their workers leave free), at least 1, at most
 	the CPUs this process may use. Not held: the suite that runs
-	with it reserves it itself (the test configuration, not included in the public version). ValueError, OSError or a settings error when it can't be
+	with it reserves it itself (the test configuration). ValueError, OSError or a settings error when it can't be
 	worked out, never a guessed count."""
 	return suite_ledger.peek(len(os.sched_getaffinity(0)), meminfo)
 
@@ -224,21 +224,21 @@ def suiteEnv():
 
 
 TEST_SOURCE = "test"  # the env registry's source of the variables a caller sets on purpose for the suite itself
+# The gate's /tmp is private to bwrap, so its cache settings mean nothing outside: the suite uses the caller's, if any.
+SANDBOX_CACHES = ("UV_CACHE_DIR", "GOCACHE", "GOCACHEPROG")
 KEEP_HOME = "HOME_SUITE_KEEP_HOME"  # non-empty: the strict profile keeps the caller's HOME (keptHome)
 
 
 def strictEnv(environ, gateSandbox, home, registry):
 	"""The strict profile's environment (run-suite.py --profile strict): the gate's allowlist plus the registry's test-source
 	variables, i.e. the names of the gate's env_pass and the names registry (config/registry/env.json) gives source "test"
-	that environ has, then the gate's env_set (except its sandbox-only UV_CACHE_DIR), and HOME = home: nothing else, so no session, worker, git or
-	flow variable reaches the suite. home is a new empty directory, or the caller's own that keptHome
+	that environ has, then the gate's env_set (except its sandbox-only caches, SANDBOX_CACHES), and HOME = home: nothing
+	else, so no session, worker, git or flow variable reaches the suite. home is a new empty directory, or the caller's own that keptHome
 	accepted."""
 	inputs = [name for name, entry in registry.items()
 		if not name.startswith("_") and isinstance(entry, dict) and entry.get("source") == TEST_SOURCE]
 	kept = {name: environ[name] for name in [*gateSandbox["env_pass"], *inputs] if name in environ}
-	# The gate's /tmp is private to bwrap. The suite uses the cache resolved by its launcher.
-	settings = dict(gateSandbox["env_set"])
-	settings.pop("UV_CACHE_DIR", None)
+	settings = {name: value for name, value in gateSandbox["env_set"].items() if name not in SANDBOX_CACHES}
 	return {**kept, **settings, "HOME": home}
 
 
@@ -324,6 +324,10 @@ def uvCacheDir(uv):
 	return cache
 
 
+DEFAULT_PATHS = ("hooks/tests", "driver/tests")
+
+
 def suiteArgv(values, uv, tests, workers, name):
 	"""The suite's argv: the limits, the configured uv with suite_uv_args, tests, -n workers, no worker restart."""
-	return limited(values, name, [uv, *uvArgs(values), tests, "-n", str(workers), "--max-worker-restart", "0"])
+	paths = [tests] if isinstance(tests, str) else list(tests)
+	return limited(values, name, [uv, *uvArgs(values), *paths, "-n", str(workers), "--max-worker-restart", "0"])

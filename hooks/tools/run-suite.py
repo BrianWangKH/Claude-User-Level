@@ -6,15 +6,15 @@ it (hooks/lib/suite_ledger.py).
 Usage: run-suite.py [--shape tree|overlay|core] [--root <dir>] [--profile plain|strict|load] [--collect-ids <file>] [<test path>...] [<pytest option>...]
   run-suite.py --compare-ids <before> <after>
   (from the tree's root, the directory holding hooks/;
-  default hooks/tests, not included in the public version; the launcher's own options (--shape, --root, --profile,
+  default hooks/tests and driver/tests; the launcher's own options (--shape, --root, --profile,
   --collect-ids, --compare-ids) come first, then the paths, then the pytest options: from the first argument after the
   launcher's options that starts with -, everything goes to pytest as given, values included: -k <expr>, --tb=short.
   The launcher cannot tell where a pytest option's value ends, so a launcher option after the first pytest option is
   never read as its own; handing it to pytest would hide the mistake, so it is a usage error naming the option)
-  --shape tree (default): the suite from the tree. overlay: the tests not marked core_repo, run
+  --shape tree (default): the suite from the tree. overlay: the tests marked neither core_repo nor home_settings, run
   from a copy of the tree named .claude without settings.json and the home.json hooks suite_shape_exclude names
-  (the shape the tree has when it is applied to a home), the copy removed when the run ends. core: only the core_repo
-  tests, from the tree (hooks/RULES.md T7).
+  (the shape the tree has when it is applied to a home), the copy removed when the run ends. core: only the tests
+  with one of the two marks, from the tree (hooks/RULES.md T7).
   --root <dir> (tree shape only; a usage error with overlay or core, which run from their own tree): run from <dir>
   instead of the current directory, the test paths as given, relative to it (for example --root . other/tests).
   Grants the workers (suite_command.reservation: at most the CPUs, at least 1, waiting while not even one fits,
@@ -78,12 +78,12 @@ import suite_command  # noqa: E402
 import suite_tmp  # noqa: E402
 
 NAME = "run-suite"
-HELD = "--suite-held"  # the test configuration's HELD_OPTION (hooks/tests/conftest.py, not included in the public version)
-DEFAULT_TESTS = "hooks/tests"  # not included in the public version
-DRIVER_TESTS = "driver/tests"  # the driver's tests: run with the hook tests by default (its pins are in suite_uv_args)
-DEFAULT_PATHS = [DEFAULT_TESTS, DRIVER_TESTS]
+HELD = "--suite-held"  # the test configuration's HELD_OPTION (hooks/tests/conftest.py)
+DEFAULT_PATHS = list(suite_command.DEFAULT_PATHS)
+DEFAULT_TESTS, DRIVER_TESTS = DEFAULT_PATHS
+
 SHAPES = ("tree", "overlay", "core")
-CORE = "core_repo"  # the marker the test configuration registers (hooks/tests/conftest.py, not included in the public version)
+CORE = "core_repo or home_settings"  # the core shape's markers, registered by the test configuration (hooks/tests/conftest.py)
 TREE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))  # the directory holding hooks/
 PROFILES = ("plain", "strict", "load")
 KEEP_HOME = "HOME_SUITE_KEEP_HOME"  # suite_command.KEEP_HOME, spelled out here so the inventory sees the loader read it
@@ -101,12 +101,8 @@ COLLECTED = re.compile(r"(\d+)(?:/\d+)? tests? collected\b")  # the summary: "N 
 
 
 def suiteArgv(values, uv, tests, workers, options=(), select=()):
-	"""The command: suite_command.suiteArgv's for the tests (its tests argument holds the first; the rest follow it)
-	plus the selection (select: pytest arguments, e.g. -m <expr>), --suite-held and the pytest options given (e.g.
-	-k <expr>)."""
-	argv = suite_command.suiteArgv(values, uv, tests[0], workers, NAME)
-	at = argv.index(tests[0]) + 1
-	return argv[:at] + list(tests[1:]) + argv[at:] + [*select, HELD, *options]
+	"""Use the same paths and worker arguments as the public installation check."""
+	return suite_command.suiteArgv(values, uv, tests, workers, NAME) + [*select, HELD, *options]
 
 
 def suiteArgs(space, granted, env=None):
@@ -132,7 +128,7 @@ def shaped(shape, values, root=None):
 		parent = tempfile.mkdtemp(prefix="run-suite-overlay-")
 		try:
 			copy = suite_command.overlayTree(TREE, os.path.join(parent, ".claude"), values["suite_shape_exclude"])
-			yield ["-m", f"not {CORE}"], {"cwd": copy}
+			yield ["-m", f"not ({CORE})"], {"cwd": copy}
 		finally:
 			shutil.rmtree(parent, ignore_errors=True)
 

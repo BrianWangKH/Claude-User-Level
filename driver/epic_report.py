@@ -13,10 +13,12 @@ def runFeature(graph, data, parent):
 	sink = life.progressSink(common, worktree)
 
 	current = dict(data)
+	calls = run_status.RunActivity(run, path)
 
 	def note(node, event, task=None):
 		waiting = ["needs_decision"] if current.get("waiting_for_decision") else []
 		doc = run_status.snapshotDocument(run, current, waiting, node, event)
+		calls.update(doc)
 		doc["parent_run_id"] = parent
 		life.recordEvent(doc, path, task)
 

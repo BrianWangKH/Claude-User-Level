@@ -9,17 +9,21 @@ Two more header lines name the findings that are not must-fix: FOLLOW-UP (follow
 reviewer says need a decision). Both are required ("none" when empty), and no finding id may sit on two routes. They are
 not routed here: itemsOf lists them, and the minor-fix graph keeps them as pending items in state (followup_items). An
 approval judges the pending items (flow_judge_node.followUpNode); a findings review routes its must-fix straight on.
+
+The worktree's plans/ is held outside the worktree while the role runs. A driver killed in that time leaves it there:
+the next review puts it back (restoreLeftover) before anything reads the plan. A live review keeps a lock on its hold
+directory, so its held copy is never taken; the kernel drops the lock of a dead one.
 """
 
+import fcntl
 import hashlib
 import os
 import re
-import shutil
 
-from driver import config, git
+from driver import config, git, owned_move
 from driver.adapter import STATUS_DONE, VERDICT_APPROVE, VERDICT_CHANGES_REQUESTED, parseHeader
 from driver.agent_report import textOf
-from driver.nodes import personDecisionOf, planFingerprintError, roleNode, sessionUpdate
+from driver.nodes import holdPathOf, holdRootOf, personDecisionOf, planFingerprintError, roleNode, sessionUpdate
 
 APPROVED = "approved"
 FINDINGS = "findings"
@@ -114,11 +118,39 @@ def plansPathOf(cwd):
 	return os.path.join(cwd, config.driverValue("driver_create_worktree_plan_dir"))
 
 
-def holdPathOf(cwd, root):
-	"""The held copy of cwd's plans directory: <root>/<sha256 of the worktree's resolved path>/<plans name>. Keyed by the
-	path, not the name, so two worktrees never share a held copy."""
-	digest = hashlib.sha256(os.path.realpath(cwd).encode("utf-8")).hexdigest()
-	return os.path.join(root, digest, config.driverValue("driver_create_worktree_plan_dir"))
+def lockHold(cwd, root):
+	"""The descriptor that holds cwd's hold directory for this process, or None when there is nothing to hold or restore.
+	Raises HoldError when a live review has it. The caller closes it; a process that dies loses it."""
+	held = holdPathOf(cwd, root)
+	if not os.path.lexists(os.path.dirname(held)) and not os.path.lexists(plansPathOf(cwd)):
+		return None
+	try:
+		os.makedirs(os.path.dirname(held), exist_ok=True)
+		descriptor = os.open(os.path.dirname(held), os.O_RDONLY | os.O_DIRECTORY)
+	except OSError as error:
+		raise HoldError(f"cannot hold {plansPathOf(cwd)} at {held}: {error}") from error
+	try:
+		fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+	except OSError as error:
+		os.close(descriptor)
+		raise HoldError(f"a code review of {cwd} is in progress and holds its plans at {held}: {error}") from error
+	return descriptor
+
+
+def restoreLeftover(cwd, root):
+	"""Puts back the held copy a dead review left. The caller has the hold lock. A plans that exists again is never
+	overwritten: that raises HoldError. Temporary data is removed only when a record proves it ours (owned_move.py)."""
+	plans, held = plansPathOf(cwd), holdPathOf(cwd, root)
+	try:
+		owned_move.settle(plans, held, os.path.dirname(held))
+		if not os.path.lexists(held):
+			return
+		if os.path.lexists(plans):
+			raise HoldError(f"{plans} exists, and an interrupted code review holds another copy at {held}: nothing was "
+				f"overwritten. Keep the right one at {plans}, move {held} away, then continue the run")
+		owned_move.move(held, plans, os.path.dirname(held))
+	except OSError as error:
+		raise HoldError(f"cannot restore {held} to {plans}: {error}") from error
 
 
 def restorePlans(plans, held):
@@ -126,35 +158,61 @@ def restorePlans(plans, held):
 	if os.path.lexists(plans):
 		raise HoldError(f"{plans} exists, so the held copy {held} is not restored")
 	try:
-		shutil.move(held, plans)  # not os.rename: the hold root can be on another filesystem
+		owned_move.move(held, plans, os.path.dirname(held))
 	except OSError as error:
 		raise HoldError(f"cannot restore {held} to {plans}: {error}") from error
 
 
 def holdPlans(cwd, root):
 	"""Moves cwd's plans directory to its held copy before the role runs. True when one was moved (restorePlans puts it
-	back), False when there is none. A held copy left by a run that died is restored first. Raises HoldError, with nothing
-	moved by this call, when plans and a held copy both exist or a move fails."""
-	plans = plansPathOf(cwd)
-	held = holdPathOf(cwd, root)
-	if os.path.lexists(held):
-		if os.path.lexists(plans):
-			raise HoldError(f"both {plans} and the held copy {held} exist: the code reviewer does not run")
-		restorePlans(plans, held)
+	back), False when there is none. The caller has the hold lock and has restored any leftover. Raises HoldError when the
+	move fails."""
+	plans, held = plansPathOf(cwd), holdPathOf(cwd, root)
 	if not os.path.lexists(plans):
 		return False
 	try:
-		os.makedirs(os.path.dirname(held), exist_ok=True)
-		shutil.move(plans, held)
+		owned_move.move(plans, held, os.path.dirname(held))
 	except OSError as error:
 		raise HoldError(f"cannot hold {plans} at {held}: {error}") from error
 	return True
 
 
+def recoverPlans(cwd, root):
+	"""restoreLeftover under the hold lock, for a caller that reads the plan before the review node runs."""
+	descriptor = lockHold(cwd, root)
+	if descriptor is None:
+		return
+	try:
+		restoreLeftover(cwd, root)
+	finally:
+		os.close(descriptor)
+
+
+def withHoldLock(node, root):
+	"""node, holding the hold lock for the whole review: a copy a dead run left is put back first, before node reads the plan."""
+	def run(state):
+		cwd = state["cwd"]
+		try:
+			descriptor = lockHold(cwd, root)
+		except HoldError as error:
+			return errorUpdate(str(error))
+		try:
+			restoreLeftover(cwd, root)
+		except HoldError as error:
+			return errorUpdate(str(error))
+		else:
+			return node(state)
+		finally:
+			if descriptor is not None:
+				os.close(descriptor)
+
+	return run
+
+
 def errorUpdate(message):
 	"""The state update of a code-reviewer node that failed before or after its role: an error, never a pass."""
 	return {"report": {}, "review_outcome": ERROR, "findings": [], "message": message, "review_head": None,
-		"review_mutants": []}
+		"review_mutants": [], "review_green_mutants": []}
 
 
 def headOf(cwd, gitRunner):
@@ -180,6 +238,20 @@ def resultsClauseOf(state):
 	return "\n".join(parts)
 
 
+def greenClauseOf(cases, base):
+	"""The prompt's part on the green cases (green_proof.py), after everything that is asked anyway; "" when there are none."""
+	if not cases:
+		return ""
+	return "\n" + config.driverValue("driver_green_cases_prompt_text").format(cases="\n".join(f"- {case}" for case in cases), base=base,
+		field=config.driverValue("driver_green_mutants_field"), mutants_field=config.driverValue("driver_mutants_field"))
+
+
+def mutantsOf(report, outcome):
+	"""The state keys of the report's two mutants fields, each on its own; both [] on an error."""
+	return {key: report.get(config.driverValue(field), []) if outcome != ERROR else []
+		for key, field in (("review_mutants", "driver_mutants_field"), ("review_green_mutants", "driver_green_mutants_field"))}
+
+
 def specClauseOf(spec):
 	"""The prompt clause that names the inferred-spec file (feature flow only); "" when the node has no spec file."""
 	if not spec:
@@ -187,10 +259,11 @@ def specClauseOf(spec):
 	return " " + config.driverValue("driver_code_reviewer_spec_clause").format(spec=spec)
 
 
-def withFixRequest(review):
-	"""Read exactly the fingerprinted bytes. Hold the plan directory as usual."""
+def withFixRequest(review, holdRoot=None):
+	"""Read exactly the fingerprinted bytes, after a dead review's held copy is put back. Hold the plan directory as usual."""
 	def run(state):
 		try:
+			recoverPlans(state["cwd"], holdRootOf(holdRoot))
 			with open(state["protected_plan"], "rb") as handle:
 				request = handle.read()
 			if hashlib.sha256(request).hexdigest() != state["plan_fingerprint"]:
@@ -198,6 +271,8 @@ def withFixRequest(review):
 			state = {**state, "fix_request": request.decode("utf-8")}
 		except (KeyError, OSError, UnicodeError) as error:
 			return errorUpdate(f"cannot read the fix request: {error}")
+		except HoldError as error:
+			return errorUpdate(str(error))
 		return review(state)
 	return run
 
@@ -205,17 +280,19 @@ def withFixRequest(review):
 def reviewerPrompt(baseRef, specPath):
 	def promptOf(state):
 		spec = specPath(state) if specPath else None
-		prompt = buildPrompt(git.baseCommit(state["cwd"], baseRef), state["run"], state.get("failed_rounds", 0))
+		base = git.baseCommit(state["cwd"], baseRef)
+		prompt = buildPrompt(base, state["run"], state.get("failed_rounds", 0))
 		if not spec and "fix_request" in state:
 			prompt += "\nFix review. Check this original request against the change:\n" + state["fix_request"]
-		return personDecisionOf(prompt + specClauseOf(spec) + "\n" + resultsClauseOf(state), state)
+		return personDecisionOf(prompt + specClauseOf(spec) + "\n" + resultsClauseOf(state)
+			+ greenClauseOf(state.get("green_cases"), base), state)
 
 	return promptOf
 
 
 def codeReviewerNode(runner, evidenceDir, budgetUsd, baseRef=None, gitRunner=git.git, holdRoot=None, specPath=None):
 	"""runner: a RoleRunner (or any object with runRole). budgetUsd: the --max-budget-usd of this role process (injected).
-	baseRef: the branch the topic was cut from (default: home.json). gitRunner(cwd, *args) runs git (default git.git).
+	baseRef: the branch the topic was cut from (default: the worktree's recorded target). gitRunner(cwd, *args) runs git (default git.git).
 	holdRoot: the directory plans/ is held in while the role runs (default: driver_code_reviewer_plans_hold_root).
 	The worktree's plans/ is moved there before the role and moved back after it, whether the role returns or raises.
 	specPath(state) -> the file the reviewer writes its inferred spec to (feature flow; None for the minor-fix graph). The
@@ -224,14 +301,14 @@ def codeReviewerNode(runner, evidenceDir, budgetUsd, baseRef=None, gitRunner=git
 
 	The state update: review_outcome (approved, findings or error), findings (the developer finding ids; [] unless
 	findings), report (the header), message (the developer's message on findings; the reason on error; "" on approved),
-	and review_head: HEAD read before the role runs when the outcome is approved, else None. review_mutants: the reviewer's
-	optional mutants (driver_mutants_field, schema-checked by the adapter); [] when none or on an error.
+	and review_head: HEAD read before the role runs when the outcome is approved, else None. review_mutants, and for the state's
+	green_cases review_green_mutants: the reviewer's optional mutants (schema-checked by the adapter); [] when none or on an error.
 	On a clear verdict (approved or findings): review_count (this review's number in the run) and followup_items, one pending
 	entry per FOLLOW-UP or NEEDS-DECISION id (key "<review>:<id>", decision "", body = the report text).
 	"""
 	role = roleNode("code-reviewer", runner, evidenceDir, budgetUsd, reviewerPrompt(baseRef, specPath))
 
-	root = os.path.expanduser(holdRoot or config.driverValue("driver_code_reviewer_plans_hold_root"))
+	root = holdRootOf(holdRoot)
 
 	def node(state):
 		cwd = state["cwd"]
@@ -269,7 +346,7 @@ def codeReviewerNode(runner, evidenceDir, budgetUsd, baseRef=None, gitRunner=git
 		if spec and outcome == APPROVED and not os.path.isfile(spec):
 			outcome, reason = ERROR, f"code-reviewer approved but wrote no inferred spec at {spec}"
 		specUpdate = {"inferred_spec": spec} if spec and outcome == APPROVED else {}
-		mutants = report.get(config.driverValue("driver_mutants_field"), []) if outcome != ERROR else []
+		mutants = mutantsOf(report, outcome)
 		if outcome == ERROR and update.get("message"):  # the role's own failure reason is the more useful one
 			reason = update["message"]
 		if outcome == FINDINGS:
@@ -281,12 +358,12 @@ def codeReviewerNode(runner, evidenceDir, budgetUsd, baseRef=None, gitRunner=git
 		reviewHead = head if outcome in (APPROVED, FINDINGS) else None  # a findings review's head: the flow judge may overrule it
 		if outcome == ERROR:
 			return {"report": report, "review_outcome": outcome, "findings": findings, "message": message,
-				"review_head": reviewHead, "review_mutants": mutants, **sessionUpdate(update)}
+				"review_head": reviewHead, **mutants, **sessionUpdate(update)}
 		count = state.get("review_count", 0) + 1
 		entries = [{"key": f"{count}:{item['id']}", "review": count, "id": item["id"], "kind": item["kind"],
 			"body": textOf(report), "decision": "", "text": "", "date": ""} for item in itemsOf(report)]
 		return {"report": report, "review_outcome": outcome, "findings": findings, "message": message,
-			"review_head": reviewHead, "review_mutants": mutants, "review_count": count, "followup_items": entries,
+			"review_head": reviewHead, **mutants, "review_count": count, "followup_items": entries,
 			**specUpdate, **sessionUpdate(update)}
 
-	return node
+	return withHoldLock(node, root)

@@ -22,7 +22,16 @@ import tempfile
 
 from langgraph.types import interrupt
 
-from driver import commit_node, config, git, merge_origin_node, plan_branch, role_guard
+from driver import (
+	commit_node,
+	config,
+	decisions,
+	git,
+	merge_origin_node,
+	plan_branch,
+	red_check,
+	role_guard,
+)
 from driver.adapter import STATUS_DONE, RoleRunner
 from driver.git import GitError, GuardUnreadable
 from driver.run_status import validateRunId
@@ -36,37 +45,76 @@ class RunLocked(Exception):
 	"""Another process holds the driver lock of this worktree."""
 
 
+def holdRootOf(holdRoot=None):
+	return os.path.expanduser(holdRoot or config.driverValue("driver_code_reviewer_plans_hold_root"))
+
+
+def holdPathOf(cwd, root):
+	"""The held copy of cwd's plans directory: <root>/<sha256 of the worktree's resolved path>/<plans name>. Keyed by the
+	path, not the name, so two worktrees never share a held copy."""
+	digest = hashlib.sha256(os.path.realpath(cwd).encode("utf-8")).hexdigest()
+	return os.path.join(root, digest, config.driverValue("driver_create_worktree_plan_dir"))
+
+
+def heldPlanNote(cwd):
+	"""Where the plan also is: a code review that is running, or was killed, holds a copy (code_reviewer_node.py)."""
+	held = holdPathOf(cwd, holdRootOf())
+	return config.driverValue("driver_held_plan_note_text").format(held=held) if os.path.lexists(held) else ""
+
+
 def planFingerprintError(state):
-	"""Check the protected topic plan. Old checkpoints may adopt the main plan only when its bytes still match the delivered copy."""
-	path = state.get("protected_plan")
-	fingerprint = state.get("plan_fingerprint")
-	if not path and fingerprint and state.get("topic") and state.get("main_dir"):
-		path = os.path.join(state["cwd"], config.driverValue("driver_create_worktree_plan_dir"), f"{state['topic']}.md")
-	if not path and state.get("topic") and state.get("main_dir"):
-		relative = os.path.join(config.driverValue("driver_create_worktree_plan_dir"), f"{state['topic']}.md")
-		if state.get("plan") == relative:  # a pre-fingerprint checkpoint from the old setup node
-			path = os.path.join(state["cwd"], relative)
+	"""Check the protected topic plan. Old checkpoints may adopt the main plan only when its bytes still match the delivered copy.
+	The error names the held copy when a code review left or has one."""
+	error = planProblem(state)
+	return error + heldPlanNote(state["cwd"]) if error else ""
+
+
+def planProblem(state):
+	path = protectedPathOf(state)
 	if not path:
 		return ""
+	reason = config.driverValue("driver_plan_setup_reason")
 	try:
 		with open(path, "rb") as handle:
 			content = handle.read()
 	except OSError as error:
-		return f"{config.driverValue('driver_plan_setup_reason')}: protected plan cannot be read at {path}: {error}"
-	actual = hashlib.sha256(content).hexdigest()
-	if fingerprint:
-		if actual != fingerprint:
-			return f"{config.driverValue('driver_plan_setup_reason')}: protected plan {path} was changed or removed; restore the owner-authored plan before resuming"
-		return ""
-	# A checkpoint from before this protection is reusable only if its worktree copy exactly matches the trusted main plan.
+		return f"{reason}: protected plan cannot be read at {path}: {error}"
+	return planContentProblem(state, path, content)
+
+
+def planContentProblem(state, path, content):
+	"""Check the very bytes a role will receive, including for pre-fingerprint checkpoints."""
+	fingerprint = state.get("plan_fingerprint")
+	if not fingerprint:
+		return legacyPlanProblem(state, path, content)
+	if hashlib.sha256(content).hexdigest() != fingerprint:
+		reason = config.driverValue("driver_plan_setup_reason")
+		return f"{reason}: protected plan {path} was changed or removed; restore the owner-authored plan before resuming"
+	return ""
+
+
+def protectedPathOf(state):
+	"""The topic plan to check, or None: the state's own path, else the delivered copy's place in an old checkpoint."""
+	path = state.get("protected_plan")
+	if path or not (state.get("topic") and state.get("main_dir")):
+		return path
+	relative = os.path.join(config.driverValue("driver_create_worktree_plan_dir"), f"{state['topic']}.md")
+	if state.get("plan_fingerprint") or state.get("plan") == relative:  # the latter: a pre-fingerprint checkpoint
+		return os.path.join(state["cwd"], relative)
+	return None
+
+
+def legacyPlanProblem(state, path, content):
+	"""A checkpoint from before this protection is reusable only if its worktree copy exactly matches the trusted main plan."""
+	reason = config.driverValue("driver_plan_setup_reason")
 	try:
 		source = plan_branch.planFileOf(state["main_dir"], state["topic"])
 		with open(source, "rb") as handle:
 			trusted = handle.read()
 	except (KeyError, OSError) as error:
-		return f"{config.driverValue('driver_plan_setup_reason')}: legacy run has no usable trusted plan source: {error}"
+		return f"{reason}: legacy run has no usable trusted plan source: {error}"
 	if content != trusted:
-		return f"{config.driverValue('driver_plan_setup_reason')}: legacy run plan {path} differs from trusted source {source}; restart from owner-authored plan"
+		return f"{reason}: legacy run plan {path} differs from trusted source {source}; restart from owner-authored plan"
 	return ""
 
 
@@ -377,6 +425,8 @@ def staticGateNode(scanner, factsFile=None):
 	message back to the developer and a pass clears an earlier one. An error is a failed gate too; it never passes.
 	When factsFile is given (the scanner was asked for the facts file too), a pass or a block puts the path in the state
 	key static_facts; an error does not. Without factsFile the update is the same as before.
+	The QA stage's scanner (static_gate.forTests) can defer findings to the developer: the gate then names their texts in
+	deferred. A result with deferred findings alone has the status deferred, which is no pass.
 	"""
 	if "static-gate" not in config.driverValue("driver_gate_kinds"):
 		raise ValueError("unknown gate: static-gate")
@@ -388,7 +438,9 @@ def staticGateNode(scanner, factsFile=None):
 			"gate": {"name": "static-gate", "passed": passed, "message": result.message},
 			"message": "" if passed else result.message,
 		}
-		if factsFile is not None and result.status in ("pass", "block"):
+		if getattr(result, "deferred", None):
+			update["gate"]["deferred"] = list(result.deferred)
+		if factsFile is not None and result.status in ("pass", "block", "deferred"):
 			update["static_facts"] = factsFile
 		return update
 
@@ -424,22 +476,25 @@ def securityGateNode(scanner):
 
 
 def redUpdate(status, message, passing=()):
-	"""The gate state and the developer message of one red-check status: only a block goes back to qa, with the passing cases."""
+	"""The gate state and the developer message of one red-check status: only a block goes back to qa. A pass keeps the passing
+	cases too: they go on the list of green cases."""
 	return {
 		"gate": {"name": "red-check", "passed": status in ("pass", "skipped"), "status": status, "message": message},
 		"message": message if status == "block" else "",
-		"red_check_passing": list(passing) if status == "block" else [],
+		"red_check_passing": list(passing) if status in ("block", "pass") else [],
 	}
 
 
 def redCheckNode(scanner, baseRef=None):
 	"""The red-check node kind: scanner(cwd, base, files, cases) returns an object with status (pass, block, skipped or error),
 	message and passing, as red_check.scanRed does with the language bound in. base is the topic's base commit (git.baseCommit
-	with baseRef, default home.json driver_base_ref), the same base the other nodes use.
+	with baseRef, default the worktree's recorded target), the same base the other nodes use.
 
-	Reads the state keys cwd, red_check_files (qa's test files, relative to cwd) and red_check_cases (the node ids that must be
-	red; a reviewer's gap tests are left out). Writes gate, message (a block only) and red_check_passing (the cases that pass
-	on the base, a block only). A base that cannot be read is an error: never a pass.
+	Reads the state keys cwd, red_check_files (the topic's test files, relative to cwd) and red_check_cases (the node ids to judge;
+	a reviewer's gap tests are left out). Writes gate, message (a block only) and red_check_passing (the cases that pass on the
+	base). A base that cannot be read is an error: never a pass.
+	A fix whose cases all pass on the base is a block. A feature (state feature_flow) goes on with them: a refactoring has no
+	red case, and each one still needs a mutant that turns it red (green_proof.py).
 	"""
 	if "red-check" not in config.driverValue("driver_gate_kinds"):
 		raise ValueError("unknown gate: red-check")
@@ -451,6 +506,8 @@ def redCheckNode(scanner, baseRef=None):
 			return redUpdate("error", f"{config.driverValue('driver_git_error_reason')}: {error}")
 		result = scanner(state["cwd"], base, list(state.get("red_check_files") or []),
 			list(state.get("red_check_cases") or []))
+		if result.status == red_check.BLOCK and result.passing and state.get("feature_flow"):
+			return redUpdate(red_check.PASS, red_check.passText(0, result.passing), result.passing)
 		return redUpdate(result.status, result.message, result.passing)
 
 	return node
@@ -467,6 +524,12 @@ def checkedHeadOf(cwd, testsPassed, runner):
 		return runner(cwd, "rev-parse", "HEAD").strip() or None
 	except GitError:
 		return None
+
+
+def olderBuild(result):
+	"""The key of a gate whose tests ran with a build that is older than the topic's change of these files; {} without one."""
+	files = list(getattr(result, "olderSources", ()))
+	return {"older_build_sources": files} if files else {}
 
 
 def coverageGateNode(scanner, runner=git.git):
@@ -495,7 +558,7 @@ def coverageGateNode(scanner, runner=git.git):
 		raise ValueError("unknown gate: coverage-gate")
 
 	def node(state):
-		seconds = workers = derives = measured = testsPassed = None
+		result = seconds = workers = derives = measured = testsPassed = None
 		missing = []
 		hint = ""
 		try:
@@ -512,7 +575,7 @@ def coverageGateNode(scanner, runner=git.git):
 			status, message, report = "error", f"{config.driverValue('driver_git_error_reason')}: {error}", None
 		return {
 			"gate": {"name": "coverage-gate", "passed": status in ("pass", "skipped"), "status": status,
-				"message": message},
+				"message": message, **olderBuild(result)},
 			"message": message if status == "block" else "",
 			"coverage_report": report if status == "pass" else None,
 			"coverage_seconds": seconds,
@@ -597,13 +660,53 @@ def personDecisionOf(text, state):
 	return f"{text}\n{config.driverValue('driver_person_decision_text').format(decision=decision)}"
 
 
-def interruptNode(kind):
+def validAnswer(request, choices, refusedRequest, accepts=None):
+	"""The person's answer to request, asked again (refusedRequest(why)) until it is one of choices; () takes any answer.
+	accepts(answer): whether an answer that is no text is one for this stop; any other of that form is refused.
+	The loop is inside the node on purpose: LangGraph replays the earlier answers when the node runs again, so a refused
+	answer changes no state, and a checkpoint that waits from before the choices is asked by the same rule."""
+	while True:
+		answer = interrupt(request)
+		if accepts is not None and isinstance(answer, dict):
+			if accepts(answer):
+				return answer
+			refused = config.driverValue("driver_decision_not_for_this_stop_text")
+		else:
+			refused = decisions.refusalOf(answer, choices)
+		if not refused:
+			return answer
+		request = refusedRequest(refused)
+
+
+def gateWarnings(state, gate):
+	"""The state's gate_warnings after one more run of gate: the text of a skip, or of a pass that left something unchecked,
+	replaces the gate's earlier one; a run without such a text removes it. The pass of a gate of driver_gate_skip_warning_names
+	leaves nothing unchecked: its text is no warning."""
+	warnings = dict(state.get("gate_warnings") or {})
+	name, message = gate.get("name"), gate.get("message")
+	if name in config.driverValue("driver_gate_warning_names"):
+		warnings.pop(name, None)
+		telling = ("skipped",) if name in config.driverValue("driver_gate_skip_warning_names") else ("pass", "skipped")
+		if gate.get("status") in telling and message:
+			warnings[name] = message
+	return warnings
+
+
+def interruptNode(kind, describe=None, acceptsOf=None):
+	"""The wait for the person. describe(state): (choices, answer lines) of the stop (decisions.py); with it the node takes
+	only one of the choices when there are any, and the interrupt carries both for the status. acceptsOf(state): the check of
+	an answer that is no text (validAnswer)."""
 	if kind not in config.driverValue("driver_interrupt_kinds"):
 		raise ValueError(f"unknown interrupt kind: {kind}")
 
 	def node(state):
-		decision = interrupt({"kind": kind, "run": state.get("run"), "message": state.get("message", "")})
-		return {"outcome": kind, "decision": decision}
+		request = {"kind": kind, "run": state.get("run"), "message": state.get("message", "")}
+		if describe is None:
+			return {"outcome": kind, "decision": interrupt(request)}
+		choices, lines = describe(state)
+		request = {**request, "choices": list(choices), "answers": lines}
+		return {"outcome": kind, "decision": validAnswer(request, choices,
+			lambda refused: {**request, "message": f"{refused}\n{request['message']}"}, acceptsOf(state) if acceptsOf else None)}
 
 	return node
 
@@ -621,13 +724,13 @@ def scriptMergeOriginNode(runner=git.git):
 	return merge_origin_node.makeMergeOriginNode(runner)
 
 
-def mutationUpdate(status, message, survivors=(), results=()):
+def mutationUpdate(status, message, survivors=(), results=(), older=None):
 	"""The gate state and the mutation results of one mutation status. A block is recorded, never sent to the developer: the
 	survivors (mutation_survivors) and every judged mutant (mutation_results, caught and survived) go on to the code reviewer
 	and the flow judge. Only a pass or a block keeps its results; the developer message stays empty."""
 	kept = status in ("pass", "block")
 	return {
-		"gate": {"name": "mutation", "passed": status in ("pass", "skipped"), "status": status, "message": message},
+		"gate": {"name": "mutation", "passed": status in ("pass", "skipped"), "status": status, "message": message, **(older or {})},
 		"message": "",
 		"mutation_survivors": list(survivors) if status == "block" else [],
 		"mutation_results": list(results) if kept else [],
@@ -661,26 +764,42 @@ def mutationGateNode(scanner):
 		if seconds is None or workers is None:
 			return mutationUpdate("error", config.driverValue("driver_mutation_no_timing_text"))
 		result = scanner(state["cwd"], facts, coverage, seconds, workers)
-		return mutationUpdate(result.status, result.message, result.survivors, result.results)
+		return mutationUpdate(result.status, result.message, result.survivors, result.results, olderBuild(result))
 
 	return node
 
 
-def reviewMutationUpdate(status, message, survivors=()):
+def reviewMutationUpdate(status, message, survivors=(), older=None):
 	"""The review-mutant result: only the review_mutation key, so the automatic scan's gate and survivors are never touched."""
-	return {"review_mutation": {"status": status, "message": message, "survivors": list(survivors)}}
+	return {"review_mutation": {"status": status, "message": message, "survivors": list(survivors), **(older or {})}}
 
 
-def reviewMutantGateNode(mutantScanner=None):
+REVIEW_SEVERITY = {"skipped": 0, "pass": 1, "block": 2, "error": 3}
+
+
+def withGreenProof(ordinary, proof):
+	"""The review-mutant result of the reviewer's own mutants with the proof of the green cases (green_proof.ProofResult) added: the
+	worse status with the text of whoever has it, the survivors of both, and every green case with how it ended (green)."""
+	worst = max(ordinary["status"], proof.status, key=REVIEW_SEVERITY.get)
+	texts = [text for status, text in ((ordinary["status"], ordinary["message"]), (proof.status, proof.message)) if status == worst and text]
+	return {"review_mutation": {**ordinary, "status": worst, "message": "\n".join(texts),
+		"survivors": [*ordinary["survivors"], *proof.survivors], "green": list(proof.cases)}}
+
+
+def reviewMutantGateNode(mutantScanner=None, greenScanner=None):
 	"""The review-mutant gate node kind: runs only the code reviewer's mutants (state review_mutants) through
 	mutantScanner(cwd, mutants, seconds, workers), as mutation_gate.scanMutants does with the language bound in. It does not
 	replace the automatic scan: its result is state review_mutation (status, message, survivors) and nothing else.
 
 	No mutants (review_mutants empty or missing): a skipped result with its own text. No mutantScanner, or no coverage timing
 	(coverage_seconds and coverage_workers): an error. Any problem the scanner reports stays an error, never dropped.
+
+	The mutants for green cases are a second job that changes nothing in the first: greenScanner(cwd, cases, mutants) runs the
+	state's review_green_mutants for its green_cases (green_proof.prove), and withGreenProof joins the two results. It needs no
+	coverage. After an error of the first job it does not run: the answer to that stop runs both.
 	"""
 
-	def node(state):
+	def ordinary(state):
 		mutants = state.get("review_mutants") or []
 		if not mutants:
 			return reviewMutationUpdate("skipped", config.driverValue("driver_review_mutants_none_text"))
@@ -690,7 +809,14 @@ def reviewMutantGateNode(mutantScanner=None):
 		if seconds is None or workers is None:
 			return reviewMutationUpdate("error", config.driverValue("driver_mutation_no_timing_text"))
 		result = mutantScanner(state["cwd"], mutants, seconds, workers)
-		return reviewMutationUpdate(result.status, result.message, result.survivors)
+		return reviewMutationUpdate(result.status, result.message, result.survivors, olderBuild(result))
+
+	def node(state):
+		update = ordinary(state)
+		cases = state.get("green_cases")
+		if not cases or update["review_mutation"]["status"] == "error":
+			return update
+		return withGreenProof(update["review_mutation"], greenScanner(state["cwd"], cases, state.get("review_green_mutants") or []))
 
 	return node
 

@@ -7,7 +7,7 @@ from pathlib import Path
 SNAPSHOT = Path("hooks") / "tests" / "config-inventory.snapshot.json"
 # The tool's own file: not scanned (its patterns are full of example paths), but its joins and imports are checked.
 SELF = Path("hooks") / "tools" / "config-inventory.py"
-# Its test (not included in the public version) writes fake trees whose paths are meant not to exist here.
+# Its test writes fake trees whose paths are meant not to exist here.
 SELF_TEST = Path("hooks") / "tests" / "test_config_inventory.py"
 ENFORCED = ("config_ref", "home_path", "env_read", "env_set", "fallback", "literal", "static_value", "missing_ref")
 # The shell's own variables: never an environment name of the home.

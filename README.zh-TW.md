@@ -1,4 +1,4 @@
-# Claude Home
+# Claude-User-Level
 
 **讓 AI 自主開發，讓你在合併前看見每項改動的驗證依據。**
 
@@ -6,7 +6,7 @@
 
 定好需求後，讓多個任務各自推進。回來時，你可以查看哪些決定還需要你拍板、回歸測試是否抓到原本的錯誤，以及即將合併的版本是否經過審查。
 
-Claude Home 在獨立的 Git worktree 中執行任務。為了把有限的推論預算用在工程判斷上，LangGraph Driver 負責執行檢查、記錄進度、分派返工和控制合併。預設使用 Claude Code，也可以透過 [OpenCode](docs/customization.md#route-qa-and-development-through-opencode-v2) 將 QA 與開發工作交給本地模型。
+Claude-User-Level 在獨立的 Git worktree 中執行任務。為了把有限的推論預算用在工程判斷上，LangGraph Driver 負責執行檢查、記錄進度、分派返工和控制合併。預設使用 Claude Code，也可以透過 [OpenCode](docs/customization.md#route-qa-and-development-through-opencode-v2) 將 QA 與開發工作交給本地模型。
 
 [English](README.md) · [第一個任務](docs/getting-started.md) · [架構](ARCHITECTURE.md) · [設計演進](docs/evolution.md)
 
@@ -87,16 +87,16 @@ wt 面板會把執行中的圖和待辦、排隊中的任務分開顯示。選�
 
 - Linux 或 WSL2，核心須支援 Landlock ABI 3 以上版本及使用者命名空間
 - 使用內建角色介面和互動指令時，請安裝 [Claude Code](https://docs.claude.com/en/docs/claude-code) 並登入。單獨安裝框架可略過此步。若要接入其他 CLI，需實作對應的參數與回應轉換，詳見[角色介面](ARCHITECTURE.md#driver-and-role-nodes)。
-- Python 3、[uv](https://docs.astral.sh/uv/)、Git 與包含 Cargo 的 Rust 工具鏈
-- bubblewrap（`bwrap`），供 quality gate 使用 sandbox
+- Python 3.12 以上、[uv](https://docs.astral.sh/uv/)、Git 與包含 Cargo 的 Rust 工具鏈
+- bubblewrap（`bwrap`）0.8.0 以上、非 setuid，供 quality gate 使用 sandbox
 - 選用：systemd 使用者 session 與 cgroup v2（限制 gate 資源）；Go 專案和自動安裝 Go 掃描引擎需要 Go 工具鏈
 
 ## 安裝
 
 1. 備份現有的 `~/.claude`，再把這個 repository clone 成 `~/.claude`。
 2. 執行 `bash ~/.claude/install.sh`，啟用根目錄的 ignore 檔並檢查必要工具。預設只列出缺少的項目。首次安裝須在本機編譯執行檔。
-3. 檢查 `~/.claude/settings.json` 中與機器有關的 sandbox 路徑、允許的網域、model 和權限模式。
-4. 將機器專用覆寫放在 `~/.claude/config/local.json`，個人指示放在 `~/.claude/rules/`。本機設定不會由 Git 追蹤。
+3. 檢查 `~/.claude/settings.json` 中與機器有關的 sandbox 路徑、允許的網域、model、effort（`effortLevel`、`maxEffortLevel`）和權限模式（`permissions.defaultMode`、`permissions.denyInsteadOfPrompting`）。
+4. 將機器專用覆寫放在 `~/.claude/config/local.json`，個人指示放在 `~/.claude/rules/`。本機設定（公開版不含）不會由 Git 追蹤。
 5. 在可連網的環境執行 `bash ~/.claude/install.sh --install`。安裝程式會使用 Python 的 venv 與 pip 下載離線工作階段所需的 wheel 套件檔、補齊 uv 快取、取得 Cargo 鎖定的依賴並編譯缺少的 Rust 工具。缺少掃描引擎時，會透過 Go 安裝 Gitleaks 和 OSV-Scanner，透過 uv 安裝 Semgrep Community Edition 和 GuardDog，透過 Cargo 安裝 cargo-audit。已安裝的執行檔和自訂引擎位置維持原狀。安裝程式不會執行 sudo。
 6. 依照提示補齊其餘必要項目。更新原始碼後，執行 `python3 ~/.claude/hooks/tools/build-gates.py` 重新編譯。
 7. 驗證安裝與設定：
@@ -108,7 +108,7 @@ wt 面板會把執行中的圖和待辦、排隊中的任務分開顯示。選�
 
 ## 設定
 
-- `config/home.json` 放 runtime 預設值；`config/local.json` 放機器專用覆寫。
+- `config/home.json` 放 runtime 預設值；`config/local.json`（公開版不含）放機器專用覆寫。
 - `config/registry/` 登錄狀態種類、事件、環境變數與規則詞彙。
 - Repository 可在自己的 `.claude/` 目錄提供 quality gate 指令和專案設定；這些設定在該 repository 的脈絡中讀取。
 
@@ -121,7 +121,7 @@ wt 面板會把執行中的圖和待辦、排隊中的任務分開顯示。選�
 | `wt` 指令沒有被處理 | 確認 `settings.json` 有註冊 hook；若是特定執行失敗，查看 driver 狀態。 |
 | Gate 無法啟動 | 確認已安裝 `bwrap`，且設定的 gate 工具鏈可用。 |
 | 角色無法連線到某網域 | 檢查 repository sandbox 的允許網域設定。 |
-| 角色找不到工具 | 在 `config/local.json` 的對應 toolchain 設定工具路徑。 |
+| 角色找不到工具 | 在 `config/local.json`（公開版不含）的對應 toolchain 設定工具路徑。 |
 
 ## 延伸閱讀
 

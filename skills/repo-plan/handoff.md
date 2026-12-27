@@ -19,6 +19,6 @@ Loaded by skill repo-plan (`cat ~/.claude/skills/repo-plan/handoff.md`) when a t
 
 The LangGraph driver owns each topic run. `wt launch <topic>` reads the plan's `Branch:` line, creates the branch and worktree, and starts the graph. No branch or worktree should be created first. A file `plans/worker/<topic>.json` is optional and supplies only `budgets`, role USD overrides explicitly supplied for the topic (`{"default": <USD>, "<role>": <USD>}`); it does not carry run estimates, gate waits or a scripted-flow selector. The driver records run cost and status.
 
-Use `wt status <topic>` to read the current node, outcome or waiting decision. `wt resume <topic> <decision>` answers a run waiting for the person; `wt resume <topic>` restarts a stopped run. `wt stop <topic>` stops a running run. Follow the current LangGraph run state and plan; do not invent a resume or continue past a blocker.
+Use `wt status <topic>` to read the current node, outcome or waiting decision. `wt resume <topic> <decision>` answers a run waiting for the person; at a stop caused by a gate error the decision is `retry`, `repair qa [note]` or `repair dev [note]` (a hot fix: `repair worker [note]`), and `wt status` lists them. `wt resume <topic>` restarts a stopped run. `wt stop <topic>` stops a running run. Follow the current LangGraph run state and plan; do not invent a resume or continue past a blocker.
 
 - **Pane controls**: the user can launch, resume, and stop the driver from the wt pane.

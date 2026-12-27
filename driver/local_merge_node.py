@@ -30,7 +30,7 @@ key merge_checks reads. State keys written: FACT_KEYS and facts_error (facts nod
 import json
 from typing import NamedTuple
 
-from driver import config, merge_checks, merge_git, merge_origin_node
+from driver import config, environment_node, merge_checks, merge_git, merge_origin_node
 
 MERGED = "merged"
 REFUSED = "refused"
@@ -38,7 +38,8 @@ HELD = "held"  # refused only because a person must review it (check 5 alone): t
 ERROR = "error"
 ALREADY_MERGED = "already merged: nothing to do"
 FACT_KEYS = ("target", "head", "branch", "main_branch", "target_contained", "worktree_dirty", "changed_paths",
-	"changed_since_review", "held_paths", "held_blobs", "added_urls", "quality_config", "already_merged")
+	"changed_since_review", "held_paths", "held_blobs", "added_urls", "quality_config", "already_merged",
+	"environment_required", "environment_records", "environment_base")
 
 
 class MergeResult(NamedTuple):
@@ -165,9 +166,9 @@ def factsOf(run, target, reviewedHead):
 	return facts
 
 
-def gatherFacts(state, runner):
+def gatherFacts(state, runner, environment):
 	"""The facts node's update: FACT_KEYS from runner (merge_git.runFacts by default; state's cwd is the worktree,
-	main_dir the main checkout)."""
+	main_dir the main checkout) and from environment (environment_node.factsOf by default) for the same base and head."""
 	worktree, mainDir = state["cwd"], state["main_dir"]
 	target = merge_origin_node.readTarget(worktree)
 	if not target:
@@ -188,16 +189,17 @@ def gatherFacts(state, runner):
 		"added_urls": facts["added_urls"],
 		"quality_config": facts["quality_file"],
 		"already_merged": facts["already_merged"],
+		**environment(worktree, state["run"], facts["base"], facts["head"]),
 	}
 
 
-def makeFactsNode(runner=None):
+def makeFactsNode(runner=None, environment=environment_node.factsOf):
 	"""The facts node: writes FACT_KEYS and facts_error. An error nulls every fact, so every check fails closed."""
 	run = runner or merge_git.runFacts
 
 	def node(state):
 		try:
-			return {**gatherFacts(state, run), "facts_error": ""}
+			return {**gatherFacts(state, run, environment), "facts_error": ""}
 		except GateError as error:
 			return {**{key: None for key in FACT_KEYS}, "facts_error": f"the git facts could not be read: {error}"}
 

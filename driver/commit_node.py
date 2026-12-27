@@ -6,6 +6,7 @@ comes from the state's run id, else a plain default; the last line is the attrib
 Every git call goes through an injected runner, runner(cwd, *args, stdin=None) -> stdout text, which raises
 git.GitError on a failed command; the default is git.git. Outcomes: committed (the new commit's sha), nothing to commit
 (a clean pass-through with its reason, never an error), and error (git failed: never a pass).
+A nested repository is refused (git.refuseNested, git.refuseNewGitlinks); a gitlink HEAD already has may move.
 Staging never uses `git add -A` or `git add .`: it adds the chosen paths only, after everything staged is unstaged.
 A named node (commit_qa, commit_round) writes its identity as trailers (run, node, round), the same trailer keys the
 developer's round commit uses; HEAD carrying that exact identity is the node's own commit and is never committed twice.
@@ -13,7 +14,7 @@ developer's round commit uses; HEAD carrying that exact identity is the node's o
 
 from typing import NamedTuple
 
-from driver import config, git, role_guard
+from driver import config, git, path_rules, role_guard
 
 TESTS = "tests"  # the commit kinds of an implementation commit: the test paths, or the rest (ofKind)
 IMPL = "impl"
@@ -34,7 +35,7 @@ def isExcluded(path):
 	excluded directory name anywhere in it."""
 	description = path == config.driverValue("driver_pr_description_file")
 	secret = any(git.secretMatches(path, pattern) for pattern in config.driverValue("driver_secret_file_patterns"))
-	scope = any(git.pathMatches(path, pattern) for pattern in config.driverValue("driver_out_of_scope_patterns"))
+	scope = path_rules.matchesAny(path, config.driverValue("driver_out_of_scope_patterns"))
 	excludedDirs = set(config.driverValue("driver_commit_excluded_dir_names"))
 	inExcludedDir = any(part in excludedDirs for part in path.split("/")[:-1])
 	return description or secret or scope or inExcludedDir
@@ -153,12 +154,18 @@ def runCommit(cwd, run, runner=git.git, node="", failedRounds=0, mergeAttempt=0,
 		if kind:
 			stage, left = ofKind(kind, stage, testPathsOf(cwd, runner))
 			skipped = sorted(set(skipped + left))
+		git.refuseNested(stage)
 		if not stage:
 			return CommitResult(NOTHING, "", nothingMessage(skipped))
 		originalIndex = runner(cwd, "write-tree").strip()
 		runner(cwd, "reset", "-q")  # unstage anything else, so the commit holds only the chosen paths
 		runner(cwd, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
 			stdin=pathspecText(stage))
+		try:
+			git.refuseNewGitlinks(cwd, runner)
+		except git.GitError:
+			runner(cwd, "read-tree", originalIndex)
+			raise
 		if not runner(cwd, "diff", "--cached", "--name-only", "-z").strip("\0"):
 			return CommitResult(NOTHING, "", nothingMessage(skipped))
 		commitStaged(cwd, runner, run, pairs, originalIndex)

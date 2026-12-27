@@ -68,15 +68,22 @@ fn run_checks(
         }
     };
     if let Some(path) = facts {
-        if let Err(message) = attach_marked_lines(&mut run, &evaluation) {
-            return Err(Stop::Unchecked {
-                reason: "the exclusion markers didn't finish",
-                error: message,
-            });
-        }
-        write_facts(path, &run.files).map_err(refused)?;
+        save_facts(path, &mut run, &evaluation)?;
     }
     Ok(Some(run))
+}
+
+/// The facts file of a run: each analysed file's exclusion markers and guard mark, then the write.
+fn save_facts(path: &str, run: &mut GateRun, evaluation: &Evaluation) -> std::result::Result<(), Stop> {
+    attach_marked_lines(run, evaluation).map_err(|error| Stop::Unchecked {
+        reason: "the exclusion markers didn't finish",
+        error,
+    })?;
+    attach_guarded(run, evaluation).map_err(|error| Stop::Unchecked {
+        reason: "guard file problem",
+        error,
+    })?;
+    write_facts(path, &run.files).map_err(refused)
 }
 
 /// The check for a caller that reports the findings itself (lint-gate's `own`): the CCN, WMC and duplicate rules, the

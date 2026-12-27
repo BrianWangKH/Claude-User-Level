@@ -9,19 +9,21 @@ blocked (BLOCKED: the check could not be judged for a cause outside the branch),
 disagrees with the check lines included). An error is never a pass.
 """
 
+import contextlib
 import re
+import tempfile
 
-from driver import config
+from driver import config, git, topic_tmp
 from driver.adapter import STATUS_DONE
 from driver.agent_report import STATUS_BLOCKED, bodyOf, statusOf
-from driver.nodes import personDecisionOf, roleNode, sessionUpdate
+from driver.nodes import personDecisionOf, planContentProblem, protectedPathOf, roleNode, sessionUpdate
 
 PASS = "pass"
 FAIL = "fail"
 BLOCKED = "blocked"
 ERROR = "error"
 
-PLAN_KEY = "plan"  # the state key holding the approved plan path (the copy the verifier reads, plan.md)
+PLAN_KEY = "plan"  # the state key holding the approved plan path (the fingerprinted copy in the worktree)
 BRANCH_KEY = "branch"  # the state key holding the branch judged
 SPEC_KEY = "inferred_spec"  # the state key holding the spec the code reviewer inferred from the code (its approval wrote it)
 
@@ -74,11 +76,35 @@ def todosOf(items):
 	return "\n".join(f"- {text}" for text in texts)
 
 
-def buildPrompt(run, plan, branch, spec, todos):
+def buildPrompt(run, plan, branch, spec, todos, comparison):
 	"""The verifier prompt: the run, the approved plan path, the inferred spec path, the branch and the review TODO lines
 	(todosOf). Nothing else of the state goes in."""
 	template = config.driverValue("driver_verifier_prompt_template")
-	return template.format(run=run, plan=plan, branch=branch, spec=spec, todos=todos)
+	return template.format(run=run, plan=plan, branch=branch, spec=spec, todos=todos, target=comparison[0], base=comparison[1])
+
+
+class PlanUnavailable(Exception):
+	"""The verifier cannot be given a checked, readable plan."""
+
+
+def planForVerifier(state, files):
+	"""Only the verified bytes leave plans/. The role gets a fresh private file for this invocation."""
+	path = protectedPathOf(state)
+	if not path:
+		raise PlanUnavailable("verifier: no protected plan")
+	try:
+		with open(path, "rb") as source:
+			content = source.read()
+		problem = planContentProblem(state, path, content)
+		if problem:
+			raise PlanUnavailable(problem)
+		folder = topic_tmp.roleTmpDir(state["topic"], "verifier")
+		copy = files.enter_context(tempfile.NamedTemporaryFile(dir=folder, suffix=".md"))
+		copy.write(content)
+		copy.flush()
+		return copy.name
+	except (OSError, topic_tmp.TmpDirError) as error:
+		raise PlanUnavailable(f"verifier: cannot provide approved plan: {error}") from error
 
 
 def verifierNode(runner, evidenceDir, budgetUsd):
@@ -89,17 +115,26 @@ def verifierNode(runner, evidenceDir, budgetUsd):
 	is an error and the role does not run. The key is verifier_outcome, never verify_outcome: that key is the real-data
 	check script's result (merge_checks checkRealData).
 	"""
-	def promptOf(state):
-		return personDecisionOf(buildPrompt(state["run"], state[PLAN_KEY], state[BRANCH_KEY], state[SPEC_KEY], todosOf(state.get("followup_items"))), state)
+	def run(state, files):
+		def promptOf(current):
+			target = git.topicTarget(current["cwd"])
+			base = git.baseCommit(current["cwd"], target)
+			prompt = buildPrompt(current["run"], planForVerifier(current, files), current[BRANCH_KEY], current[SPEC_KEY],
+				todosOf(current.get("followup_items")), (target, base))
+			return personDecisionOf(prompt, current)
 
-	role = roleNode("verifier", runner, evidenceDir, budgetUsd, promptOf)
+		return roleNode("verifier", runner, evidenceDir, budgetUsd, promptOf)(state)
 
 	def node(state):
-		for key in (PLAN_KEY, BRANCH_KEY, SPEC_KEY):
+		for key in (PLAN_KEY, BRANCH_KEY, SPEC_KEY, "topic"):
 			value = state.get(key)
 			if not isinstance(value, str) or not value.strip():
 				return {"report": {}, "verifier_outcome": ERROR, "message": f"verifier: no value in the state ({key})"}
-		update = role(state)
+		try:
+			with contextlib.ExitStack() as files:
+				update = run(state, files)
+		except PlanUnavailable as error:
+			return {"report": {}, "verifier_outcome": ERROR, "message": str(error)}
 		report = update.get("report", {})
 		outcome, message = verdictOf(report)
 		if outcome == ERROR and update.get("message"):  # the role's own failure reason is the more useful one

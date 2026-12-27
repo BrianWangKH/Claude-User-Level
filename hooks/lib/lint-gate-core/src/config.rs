@@ -1,6 +1,7 @@
 //! The `lint_gate` section of `config/home.json`. Every value is read from config; the parser rejects missing,
 //! unknown or malformed values and checks what it can at load (exit-code lists), so a bad config is never run.
 
+use crate::sandbox::Isolation;
 use gate_runner_core::config_values;
 use gate_runner_core::ExitCodes;
 use serde_json::{Map, Value};
@@ -35,6 +36,7 @@ const REQUIRED: &[&str] = &[
     "golangci_flags",
     "spawn_busy_retries_count",
     "env_allowlist",
+    "sandbox_read",
     "exit_codes",
     "skipped_exit_codes",
     "node_modules_dir_name",
@@ -45,6 +47,9 @@ const REQUIRED: &[&str] = &[
     "skip_checks",
 ];
 
+/// The read-only paths of each tool (`lint_gate.sandbox_read`).
+type ReadPaths = BTreeMap<String, Vec<String>>;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     /// The Claude home root that home-relative path settings resolve against.
@@ -53,9 +58,7 @@ pub struct Config {
     ruff_rule_file: String,
     clippy_flags: Vec<String>,
     cognitive_complexity_max: u64,
-    function_lines_max: u64,
-    params_max: u64,
-    nesting_max: u64,
+    quality: QualityLimits,
     pyright_rule_file: String,
     pyright_flags: Vec<String>,
     biome_rule_file: String,
@@ -65,6 +68,10 @@ pub struct Config {
     golangci_flags: Vec<String>,
     spawn_busy_retries_count: u32,
     env_allowlist: Vec<String>,
+    /// The paths of the machine each tool reads besides itself and the project (`lint_gate.sandbox_read`).
+    pub(crate) sandbox_read: ReadPaths,
+    /// Set by `Sandbox::around`.
+    pub(crate) isolation: Isolation,
     exit_codes: BTreeMap<String, ExitCodes>,
     skipped_exit_code: i32,
     node_modules_dir_name: String,
@@ -76,9 +83,10 @@ pub struct Config {
 }
 
 impl Config {
-    /// `quality` is the home's `quality` section: the function-length and parameter-count limits are read from it (one
+    /// `quality` is the home's `quality` section: the function-length, parameter-count, nesting and line-length limits are read from it (one
     /// copy of each number, shared with the lint-gate own check). `home` is the Claude home root: the base of every home-relative
-    /// path setting (`ruff_rule_file`).
+    /// path setting (`ruff_rule_file`). The tools of this config run unsandboxed, with the caller's runner: the CLI adds
+    /// the sandbox (`Sandbox::around`), always.
     ///
     /// # Errors
     ///
@@ -86,7 +94,7 @@ impl Config {
     /// sets itself, exit codes that overlap or are not integers, or a quality limit that is missing or not a whole
     /// number from 1 to `u32::MAX`.
     pub fn from_section(section: &Value, quality: &Value, home: &Path) -> Result<Config, String> {
-        let (function_lines_max, params_max, nesting_max) = quality_limits(quality)?;
+        let quality = quality_limits(quality)?;
         let map = object(section, "lint_gate")?;
         check_keys(map)?;
         let tools = tool_map(&map["tools"])?;
@@ -107,11 +115,11 @@ impl Config {
             Some(u64::from(u32::MAX)),
         )?)
         .map_err(|_| "lint_gate.spawn_busy_retries_count is too large".to_string())?;
-        let env_allowlist = env_names(map)?;
+        let (env_allowlist, sandbox_read) = tool_access(map)?;
         Ok(Config {
-            home: home.to_path_buf(), tools, ruff_rule_file, clippy_flags, cognitive_complexity_max, function_lines_max,
-            params_max, nesting_max, pyright_rule_file, pyright_flags, biome_rule_file, biome_flags, tsc_flags, golangci_rule_file,
-            golangci_flags, spawn_busy_retries_count, env_allowlist,
+            home: home.to_path_buf(), tools, ruff_rule_file, clippy_flags, cognitive_complexity_max, quality,
+            pyright_rule_file, pyright_flags, biome_rule_file, biome_flags, tsc_flags, golangci_rule_file, golangci_flags, spawn_busy_retries_count, env_allowlist,
+            sandbox_read, isolation: Isolation::Unsandboxed,
             exit_codes, skipped_exit_code, node_modules_dir_name, repo_root_marker, python_env_variable,
             python_env_dir_names, skip_messages, skip_checks,
         })
@@ -210,22 +218,10 @@ impl Config {
         self.cognitive_complexity_max
     }
 
-    /// The function-length limit in lines (`quality.function_lines_max`): clippy's too-many-lines threshold.
+    /// The limits read from the home's `quality` section (`QualityLimits`).
     #[must_use]
-    pub fn function_lines_max(&self) -> u64 {
-        self.function_lines_max
-    }
-
-    /// The parameter-count limit (`quality.params_max`): ruff's max-args and clippy's too-many-arguments threshold.
-    #[must_use]
-    pub fn params_max(&self) -> u64 {
-        self.params_max
-    }
-
-    /// The block-nesting limit (`quality.nesting_max`): clippy's excessive-nesting-threshold.
-    #[must_use]
-    pub fn nesting_max(&self) -> u64 {
-        self.nesting_max
+    pub fn quality(&self) -> &QualityLimits {
+        &self.quality
     }
 
     /// The Biome rule template (`biome.json`). Biome reads its config by that name from a directory, so the gate
@@ -464,15 +460,30 @@ fn read_skip(map: &Map<String, Value>, exit_codes: &BTreeMap<String, ExitCodes>)
     })
 }
 
-/// The three quality limits the native rules take: `(function_lines_max, params_max, nesting_max)`, each a whole number
-/// from 1 to `u32::MAX` (a value that a TOML integer of any linter holds).
-fn quality_limits(quality: &Value) -> Result<(u64, u64, u64), String> {
+/// The quality limits the native rules take, each `quality.<name>_max` of the home's `quality` section.
+#[derive(Clone, Debug)]
+pub struct QualityLimits {
+    /// The function-length limit in lines: clippy's too-many-lines threshold.
+    pub function_lines: u64,
+    /// The parameter-count limit: ruff's max-args and clippy's too-many-arguments threshold.
+    pub params: u64,
+    /// The block-nesting limit: clippy's excessive-nesting-threshold.
+    pub nesting: u64,
+    /// The line-length limit in columns: ruff's max-line-length (E501).
+    pub line_length: u64,
+}
+
+/// The quality limits the native rules take, each a whole number from 1 to `u32::MAX` (a value that a TOML integer of
+/// any linter holds).
+fn quality_limits(quality: &Value) -> Result<QualityLimits, String> {
     let map = object(quality, "quality")?;
     let max = Some(u64::from(u32::MAX));
-    let lines = config_values::whole(map, "quality.function_lines_max", 1, max)?;
-    let params = config_values::whole(map, "quality.params_max", 1, max)?;
-    let nesting = config_values::whole(map, "quality.nesting_max", 1, max)?;
-    Ok((lines, params, nesting))
+    Ok(QualityLimits {
+        function_lines: config_values::whole(map, "quality.function_lines_max", 1, max)?,
+        params: config_values::whole(map, "quality.params_max", 1, max)?,
+        nesting: config_values::whole(map, "quality.nesting_max", 1, max)?,
+        line_length: config_values::whole(map, "quality.line_length_max", 1, max)?,
+    })
 }
 
 /// Flags that would let the checked tree or the flag list pick its own config or project: an error when present
@@ -542,6 +553,30 @@ fn tool_map(value: &Value) -> Result<BTreeMap<String, String>, String> {
         if !out.contains_key(name) {
             return Err(format!("{what}.{name} is missing"));
         }
+    }
+    Ok(out)
+}
+
+/// What a tool gets from the machine: the caller's variables by name, and its read-only paths.
+fn tool_access(section: &Map<String, Value>) -> Result<(Vec<String>, ReadPaths), String> {
+    Ok((env_names(section)?, sandbox_read(section)?))
+}
+
+/// The read-only paths of each tool: one list per tool, each path absolute or in the home (`~/`), never the home itself.
+fn sandbox_read(section: &Map<String, Value>) -> Result<ReadPaths, String> {
+    let what = "lint_gate.sandbox_read";
+    let map = config_values::object(section, what)?;
+    if let Some(unknown) = map.keys().find(|key| !key.starts_with('_') && !TOOLS.contains(&key.as_str())) {
+        return Err(format!("{what} has unknown name {unknown}"));
+    }
+    let mut out = BTreeMap::new();
+    for tool in TOOLS {
+        let paths = config_values::strings(map, &format!("{what}.{tool}"))?;
+        let named = |path: &String| path.strip_prefix("~/").or_else(|| path.strip_prefix('/')).is_some_and(|rest| !rest.is_empty());
+        if let Some(bad) = paths.iter().find(|path| !named(path) || path.split('/').any(|part| part == "..")) {
+            return Err(format!("{what}.{tool} must hold absolute or ~/ paths without '..': {bad:?}"));
+        }
+        out.insert(tool.to_string(), paths);
     }
     Ok(out)
 }

@@ -9,14 +9,16 @@ use std::{
     ops::ControlFlow,
     time::{Duration, Instant},
 };
-use tree_sitter::{Language, Node, ParseOptions, Parser};
+use tree_sitter::{Language, Node, ParseOptions, Parser, Tree};
 
 mod ccn;
-mod nodes;
+pub(crate) mod nodes;
 mod rust;
 
 use ccn::*;
 use nodes::*;
+
+pub(crate) const PARSE_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 struct Context {
@@ -28,7 +30,7 @@ fn err(message: impl Into<String>) -> ComplexityError {
     ComplexityError(message.into())
 }
 
-fn language_for(language: &str, path: &str) -> Option<(Language, &'static str)> {
+pub(crate) fn language_for(language: &str, path: &str) -> Option<(Language, &'static str)> {
     match language {
         "python" => Some((tree_sitter_python::LANGUAGE.into(), "python")),
         "go" => Some((tree_sitter_go::LANGUAGE.into(), "go")),
@@ -49,22 +51,18 @@ fn language_for(language: &str, path: &str) -> Option<(Language, &'static str)> 
     }
 }
 
-/// Analyze syntax supported by the shared gate. `language` is the extension-free language
-/// key (`python`, `go`, `typescript`, `javascript` or `rust`); `.tsx` paths select the TSX grammar, and `javascript` always does.
-pub(crate) fn analyze(
+/// The syntax tree of a whole file. Any parse error fails it, with the line of the first one. The parser has a fixed internal
+/// stack limit; the deadline bounds adversarially expensive parses.
+pub(crate) fn parse(
     source: &str,
     path: &str,
-    language: &str,
-) -> Result<Analysis, ComplexityError> {
-    let (grammar, lang) = language_for(language, path)
-        .ok_or_else(|| err(format!("unsupported syntax language: {language}")))?;
+    grammar: &Language,
+    deadline: Instant,
+) -> Result<Tree, ComplexityError> {
     let mut parser = Parser::new();
     parser
-        .set_language(&grammar)
+        .set_language(grammar)
         .map_err(|e| err(format!("{path}: parser language setup failed: {e}")))?;
-    // Tree-sitter's parser has a fixed internal stack limit. Set a finite timeout to bound
-    // adversarially expensive parses; None means the parse was cancelled.
-    let deadline = Instant::now() + Duration::from_secs(2);
     let mut expired = false;
     let mut progress = |_: &tree_sitter::ParseState| {
         if Instant::now() >= deadline {
@@ -85,10 +83,38 @@ pub(crate) fn analyze(
             ))
         })?;
     if expired || tree.root_node().has_error() {
+        let line = first_error(tree.root_node());
         return Err(err(format!(
-            "{path}: syntax tree contains errors or missing nodes"
+            "{path}:{line}: syntax tree contains errors or missing nodes"
         )));
     }
+    Ok(tree)
+}
+
+/// The 1-based line of the first error or missing node under root, the innermost one.
+fn first_error(root: Node<'_>) -> usize {
+    let mut node = root;
+    loop {
+        let mut cursor = node.walk();
+        let inner = node.children(&mut cursor).find(|child| child.has_error());
+        match inner {
+            Some(child) => node = child,
+            None => return node.start_position().row + 1,
+        }
+    }
+}
+
+/// Analyze syntax supported by the shared gate. `language` is the extension-free language
+/// key (`python`, `go`, `typescript`, `javascript` or `rust`); `.tsx` paths select the TSX grammar, and `javascript` always does.
+pub(crate) fn analyze(
+    source: &str,
+    path: &str,
+    language: &str,
+) -> Result<Analysis, ComplexityError> {
+    let (grammar, lang) = language_for(language, path)
+        .ok_or_else(|| err(format!("unsupported syntax language: {language}")))?;
+    let deadline = Instant::now() + PARSE_LIMIT;
+    let tree = parse(source, path, &grammar, deadline)?;
 
     let mut result = Analysis::default();
     let root = tree.root_node();

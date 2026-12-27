@@ -89,6 +89,7 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -134,7 +135,18 @@ SAFETY = {
 	("gate_sandbox", "home_write"): "grow",
 	("gate_sandbox", "env_pass"): "grow",
 	("gate_sandbox", "env_set"): "change",
+	("gate_sandbox", "seccomp_denied_syscalls"): "shrink",
+	("gate_sandbox", "seccomp_allowed_socket_families"): "grow",
+	("gate_sandbox", "seccomp_opencode_also_denied_syscalls"): "shrink",
+	("gate_sandbox", "seccomp_opencode_not_denied_syscalls"): "grow",
+	("gate_sandbox", "seccomp_environment_also_denied_syscalls"): "shrink",
+	("gate_sandbox", "seccomp_environment_not_denied_syscalls"): "grow",
 	("driver", "driver_wheels"): "replace",
+	("driver", "driver_coverage_gate_binary"): "replace",
+	("driver", "driver_environment_profiles"): "change",
+	("driver", "driver_environment_runner_files"): "shrink",
+	("driver", "driver_red_check_landlock_python"): "replace",
+	("lint_gate", "sandbox_read"): "change",
 	("security_gate", "guarddog_recorded_rule_prefixes"): "grow",
 	("security_gate", "guarddog_approved_wheels"): "change",
 	("auto_merge_hold", "paths"): "shrink",
@@ -151,6 +163,11 @@ SAFETY = {
 	("hooks", "cgroup_systemd_path"): "replace",
 	("hooks", "suite_default_profile"): "replace",
 }
+# Objects of strings where $HOME (or ${HOME}) means the person's home. load resolves it, so a value holds for every reader: most
+# of them give their command another HOME, where a value that still said $HOME would name something else.
+# hooks/lib/gate-runner-core sandbox.rs env_set is the reader of the Rust gates and does the same.
+HOME_VALUES = (("gate_sandbox", "env_set"),)
+HOME_NAMED = re.compile(r"\$(?:HOME\b|\{HOME\})")
 # Values with an upper bound kept in a registry: the gate deadlines can't pass the settings.json ceiling of their
 # hook registration (registry rules hook_ceilings_seconds, keyed like the deadlines).
 CEILINGS = {("quality", "hook_timeouts"): ("rules", "hook_ceilings_seconds")}
@@ -392,16 +409,25 @@ def registryItem(name, key, item):
 	return copy.deepcopy(_registry(name)[key].get(item))
 
 
+def _homeResolved(name, section):
+	"""section (a fresh copy) with the person's home in its HOME_VALUES."""
+	home = os.path.expanduser("~")
+	for owner, key in HOME_VALUES:
+		if owner == name and isinstance(section.get(key), dict):
+			section[key] = {k: HOME_NAMED.sub(lambda _: home, v) if isinstance(v, str) else v for k, v in section[key].items()}
+	return section
+
+
 def load(name, defaultsOnly=False):
 	"""A section of home.json with local.json's valid section of that name merged in (defaultsOnly: home.json's
-	alone), or a registry as it is; a fresh copy each call."""
+	alone) and the person's home put in (HOME_VALUES), or a registry as it is; a fresh copy each call."""
 	if name in REGISTRIES:
 		return copy.deepcopy(_registry(name))
 	if name not in SECTIONS:
 		if name in RENAMED_SECTIONS:
 			raise ConfigError(f"home settings {name!r} is now the section {RENAMED_SECTIONS[name]!r} of {path(HOME)}")
 		raise ConfigError(f"unknown home settings name {name!r}; known: {', '.join(NAMES)}")
-	return _merge(_home()[name], {} if defaultsOnly else _local()[0].get(name) or {})
+	return _homeResolved(name, _merge(_home()[name], {} if defaultsOnly else _local()[0].get(name) or {}))
 
 
 def get(name, dotted, defaultsOnly=False):
@@ -478,7 +504,7 @@ def loosened():
 	{"key", "home", "effective", "change"}; [] when none. Never raises for a loosening: it is allowed."""
 	out = []
 	for (section, key), rule in SAFETY.items():
-		home = _home()[section].get(key)
+		home = load(section, defaultsOnly=True).get(key)
 		effective = load(section).get(key)
 		change = _loosening(rule, home, effective)
 		if change:
@@ -576,6 +602,25 @@ def _targetName(root, name, source):
 	return name
 
 
+def _repoConfigPlaceholder(root, directory):
+	"""Only an untracked sandbox stub may stand in for absent repo settings."""
+	try:
+		if os.path.islink(os.path.dirname(directory)) or not stat.S_ISREG(os.lstat(directory).st_mode):
+			return False
+	except OSError:
+		return False
+	sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
+	try:
+		from sandbox_placeholder import isPlaceholder
+	finally:
+		sys.path.pop(0)
+	if not isPlaceholder(directory):
+		return False
+	relative = os.path.relpath(directory, root)
+	return (_git(root, "-c", "core.fsmonitor=false", "ls-files", "--", relative) == ""
+		and _git(root, "ls-tree", "HEAD", "--", relative) == "")
+
+
 def _targetNames(root, file):
 	try:
 		settings = _readJson(file)
@@ -602,14 +647,21 @@ def _targetRef(name, mode):
 	raise ConfigError(f"flow mode {mode!r} is not one of {', '.join(FLOW_MODES)}")
 
 
+def _targetLayers(main):
+	repoConfig = os.path.join(main, ".claude", "config")
+	layers = (path(LOCAL), path(HOME))
+	if not _repoConfigPlaceholder(main, repoConfig):
+		layers = (os.path.join(repoConfig, "local.json"), os.path.join(repoConfig, "default.json"), *layers)
+	return layers
+
+
 def targetBranch(root, argument=None, mode=None):
 	"""Resolve a new topic's bare target branch from the main checkout."""
 	topic, main = _checkouts(root)
 	if main is None or topic is not None:
 		raise ConfigError(f"{root}: resolve the target branch from the main checkout")
 	mode = flowMode(main) if mode is None else mode
-	repoConfig = os.path.join(main, ".claude", "config")
-	layers = (os.path.join(repoConfig, "local.json"), os.path.join(repoConfig, "default.json"), path(LOCAL), path(HOME))
+	layers = _targetLayers(main)
 	configured = [(file, _targetNames(main, file)) for file in layers]
 	candidates = [("argument", [_targetName(main, argument, "argument")])] if argument is not None else []
 	candidates.extend(configured)

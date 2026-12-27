@@ -86,6 +86,8 @@ def fillSpec(spec, mapping):
 
 
 def copyData(source, dest, paths):
+	"""Copies each of paths (relative to source) to the same place under dest; "." is all of source. A directory may be there
+	already: dest itself for ".", or one that an earlier path brought."""
 	os.makedirs(dest, exist_ok=True)
 	for rel in paths:
 		src = os.path.join(source, rel)
@@ -93,7 +95,7 @@ def copyData(source, dest, paths):
 			raise FileNotFoundError(f"data path {rel!r} not in {source}")
 		target = os.path.join(dest, rel)
 		if os.path.isdir(src):
-			shutil.copytree(src, target, symlinks=True)
+			shutil.copytree(src, target, symlinks=True, dirs_exist_ok=True)
 		else:
 			os.makedirs(os.path.dirname(target), exist_ok=True)
 			shutil.copy2(src, target)

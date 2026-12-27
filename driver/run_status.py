@@ -10,6 +10,7 @@ read from their own files at status time.
 """
 
 import contextvars
+import json
 import os
 import re
 
@@ -32,6 +33,65 @@ def validateRunId(run):
 
 def statusPath(runDir):
 	return os.path.join(runDir, config.driverValue("driver_status_file_name"))
+
+
+class RunActivity:
+	"""Count observed activity independently of routing budgets across consecutive runs of one worktree."""
+	def __init__(self, run, path):
+		self.run = run
+		self.path = path
+		self.offset = 0
+		self.active = False
+		self.count = 0
+		self.planning = 0
+		self.implementation = 0
+		self.awaitingPlanner = False
+		self.nodeStart = config.driverValue("driver_progress_node_start_event")
+		self.graph = config.driverValue("driver_progress_graph_role")
+		self.start = config.driverValue("driver_progress_session_start_event")
+
+	def update(self, document):
+		if not self.path:
+			return
+		try:
+			with open(self.path, "rb") as stream:
+				stream.seek(self.offset)
+				for line in stream:
+					if not line.endswith(b"\n"):
+						break
+					self.consume(line)
+					self.offset += len(line)
+		except OSError:
+			return
+		self.apply(document)
+
+	def apply(self, document):
+		if self.active:
+			document.update(judge_calls=self.count, planning_rounds=self.planning, implementation_rounds=self.implementation)
+
+	def consume(self, line):
+		try:
+			record = json.loads(line)
+		except ValueError:
+			return
+		if isinstance(record, dict):
+			self.observe(record)
+
+	def observe(self, record):
+		if record.get("role") == self.graph:
+			self.active = record.get("run") == self.run
+			self.awaitingPlanner = self.active and record.get("event") == self.nodeStart and record.get("node") == "spec_planner"
+			if self.active and record.get("event") == self.nodeStart and record.get("node") == "implementation":
+				self.implementation += 1
+		elif self.active and record.get("event") == self.start:
+			self.observeRole(record.get("role"))
+
+	def observeRole(self, role):
+		if role == "flow-judge":
+			self.count += 1
+		if role == "spec-planner" and self.awaitingPlanner:
+			self.planning += 1
+			self.awaitingPlanner = False
 
 
 def snapshotDocument(run, values, nextNodes, node, event):
@@ -86,7 +146,9 @@ def stateOf(running, nextNodes, started):
 def statusDocument(document, worktree, topic, control, records, standing=None, startedAt=None):
 	"""The run's state as the one JSON object status --json prints: thread, topic, worktree, state, running, waiting_for (the
 	interrupt kind of a wait, or the merge-turn kind of a running run queued behind the head), node, rounds, judge_calls, outcome,
-	message, last_events (the newest progress records), queue (standing: {position, length} of a queued run, 1 is the head; None
+	message, answers (what each answer to the stop does, one text each; only at a stop a new enough driver wrote), gate_warnings
+	(gate -> what its newest run did not check; only when there is one), environment (the stop of the environment tests: status,
+	numbered cases, files, HEAD, open calls, the commands for it and last_attempt, why the last run wrote no record), last_events (the newest progress records), queue (standing: {position, length} of a queued run, 1 is the head; None
 	when not queued), merge_held (the stop is a held merge the person approves) and started_at (the run's first graph record's time,
 	None when not known) and version."""
 	waiting = document["next"]
@@ -104,6 +166,8 @@ def statusDocument(document, worktree, topic, control, records, standing=None, s
 		"running": running,
 		"waiting_for": waitingFor,
 		"node": document["node"] if running else (waiting[0] if waiting else None),
+		**{key: document[key] for key in ("planning_rounds", "implementation_rounds", "repairs", "answers", "gate_warnings", "environment")
+			if document.get(key) is not None},
 		"rounds": document["rounds"],
 		"judge_calls": document["judge_calls"],
 		"outcome": document["outcome"],
@@ -132,11 +196,22 @@ def textLines(document):
 		f"flow judge calls: {document['judge_calls']}",
 		position,
 	]
+	lines += [f"not checked: {name}: {text}" for name, text in sorted((document.get("gate_warnings") or {}).items())]
 	if "needs_decision" in waiting:
-		lines.append(f"stop reason: {document['message'] or 'none recorded'}")
-		lines.append(f"answer with: python3 -m driver.minor_fix_run answer --topic {document['topic']} --decision TEXT "
-			"(from the main checkout)")
+		lines += decisionLines(document)
 	if "pr_wait" in waiting:
 		lines.append(f"answer with: python3 -m driver.minor_fix_run answer --topic {document['topic']} --decision merged "
 			"(from the main checkout, once the PR is merged)")
 	return lines
+
+
+def decisionLines(document):
+	"""The stop at needs_decision: its reason and what the person can answer."""
+	lines = [f"stop reason: {document['message'] or 'none recorded'}"]
+	environment = document.get("environment") or {}
+	if environment.get("last_attempt"):
+		lines.append(f"last environment run: {environment['last_attempt']['error']}")
+	if environment:
+		lines += ["environment tests, typed in the main checkout:", *(f"  {command}" for command in environment["commands"])]
+	return [*lines, "answers:", *document.get("answers", [config.driverValue("driver_decision_unrecorded_text")]),
+		f"answer with: python3 -m driver.minor_fix_run answer --topic {document['topic']} --decision TEXT (from the main checkout)"]

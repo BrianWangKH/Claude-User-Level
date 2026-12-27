@@ -5,7 +5,7 @@
                   [--who <sessions>] [--summary <text>] [--settings <homeconfig name>]
       writes hooks/<dir>/<name>.py (<dir>: one of the hook role directories of hooks/lib/homepath.py: guards,
       gates, budget, worker; input through hookio, root from CLAUDE_PROJECT_DIR, settings through
-      homeconfig, the guard or record failure policy) and hooks/tests/test_<name>.py (hooks/tests/ is not included in the public version; a skeleton that
+      homeconfig, the guard or record failure policy) and hooks/tests/test_<name>.py (a skeleton that
       runs it in a scratch checkout with its own HOME), then prints the settings.json fragment to paste
       (onFailure "block" for a guard on an event where it has an effect).
   new-artifact.py [--root DIR] state <kind> --component <dir> --format json|jsonl --writer <file>

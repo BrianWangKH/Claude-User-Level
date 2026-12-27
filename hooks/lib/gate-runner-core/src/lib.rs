@@ -10,6 +10,7 @@ pub mod ledger;
 pub mod report;
 pub mod runner;
 pub mod sandbox;
+pub mod bwrap_status;
 pub mod seccomp;
 pub mod validate;
 

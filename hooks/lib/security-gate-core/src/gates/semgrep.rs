@@ -1,7 +1,7 @@
 //! Static-analysis scan with the rule paths from config: `semgrep scan --json --error`.
 //! Not installed (the engine, or any rule path with nothing at it) is a skip: semgrep never runs on a partial rule set.
 
-use super::input::{self, Input};
+use super::input::{self, Input, Staged, Wanted};
 use super::{invoke, missing_items, Need};
 use crate::report::{decide, raw_finding, Finding, Report};
 use crate::skip::for_missing;
@@ -15,12 +15,12 @@ pub fn run(ctx: &Context, input: &Input) -> Outcome {
         Ok(absent) => absent,
         Err(problem) => return Report::error(GATE, problem).into(),
     };
-    let staged = match input::stage(ctx, GATE, input, None) {
+    let staged = match input::stage(ctx, GATE, input, &Wanted::Sources) {
         Ok(staged) => staged,
         Err(problems) => return input::staging_failed(GATE, problems).into(),
     };
     if staged.items().is_empty() {
-        return input::no_input(GATE).into();
+        return noted(input::no_input(GATE), &staged).into();
     }
     let mut missing = match missing_items(ctx, &[Need::Engine("semgrep")]) {
         Ok(missing) => missing,
@@ -86,7 +86,13 @@ pub fn run(ctx: &Context, input: &Input) -> Outcome {
             problems.push(format!("semgrep output is not JSON ({e}); stderr: {stderr}"));
         }
     }
-    decide(GATE, output.exit_code, &ctx.config.exit_codes(GATE), findings, problems).into()
+    noted(decide(GATE, output.exit_code, &ctx.config.exit_codes(GATE), findings, problems), &staged).into()
+}
+
+/// The report with a note for every link semgrep did not read.
+fn noted(mut report: Report, staged: &Staged) -> Report {
+    report.notes.extend_from_slice(staged.notes());
+    report
 }
 
 fn result_finding(result: &Value) -> Finding {

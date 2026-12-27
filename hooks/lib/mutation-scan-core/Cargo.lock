@@ -278,6 +278,7 @@ version = "0.1.0"
 dependencies = [
  "gate-runner-core",
  "regex",
+ "related-tests-core",
  "serde_json",
  "sha2",
  "tree-sitter",

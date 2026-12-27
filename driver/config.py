@@ -42,6 +42,16 @@ def homeValue(section, key):
 		raise ConfigError(f"home.json has no {section}.{key}") from error
 
 
+def gateSandbox():
+	"""The gate_sandbox section as the gates read it (homeconfig.load): with local.json, and the person's home put in."""
+	_configOnPath()
+	import homeconfig  # noqa: PLC0415 - config/ is on the path only from here
+	try:
+		return homeconfig.load("gate_sandbox")
+	except homeconfig.ConfigError as error:
+		raise ConfigError(f"the gate_sandbox settings can't be read: {error}") from error
+
+
 def exitCodeMap(key):
 	"""A driver exit-code map: home.json lists each name's exit code as a list of exactly one integer (the form of the
 	other exit codes, and of the C3 rule's unit-free keys). Returned as {name: integer}; any other shape is a ConfigError."""
@@ -104,10 +114,14 @@ def wheelsEnv():
 
 
 def _wheels():
-	if str(CONFIG_DIR) not in sys.path:
-		sys.path.append(str(CONFIG_DIR))
+	_configOnPath()
 	import wheels  # noqa: PLC0415 - config/ is on the path only from here
 	return wheels
+
+
+def _configOnPath():
+	if str(CONFIG_DIR) not in sys.path:
+		sys.path.append(str(CONFIG_DIR))
 
 
 def driverPins():

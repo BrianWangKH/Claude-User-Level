@@ -20,7 +20,7 @@ Lists, per file, every place that names a settings file, a home path, an environ
                 the settings, as crap-gate's reason_max_chars does)
 - static_value: the same in a markdown frontmatter block (agent and skill frontmatter Claude Code reads)
 Neither counts a line of a mirror block (hooks/lib/mirrors.py: a mod's hand-kept copy of its settings file, which
-a test (not included in the public version) keeps equal).
+a test keeps equal).
 - missing_ref:  a path a home file names does not exist (every referenced path exists, so a rename
                 or move can't leave a dangling reference). Token "line N: <reference> (<form>)". Forms:
   - home path: ~/.claude/<p>, $HOME/.claude/<p>, ${HOME}/.claude/<p> or the literal home directory, in any
@@ -63,7 +63,7 @@ Code is Python (parsed with ast, so comments and docstrings don't count), shell 
 based, comment lines skipped). Entries carry counts, not line numbers, so moving code doesn't churn
 (missing_ref aside: it should be empty, and a finding has to say where it is).
 
-The snapshot (hooks/tests/config-inventory.snapshot.json under --root, not included in the public version) holds the accepted entries: the test
+The snapshot (hooks/tests/config-inventory.snapshot.json under --root) holds the accepted entries: the test
 fails on any entry the snapshot lacks and on any entry that is gone. --write-snapshot rewrites it, and
 refuses to add entries unless --allow-new is given, so shrinking is one command and growing is explicit.
 

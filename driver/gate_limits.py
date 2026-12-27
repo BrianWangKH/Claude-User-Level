@@ -23,6 +23,6 @@ def preexec(then=None):
 	return apply
 
 
-def runGateProcess(argv, cwd, restriction=None, env=None):
-	"""adapter.runGateProcess inside the limits."""
-	return adapter.runGateProcess(argv, cwd, preexec=preexec(restriction), env=env)
+def runGateProcess(argv, cwd, restriction=None, env=None, **start):
+	"""adapter.runGateProcess inside the limits; start: its passFds and onStarted."""
+	return adapter.runGateProcess(argv, cwd, preexec=preexec(restriction), env=env, **start)

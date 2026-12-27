@@ -1,4 +1,4 @@
-# Claude Home
+# Claude-User-Level
 
 **An engineering harness for autonomous development with verifiable outcomes.**
 
@@ -6,7 +6,7 @@ Created and maintained by [BrianWangKH](https://github.com/BrianWangKH) · [MIT 
 
 Agree on the outcome, then leave several topics running. When you return, see which decisions need you, whether the regression test caught the original defect and whether the revision about to merge is the one that passed review.
 
-Claude Home runs planned changes in separate Git worktrees. To reserve a limited inference budget for engineering decisions, a LangGraph driver runs checks, records progress, routes repairs and controls integration. Claude Code is the default. You can also assign QA and development to local models through [OpenCode](docs/customization.md#route-qa-and-development-through-opencode-v2).
+Claude-User-Level runs planned changes in separate Git worktrees. To reserve a limited inference budget for engineering decisions, a LangGraph driver runs checks, records progress, routes repairs and controls integration. Claude Code is the default. You can also assign QA and development to local models through [OpenCode](docs/customization.md#route-qa-and-development-through-opencode-v2).
 
 [Traditional Chinese](README.zh-TW.md) · [First topic](docs/getting-started.md) · [Architecture](ARCHITECTURE.md) · [Design history](docs/evolution.md)
 
@@ -46,7 +46,7 @@ Hot fix trades model cost for fewer handoffs. It retains mutation and independen
 
 After [installation](#installation), open Claude Code in the **main checkout of the project you want to change**. Start with a disposable project or branch and check the integration mode. Local mode can merge automatically. PR mode leaves integration to you.
 
-The driver defaults to Python for coverage, mutation and applicable red checks. [Check your language profile](docs/customization.md#check-the-driver-language) before using another language.
+The driver defaults to Python for coverage, mutation and applicable red checks; a repository chooses another language in its quality-gates file. [Check your language profile](docs/customization.md#check-the-driver-language) before using another language.
 
 In the Claude Code prompt, run `/repo-plan`. Here is a fictional example for a project with an HTTP client. Adapt it to your own code.
 
@@ -85,15 +85,15 @@ If three agents each spend time finding the same fixture, put the answer where t
 
 - Linux or WSL2 with kernel support for Landlock ABI 3 or later and user namespaces
 - For the built-in role adapter and interactive commands, install [Claude Code](https://docs.claude.com/en/docs/claude-code) and sign in. The installer can complete without it. To target another CLI, implement its argument and response handling in a dedicated adapter. See [Driver and role nodes](ARCHITECTURE.md#driver-and-role-nodes).
-- Python 3, [uv](https://docs.astral.sh/uv/), Git, and a Rust toolchain with Cargo
-- bubblewrap (`bwrap`) for sandboxed quality gates
+- Python 3.12 or later, [uv](https://docs.astral.sh/uv/), Git, and a Rust toolchain with Cargo
+- bubblewrap (`bwrap`) 0.8.0 or later, not setuid, for sandboxed quality gates
 - Optional: systemd user session with cgroup v2 for gate resource limits; Go toolchain for Go repositories and automatic installation of Go-based scanners
 
 ## Installation
 
 1. Back up your existing `~/.claude`, then clone this repository as `~/.claude`.
 2. Run `bash ~/.claude/install.sh` to activate the root ignore file and check prerequisites. The default command reports missing items. A new clone needs locally built binaries.
-3. Review `~/.claude/settings.json` for machine-specific sandbox paths, allowed network domains, model, and permission mode.
+3. Review `~/.claude/settings.json` for machine-specific sandbox paths, allowed network domains, model, effort (`effortLevel`, `maxEffortLevel`), and permission mode (`permissions.defaultMode`, `permissions.denyInsteadOfPrompting`).
 4. Put machine-specific overrides in `~/.claude/config/local.json` and personal instructions in `~/.claude/rules/`. The local configuration (not included in the public version) is ignored by Git.
 5. With network access, run `bash ~/.claude/install.sh --install`. It uses Python’s venv and pip to download wheels for offline sessions, fills the uv cache, fetches locked Cargo dependencies and builds missing Rust tools. It installs missing Gitleaks and OSV-Scanner executables using Go, Semgrep Community Edition and GuardDog using uv, and cargo-audit using Cargo. Existing executables and custom scanner locations stay under your control. The installer never runs sudo.
 6. Follow any remaining prerequisite instructions. After a source update, rebuild the local binaries with `python3 ~/.claude/hooks/tools/build-gates.py`.

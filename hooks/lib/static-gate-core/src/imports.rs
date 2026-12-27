@@ -297,7 +297,7 @@ pub fn file_findings(
                     msg.push_str(comment);
                     msg.push_str(" noqa: F401\"");
                 }
-                out.push(Finding::new("unused_import", msg));
+                out.push(Finding::in_file("unused_import", path, Some(line), msg));
             }
         }
     }

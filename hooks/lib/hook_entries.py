@@ -20,7 +20,7 @@ On PreToolUse the first step that denies ends the entry: later steps, and their 
 denied call. A step's `policy`: "guard" (an exception denies the call) or
 "record" (an exception warns the person once and records a hook-failed event; the other steps go on).
 
-`replaces` names the registrations of a recorded baseline (a table the tests check, not included in the public version) that a step
+`replaces` names the registrations of a recorded baseline (a table the tests check) that a step
 or registration took over, REMOVED the ones dropped and why; a test checks that every recorded
 registration is in one of them.
 """

@@ -18,6 +18,8 @@
       "Bash(bash ~/.claude/skills/finish-worktree/finish-worktree.sh *)"
     ],
     "deny": [
+      "Edit(~/go/**)",
+      "Edit(~/.cache/go-build/**)",
       "Edit(~/.cache/uv/**)",
       "Edit(~/.cache/claude-wheels/**)",
       "Edit(~/.cargo/**)",
@@ -49,7 +51,7 @@
       "WebSearch"
     ],
     "defaultMode": "auto",
-    "denyInsteadOfPrompting": true,
+    "denyInsteadOfPrompting": false,
     "disableBypassPermissionsMode": "disable",
     "blockReadsOutsideWorkingDirectories": true,
     "blockWritesOutsideWorkingDirectories": true,
@@ -111,11 +113,10 @@
       "strictAllowlist": false
     },
     "filesystem": {
-      "allowWrite": [
-        "~/go",
-        "~/.cache/go-build"
-      ],
+      "allowWrite": [],
       "denyWrite": [
+        "~/go",
+        "~/.cache/go-build",
         "~/.cache/uv",
         "~/.cache/claude-wheels",
         "~/.cargo",
@@ -150,6 +151,7 @@
         "~/.claude/CLAUDE.md",
         "~/go",
         "~/.cache/go-build",
+        "~/.claude/scripts/go-cache-layer.py",
         "~/.local/bin",
         "~/.cache/uv",
         "~/.cache/claude-wheels",
@@ -165,7 +167,7 @@
     }
   },
   "effortLevel": "medium",
-  "maxEffortLevel": "medium",
+  "maxEffortLevel": "high",
   "autoMode": {
     "hard_deny": [
       "$defaults",

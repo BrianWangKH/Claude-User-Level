@@ -56,7 +56,7 @@ def qaNode(runner, evidenceDir, budgetUsd):
 	"""
 	def promptOf(state):
 		return personDecisionOf(buildPrompt(state["run"], state.get("failed_rounds", 0), state[TEST_PLAN_KEY],
-			state.get(FINDINGS_KEY, ""), project_test_command.testCommandLine(state["cwd"])), state)
+			state.get(FINDINGS_KEY, ""), project_test_command.testCommandLine(state["cwd"], "qa")), state)
 
 	role = roleNode("qa", runner, evidenceDir, budgetUsd, promptOf)
 

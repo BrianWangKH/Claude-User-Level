@@ -9,18 +9,33 @@ use serde_json::Value;
 
 use crate::{dup, shape};
 
+/// One finding. `path` is the changed file it is about, relative to the checkout, so a caller can tell whose file it is;
+/// empty only for a finding about the whole change. `line` is 1-based, None when the finding is about the whole file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Finding {
     pub rule: String,
+    pub path: String,
+    pub line: Option<usize>,
     pub text: String,
 }
 
 impl Finding {
-    pub fn new(rule: impl Into<String>, text: impl Into<String>) -> Self {
+    pub fn in_file(
+        rule: impl Into<String>,
+        path: impl Into<String>,
+        line: Option<usize>,
+        text: impl Into<String>,
+    ) -> Self {
         Self {
             rule: rule.into(),
+            path: path.into(),
+            line,
             text: text.into(),
         }
+    }
+
+    pub fn of_change(rule: impl Into<String>, text: impl Into<String>) -> Self {
+        Self::in_file(rule, "", None, text)
     }
 }
 
@@ -38,8 +53,8 @@ pub struct ChangedFile {
 }
 
 /// What the check analysed in one changed file: its changed lines and the functions the CCN rule read now and on
-/// the base, and the lines its exclusion markers cover (filled by the caller for `--facts` only; empty until then).
-/// Written by `--facts`.
+/// the base, the lines its exclusion markers cover, and whether the repo's guard file names it as test code (the last
+/// two filled by the caller for `--facts` only; empty and false until then). Written by `--facts`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FileFacts {
     pub path: String,
@@ -47,6 +62,7 @@ pub struct FileFacts {
     pub changed_lines: BTreeSet<usize>,
     pub marked_lines: BTreeSet<usize>,
     pub markers: Vec<crate::markers::MarkerOccurrence>,
+    pub guarded: bool,
     pub functions_now: Vec<shape::FunctionFact>,
     pub functions_base: Vec<shape::FunctionFact>,
 }
@@ -164,6 +180,7 @@ pub fn evaluate_shapes_with_reader(
             changed_lines: changed.lines.clone(),
             marked_lines: BTreeSet::new(),
             markers: Vec::new(),
+            guarded: false,
             functions_now: analysis.functions_now,
             functions_base: analysis.functions_base,
         });

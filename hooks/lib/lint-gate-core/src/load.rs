@@ -25,3 +25,22 @@ pub fn section(home: &Path) -> Result<Value, String> {
 pub fn quality(home: &Path) -> Result<Value, String> {
     config_merge::section(home, "quality")
 }
+
+/// The home's `gate_sandbox` section (merged the same way): the shared sandbox the linters run in.
+///
+/// # Errors
+///
+/// The home's config cannot be merged (see `gate_runner_core::config_merge::section`).
+pub fn gate_sandbox(home: &Path) -> Result<Value, String> {
+    config_merge::section(home, "gate_sandbox")
+}
+
+/// The home's `driver` section (merged the same way): the Landlock paths and the Python that sets them. Always read from
+/// the home, also with `--config`.
+///
+/// # Errors
+///
+/// The home's config cannot be merged (see `gate_runner_core::config_merge::section`).
+pub fn driver(home: &Path) -> Result<Value, String> {
+    config_merge::section(home, "driver")
+}

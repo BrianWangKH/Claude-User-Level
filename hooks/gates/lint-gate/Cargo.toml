@@ -27,8 +27,16 @@ name = "real"
 path = "../../tests/lint_gate_real_tests.rs"
 
 [[test]]
+name = "ruff_changed"
+path = "../../tests/lint_gate_ruff_changed_tests.rs"
+
+[[test]]
 name = "own"
 path = "../../tests/lint_gate_own_tests.rs"
+
+[[test]]
+name = "cases"
+path = "../../tests/lint_gate_cases_tests.rs"
 
 [[test]]
 name = "ccn"
@@ -41,3 +49,7 @@ path = "../../tests/lint_gate_markers_tests.rs"
 [[test]]
 name = "nolint"
 path = "../../tests/lint_gate_nolint_tests.rs"
+
+[[test]]
+name = "sandbox"
+path = "../../tests/lint_gate_sandbox_tests.rs"

@@ -177,7 +177,7 @@ fn finding(run: &Run, profile: &Value) -> Finding {
             ", or mark an intended copy with \"{c} {MARKER_TAG} <reason>\""
         ));
     }
-    Finding::new("duplicate_block", text)
+    Finding::in_file("duplicate_block", run.path.as_str(), Some(run.first), text)
 }
 #[derive(Clone, Debug)]
 struct Run {
@@ -222,8 +222,10 @@ pub fn findings(
                     Ok(found) => {
                         nolints.insert(file.path.clone(), found);
                     }
-                    Err(error) => local.push(Finding::new(
+                    Err(error) => local.push(Finding::in_file(
                         "measure",
+                        file.path.as_str(),
+                        None,
                         format!("{}: can't check for //nolint ({error})", file.path),
                     )),
                 }
@@ -239,8 +241,10 @@ pub fn findings(
                 }
                 Err(_) => {
                     if is_changed {
-                        local.push(Finding::new(
+                        local.push(Finding::in_file(
                             "measure",
+                            file.path.as_str(),
+                            None,
                             format!(
                                 "{}: can't check for duplicates (normalization failed)",
                                 file.path
@@ -403,8 +407,10 @@ pub fn findings(
                 if changed.contains(line) {
                     total_fresh += 1;
                     if !valid {
-                        local.push(Finding::new(
+                        local.push(Finding::in_file(
                             "dup_marker",
+                            path.as_str(),
+                            Some(*line),
                             format!("{path}:{line}: dup-ok marker without a reason"),
                         ));
                     }
@@ -414,8 +420,10 @@ pub fn findings(
         for (path, changed) in changed_files {
             for line in nolints.get(path).into_iter().flatten() {
                 if changed.contains(line) {
-                    local.push(Finding::new(
+                    local.push(Finding::in_file(
                         "nolint_ban",
+                        path.as_str(),
+                        Some(*line),
                         format!("{path}:{line}: //nolint comment is banned: it makes golangci-lint skip the code under it, so the gate can't see what it hides; fix the finding instead"),
                     ));
                 }
@@ -430,7 +438,7 @@ pub fn findings(
         .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| RuleError::InvalidConfig("invalid limit marker_new_max".into()))?;
     if total_fresh > maximum {
-        output.push(Finding::new(
+        output.push(Finding::of_change(
             "dup_marker",
             format!("{total_fresh} new dup-ok markers; at most {maximum} per change"),
         ));

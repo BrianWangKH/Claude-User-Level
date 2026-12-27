@@ -33,7 +33,8 @@ import tempfile
 from dataclasses import dataclass, field
 
 from driver import adapter, agent_report, code_reviewer_node, config, flow_judge_node, git, investigator_node, qa_node
-from driver import spec_planner_node, report_json_schema, scripted_model, spec_reviewer_node, topic_tmp, verifier_node
+from driver import spec_planner_node, report_json_schema, scripted_model, spec_reviewer_node, test_broker, topic_tmp
+from driver import verifier_node
 
 
 class RehearsalError(Exception):
@@ -404,22 +405,25 @@ def makeScratchWorktree(root):
 	return worktree
 
 
-def buildRunner(command=None, restrict=None, restrictReadOnly=None, restrictScoped=None):
+def buildRunner(command=None, restrict=None, restrictReadOnly=None, restrictScoped=None, brokerFor=None):
 	"""(RoleRunner, CapturingExecutor) for the rehearsal: the adapter with the model flag, the rules file and the limits.
-	command None = the configured claude; restrict None = no limits (tests only; the rules file then needs TMPDIR from restrict)."""
+	command None = the configured claude; restrict None = no limits (tests only; the rules file then needs TMPDIR from restrict).
+	brokerFor: the test broker of a served role (test_broker.brokerFor in productionRunner; None: no broker)."""
 	cli = RehearsalAdapter(command=command, extraArgs=[config.driverValue("driver_rehearsal_llm_model_flag"),
 		config.driverValue("driver_rehearsal_llm_model")])
 	executor = CapturingExecutor()
 	runner = adapter.RoleRunner(cli, restrict=restrict, executor=executor,
 		timeoutSeconds=config.driverValue("driver_rehearsal_llm_timeout_seconds"), roleTimeouts={},
-		rolePrompt=adapter.rolePromptFile, restrictReadOnly=restrictReadOnly, restrictScoped=restrictScoped)
+		rolePrompt=adapter.rolePromptFile, restrictReadOnly=restrictReadOnly, restrictScoped=restrictScoped,
+		brokerFor=brokerFor)
 	return runner, executor
 
 
 def productionRunner(command=None):
-	"""buildRunner with the limits the flow uses (adapter.productionLimits)."""
+	"""buildRunner with the limits and the test broker the flow uses (adapter.productionLimits, test_broker.brokerFor), so a
+	served role that asks the driver for its tests gets an answer here too."""
 	name = command or config.driverValue("driver_claude_command")
-	return buildRunner(command, **adapter.productionLimits(name))
+	return buildRunner(command, brokerFor=test_broker.brokerFor, **adapter.productionLimits(name))
 
 
 class Rehearsal:

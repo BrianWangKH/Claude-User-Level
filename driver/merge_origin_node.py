@@ -27,7 +27,7 @@ import pathlib
 import subprocess
 from typing import NamedTuple
 
-from driver import commit_node, config, git, role_guard
+from driver import commit_node, config, git, path_rules, role_guard
 from driver.merge_conflicts import conflictedPaths, markedPaths, mergeInProgress
 
 MERGED = "merged"
@@ -58,11 +58,8 @@ def targetFromRecord(text):
 
 def readTarget(cwd):
 	"""The target branch the topic recorded at creation, or None when the record is missing or unreadable."""
-	try:
-		with open(os.path.join(cwd, config.driverValue("driver_merge_origin_target_record")), encoding="utf-8") as handle:
-			return targetFromRecord(handle.read())
-	except OSError:
-		return None
+	text = git.readTargetRecord(cwd)
+	return None if text is None else targetFromRecord(text)
 
 
 def dirtyPaths(statusText):
@@ -70,7 +67,7 @@ def dirtyPaths(statusText):
 	state (driver_merge_origin_ignored_dirty_patterns)."""
 	ignored = config.driverValue("driver_merge_origin_ignored_dirty_patterns")
 	return [path for path in commit_node.statusPaths(statusText)
-		if not any(git.pathMatches(path, pattern) for pattern in ignored)]
+		if not path_rules.matchesAny(path, ignored)]
 
 
 def baseRefScriptPath():
@@ -89,8 +86,8 @@ def defaultBaseRef(cwd):
 	try:
 		# nosemgrep: dangerous-subprocess-use-audit — runs the configured repository helper as a script path without shell interpolation.
 		done = subprocess.run([shell, path], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-			errors="replace", timeout=timeout, check=False)
-	except (OSError, subprocess.SubprocessError) as error:
+			errors="replace", timeout=timeout, check=False, env={**os.environ, **git.programEnv(cwd)})
+	except (git.GitError, OSError, subprocess.SubprocessError) as error:
 		raise BaseRefError(f"merge-origin: cannot run {path}: {error}")
 	stderr = done.stderr.strip() or "no stderr"
 	if done.returncode != 0:
@@ -229,7 +226,7 @@ def routeConflicts(files, guardPatterns, projectPatterns):
 	for path in files:
 		if role_guard.matchesAny(path, projectPatterns):
 			decision.append(path)
-		elif any(git.pathMatches(path, pattern) for pattern in guardPatterns):
+		elif path_rules.matchesAny(path, guardPatterns):
 			qa.append(path)
 		else:
 			developer.append(path)
@@ -279,7 +276,7 @@ def makeConflictRouteNode(baseRef=None):
 def completeMerge(cwd, paths, runner=git.git):
 	"""Finishes the merge that the conflict left in progress, once the roles resolved the conflicted paths. Nothing is
 	committed unless every check holds: a merge is in progress, paths are named, no named file holds a conflict marker,
-	and after the named paths are staged no unmerged entry remains. The commit uses the merge's own message (MERGE_MSG).
+	and after the named paths are staged no unmerged entry and no gitlink that neither side has remains. The commit uses the merge's own message (MERGE_MSG).
 	Any failure is an error and leaves the merge in progress, so the roles can resolve it again; nothing is aborted here."""
 	gitError = config.driverValue("driver_git_error_reason")
 	unresolved = config.driverValue("driver_merge_conflict_unresolved_reason")
@@ -299,6 +296,7 @@ def completeMerge(cwd, paths, runner=git.git):
 		left = conflictedPaths(cwd, runner)
 		if left:
 			return MergeResult(ERROR, "", f"{unresolved}: {', '.join(left)}")
+		git.refuseNewGitlinks(cwd, runner, ("HEAD", "MERGE_HEAD"))
 		author = config.driverValue("driver_commit_author_name")
 		email = config.driverValue("driver_commit_author_email")
 		runner(cwd, "-c", f"user.name={author}", "-c", f"user.email={email}", "-c", "commit.gpgsign=false",

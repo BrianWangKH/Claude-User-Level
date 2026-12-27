@@ -23,12 +23,13 @@ head` or `git show HEAD:.../new-worktree.sh` pass; `cat new-worktree.sh | bash`,
 (its --pre runs a program) and anything unparsable are denied. The list is part of this deny rule, not a tunable
 value: a longer list could reopen the hole, so it lives here, not in config.
 
-Reads: the hook input (tool_name, command); CLAUDE_PROJECT_DIR. The 120 s timeout is a constant in code, as in
-finish_worktree.py.
+Reads: the hook input (tool_name, command); CLAUDE_PROJECT_DIR; the run's time limit, home.json
+hooks.worktree_script_timeout_seconds (hookio.setting; as in finish_worktree.py and pr_conflict.py).
 Writes: nothing itself (the script creates the branch, the worktree and its cost-history copy).
 Output: check(data) returns the PreToolUse deny, or None for any call that doesn't name the script and for a
 command that only names it.
-Fails: closed — an error of the step itself (or a timeout) still denies the call, with the error. Let through,
+Fails: closed — an error of the step itself (a time limit that can't be read included, or a timeout) still denies
+the call, with the error. Let through,
 the command would run in the sandbox, where `git worktree add -b` creates the branch and then fails on
 .git/worktrees: an empty branch that makes the next real run refuse.
 Kind: flow — creates a topic's branch and worktree in place of the sandboxed session
@@ -54,7 +55,7 @@ COMMAND = re.compile(
 )
 # Outside the sandbox no repo hook or fsmonitor program runs with the script's git commands.
 SAFE_GIT = {"core.hooksPath": "/dev/null", "core.fsmonitor": "false"}
-TIMEOUT_SECONDS = 120
+TIMEOUT_KEY = "worktree_script_timeout_seconds"  # hooks section: how long the script may run
 SCRIPT_NAME = "new-worktree.sh"
 EXACT_FORM = f"bash {SCRIPT_AT_HOME} <feature|fix|plannedfix|hotfix>/<scope>/<topic> [<target>]"
 # Commands that only read or name a file and never run it (module doc); git only with these subcommands, and only
@@ -154,12 +155,13 @@ def nearMiss():
 
 def create(data, branch, target=None):
 	root = hookio.Hook(data).root()
+	timeout = hookio.setting(TIMEOUT_KEY)
 	try:
 		# nosemgrep: dangerous-subprocess-use-audit — SCRIPT is fixed; validated branch/target values are argv, never shell text.
 		result = subprocess.run(["bash", SCRIPT, branch] + ([target] if target else []), cwd=root, env=gitEnv(), capture_output=True, text=True,
-			timeout=TIMEOUT_SECONDS)
+			timeout=timeout)
 	except subprocess.TimeoutExpired:
-		return deny(f"ran new-worktree.sh outside the sandbox and stopped it after {TIMEOUT_SECONDS}s; check "
+		return deny(f"ran new-worktree.sh outside the sandbox and stopped it after {timeout}s; check "
 			f"`git worktree list` and `git branch --list {branch}`. {AGAIN}")
 	output = (result.stdout + result.stderr).strip()
 	return deny(f"ran this command outside the sandbox (exit {result.returncode}); this is its result:\n{output}\n"

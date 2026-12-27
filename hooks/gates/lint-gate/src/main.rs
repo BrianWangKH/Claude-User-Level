@@ -1,16 +1,23 @@
 //! `lint-gate`: runs one linter per subcommand and prints one JSON report on stdout.
 //! Exit code: 0 pass, 1 block, 2 error, 3 skipped (the tool is not installed or its environment is missing: nothing was
-//! checked, and the report's warnings say what). Config: `--config <file>` (a JSON file with a `lint_gate` section),
-//! else the home it runs from: the home of an installed executable (`<home>/hooks/bin/lint-gate`, which must hold
-//! `config/home.json`), or the source tree's `config/home.json` when run from the source.
+//! checked, and the report's warnings say what). Config: `--config <file>` (a JSON file with a `lint_gate` section
+//! and optionally a `gate_sandbox` section), else the home it runs from: the home of an installed executable
+//! (`<home>/hooks/bin/lint-gate`, which must hold `config/home.json`), or the source tree's `config/home.json` when run
+//! from the source.
+//! `ruff` reports only the findings the change brings, judged against the diff base `own` uses (`lint_gate_core::ruff`).
+//! Every linter runs in the gate sandbox (`lint_gate_core::sandbox`); no option turns it off. `--git-dir <dir>` lets it read
+//! a git directory of the checkout (a linked worktree's lies outside it); the gate never follows the checkout's own `.git`
+//! file, which the checked code could have written.
 
 use gate_runner_core::home::home_root;
 use gate_runner_core::report::Report;
 use gate_runner_core::runner::ProcessRunner;
 use lint_gate_core::config::Config;
+use lint_gate_core::sandbox::Sandbox;
 use lint_gate_core::skip::repo_root;
 use lint_gate_core::{biome, clippy, golangci, load, own, plain_paths, pyright, ruff, tsc, Context, Outcome};
 use serde_json::Value;
+use static_gate_core::cases;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,9 +25,13 @@ use std::process::ExitCode;
 
 const NAME: &str = "lint-gate";
 const SECTION: &str = "lint_gate";
+const SANDBOX_SECTION: &str = "gate_sandbox";
 const OWN: &str = "own";
-const USAGE: &str = "usage: lint-gate [--config <file>] (ruff|pyright|biome|tsc) --target <path>... | \
-clippy --manifest <Cargo.toml> | golangci-lint --manifest <go.mod> | own --repo <dir> [--facts <file>]";
+const CASES: &str = "cases";
+const GIT_DIR_OPTION: &str = "--git-dir";
+const USAGE: &str = "usage: lint-gate [--config <file>] (ruff|pyright|biome|tsc) --target <path>... [--git-dir <dir>]... | \
+(clippy --manifest <Cargo.toml> | golangci-lint --manifest <go.mod>) [--git-dir <dir>]... | own --repo <dir> [--facts <file>] | \
+cases --case-names <regex> [--group-names <regex>] --target <file>...";
 
 enum Call {
     Ruff { targets: Vec<PathBuf> },
@@ -34,11 +45,48 @@ enum Call {
 fn main() -> ExitCode {
     // nosemgrep: args — the CLI intentionally parses argv; it is not used to make a security decision.
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|sub| sub == CASES) {
+        return print_cases(&args[1..]);
+    }
     let outcome = execute(&args);
     println!("{}", outcome.to_json());
     // The codes are 0 (pass), 1 (block), 2 (error) and the configured skip code; anything outside a byte is an error (2),
     // never a silent wrap.
     ExitCode::from(u8::try_from(outcome.exit_code()).unwrap_or(2))
+}
+
+/// `cases`: the test cases of the files (`static_gate_core::cases`) as JSON with exit 0, else an error report with exit 2. It
+/// checks nothing and starts no tool, so it needs no config and no sandbox.
+fn print_cases(options: &[String]) -> ExitCode {
+    match parse_cases(options).and_then(|(files, names, groups)| cases::of_files(&files, &names, groups.as_deref())) {
+        Ok(found) => {
+            println!("{found}");
+            ExitCode::SUCCESS
+        }
+        Err(problem) => {
+            println!("{}", Report::error(CASES, problem).to_json());
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn parse_cases(options: &[String]) -> Result<(Vec<String>, String, Option<String>), String> {
+    let (mut files, mut case_names, mut group_names) = (Vec::new(), None, None);
+    for pair in options.chunks(2) {
+        let [key, value] = pair else {
+            return Err(format!("{} needs a value\n{USAGE}", pair[0]));
+        };
+        match key.as_str() {
+            "--target" => files.push(value.clone()),
+            "--case-names" => case_names = Some(value.clone()),
+            "--group-names" => group_names = Some(value.clone()),
+            other => return Err(format!("cases does not take {other}\n{USAGE}")),
+        }
+    }
+    match case_names {
+        Some(names) if !files.is_empty() => Ok((files, names, group_names)),
+        _ => Err(format!("cases needs --case-names and at least one --target\n{USAGE}")),
+    }
 }
 
 fn execute(args: &[String]) -> Outcome {
@@ -52,23 +100,11 @@ fn execute(args: &[String]) -> Outcome {
     if sub == OWN {
         return execute_own(config_file.as_deref(), options).into();
     }
-    let call = match parse_call(sub, options) {
-        Ok(call) => call,
+    let (call, git_dirs) = match parse_call(sub, options) {
+        Ok(parsed) => parsed,
         Err(problem) => return Report::error(sub, problem).into(),
     };
-    let home = match home_root(NAME, env!("CARGO_MANIFEST_DIR")) {
-        Ok(home) => home,
-        Err(problem) => return Report::error(sub, problem).into(),
-    };
-    let section = match load_section(config_file.as_deref(), &home) {
-        Ok(section) => section,
-        Err(problem) => return Report::error(sub, problem).into(),
-    };
-    let quality = match load::quality(&home) {
-        Ok(quality) => quality,
-        Err(problem) => return Report::error(sub, problem).into(),
-    };
-    let config = match Config::from_section(&section, &quality, &home) {
+    let config = match load_config(config_file.as_deref(), git_dirs) {
         Ok(config) => config,
         Err(problem) => return Report::error(sub, problem).into(),
     };
@@ -82,7 +118,8 @@ fn execute(args: &[String]) -> Outcome {
     let runner = ProcessRunner;
     let ctx = Context { config: &config, runner: &runner, repo: &root, python_env_active };
     match call {
-        Call::Ruff { targets } => ruff::run(&ctx, &targets),
+        // Only the findings the change brings, against the own check's diff base (lint_gate_core::ruff module doc).
+        Call::Ruff { targets } => ruff::run_changed(&ctx, &targets),
         Call::Pyright { targets } => pyright::run(&ctx, &targets),
         Call::Biome { targets } => biome::run(&ctx, &targets),
         Call::Tsc { targets } => tsc::run(&ctx, &targets),
@@ -155,28 +192,29 @@ fn split_config(args: &[String]) -> Result<(Option<String>, Vec<String>), String
     Ok((config, rest))
 }
 
-fn parse_call(sub: &str, options: &[String]) -> Result<Call, String> {
-    let allowed: &[&str] = match sub {
-        "ruff" | "pyright" | "biome" | "tsc" => &["--target"],
-        "clippy" | "golangci-lint" => &["--manifest"],
+/// The call and the git directories it may read.
+fn parse_call(sub: &str, options: &[String]) -> Result<(Call, Vec<PathBuf>), String> {
+    let subject = match sub {
+        "ruff" | "pyright" | "biome" | "tsc" => "--target",
+        "clippy" | "golangci-lint" => "--manifest",
         other => return Err(format!("unknown gate {other:?}\n{USAGE}")),
     };
-    let mut values: Vec<(String, String)> = Vec::new();
+    let (mut all, mut git_dirs) = (Vec::new(), Vec::new());
     let mut i = 0;
     while i < options.len() {
         let key = options[i].as_str();
-        if !allowed.contains(&key) {
-            return Err(format!("{sub} does not take {key}\n{USAGE}"));
-        }
-        let value = options.get(i + 1).ok_or_else(|| format!("{key} needs a value"))?;
-        values.push((key.to_string(), value.clone()));
+        let list = match key {
+            GIT_DIR_OPTION => &mut git_dirs,
+            _ if key == subject => &mut all,
+            _ => return Err(format!("{sub} does not take {key}\n{USAGE}")),
+        };
+        list.push(PathBuf::from(options.get(i + 1).ok_or_else(|| format!("{key} needs a value"))?));
         i += 2;
     }
-    let all: Vec<PathBuf> = values
-        .iter()
-        .filter(|(k, _)| k == "--target" || k == "--manifest")
-        .map(|(_, v)| PathBuf::from(v))
-        .collect();
+    Ok((call_of(sub, all)?, git_dirs))
+}
+
+fn call_of(sub: &str, all: Vec<PathBuf>) -> Result<Call, String> {
     if matches!(sub, "ruff" | "pyright" | "biome" | "tsc") {
         if all.is_empty() {
             return Err(format!("{sub} needs at least one --target\n{USAGE}"));
@@ -197,19 +235,25 @@ fn parse_call(sub: &str, options: &[String]) -> Result<Call, String> {
     Ok(Call::Clippy { manifest: all[0].clone() })
 }
 
-/// The `lint_gate` section: from `--config <file>` (its `lint_gate` key), else the home's config through
-/// `lint_gate_core::load` (config/home.json merged with config/local.json, as security-gate does).
-fn load_section(config_file: Option<&str>, home: &Path) -> Result<Value, String> {
-    match config_file {
-        Some(file) => {
-            let path = Path::new(file);
-            let all = read_json(path)?;
-            all.get(SECTION)
-                .cloned()
-                .ok_or_else(|| format!("{} has no {SECTION} section", path.display()))
-        }
-        None => load::section(home),
-    }
+/// The config of a linter run, with the sandbox always on. `--config <file>` gives the `lint_gate` section and, when it has
+/// one, the `gate_sandbox` section; everything else comes from the home's config (`lint_gate_core::load`: config/home.json
+/// merged with config/local.json, as security-gate does).
+fn load_config(config_file: Option<&str>, git_dirs: Vec<PathBuf>) -> Result<Config, String> {
+    let home = home_root(NAME, env!("CARGO_MANIFEST_DIR"))?;
+    let (section, gate_sandbox) = load_sections(config_file, &home)?;
+    let sandbox = Sandbox::from_sections(&gate_sandbox, &load::driver(&home)?, &home, git_dirs)?;
+    Ok(sandbox.around(Config::from_section(&section, &load::quality(&home)?, &home)?))
+}
+
+/// The `lint_gate` and the `gate_sandbox` section.
+fn load_sections(config_file: Option<&str>, home: &Path) -> Result<(Value, Value), String> {
+    let Some(file) = config_file else {
+        return Ok((load::section(home)?, load::gate_sandbox(home)?));
+    };
+    let all = read_json(Path::new(file))?;
+    let section = all.get(SECTION).cloned().ok_or_else(|| format!("{file} has no {SECTION} section"))?;
+    let gate_sandbox = all.get(SANDBOX_SECTION).cloned().map_or_else(|| load::gate_sandbox(home), Ok)?;
+    Ok((section, gate_sandbox))
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {

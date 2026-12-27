@@ -6,16 +6,17 @@ flag lists live in `config/home.json` (`lint_gate`): `clippy_flags`, `pyright_fl
 `golangci_flags`. The cognitive-complexity limit is one value there too: `cognitive_complexity_max` (15), used by clippy,
 biome and golangci-lint. The rule files in this directory: `ruff.toml`, `pyrightconfig.json`, `biome.json`, `golangci.yml`
 and `clippy.toml.template`. Four of them are templates, each holding quoted placeholders where a limit goes: `ruff.toml`
-`"__PARAMS_MAX__"`; `clippy.toml.template` `"__COGNITIVE_COMPLEXITY_MAX__"`, `"__FUNCTION_LINES_MAX__"`, `"__PARAMS_MAX__"`,
+`"__PARAMS_MAX__"` and `"__LINE_LENGTH_MAX__"`; `clippy.toml.template` `"__COGNITIVE_COMPLEXITY_MAX__"`, `"__FUNCTION_LINES_MAX__"`, `"__PARAMS_MAX__"`,
 `"__NESTING_MAX__"`; `biome.json` and `golangci.yml` `"__COGNITIVE_COMPLEXITY_MAX__"`. Every run renders a copy with the
 configured numbers into its scratch directory and passes that copy to the tool. `render_rule` (lint-gate-core) refuses a
 template that does not hold each placeholder its rule takes exactly once quoted, and one that holds a placeholder its rule
 does not take. The E, W, F, B, SIM and UP selection is the plan's list (quality-gates Decision 6).
 
 Where the numbers come from (one copy each): `lint_gate.cognitive_complexity_max` (15) for the cognitive limit;
-`quality.function_lines_max` (50), `quality.params_max` (6) and `quality.nesting_max` (4) from the home's `quality` section,
-read by the lint gate through the config loader (`load::quality`). The lint-gate own check reads the same keys.
-`nesting_max` is the value the retired static gate used.
+`quality.function_lines_max` (50), `quality.params_max` (6), `quality.nesting_max` (4) and `quality.line_length_max` (120)
+from the home's `quality` section, read by the lint gate through the config loader (`load::quality`). The lint-gate own
+check reads the first three. `nesting_max` is the value the retired static gate used; `line_length_max` is the line length
+of the home's own ruff style (`hooks/ruff.toml`).
 
 ## The four rules, per language
 
@@ -93,6 +94,8 @@ Differences from the retired static gate (stricter or differently counted, never
 | PLR0913 | exists, stable; **on** with `lint.pylint.max-args` = params_max | `ruff rule PLR0913`; probe (ruff 0.17.6, scratch dir): max-args 6 flags a 7-parameter function and a method with self and 6 parameters (7 > 6), not a 6-parameter function |
 | F401 | exists; in select F, so on | `ruff rule F401` |
 | PLR0915 | exists, stable (counts statements, not lines) | `ruff rule PLR0915` |
+| W191 (ignore) | exists (pycodestyle, tab-indentation); **off**: the home's Python is tab-indented (`hooks/RULES.md` H2, checked by `conformance.py`). E101 (mixed spaces and tabs) stays on | `ruff rule W191`; probe (ruff 0.17.6, scratch dir): a tab-indented body gives no finding with W191 ignored |
+| E501 | exists, stable; **on** (in select E) with `lint.pycodestyle.max-line-length` = `quality.line_length_max` (120). A tab counts as 4 columns (ruff's default `indent-width`). The same lint setting is the limit SIM108 keeps its one-line suggestion under: probe (scratch dir), an if/else whose ternary is 108 columns is no SIM108 at the default 88 and is one at 120, the same with `line-length` or `lint.pycodestyle.max-line-length` | `ruff rule E501`; probe (ruff 0.17.6, scratch dir): a tab and 121 characters is `Line too long (125 > 120)`; real_ruff_takes_tabs_and_flags_only_lines_over_line_length_max (120 columns pass, 121 block) |
 | PLR1702 | exists, **preview-only**: `ruff rule PLR1702` says `--preview` is required. Probe: `select = ["PLR1702"]` without preview prints `Selection PLR1702 has no effect because preview is not enabled` and flags nothing. Not used: `--preview` would also switch the preview behaviour of the other selected rules (E, W, B, SIM, UP) | `ruff rule PLR1702`, probe in scratch dir |
 
 Pins in the gate's ruff run, measured by real tests in `tests/lint_gate_real_tests.rs`:
@@ -100,6 +103,33 @@ Pins in the gate's ruff run, measured by real tests in `tests/lint_gate_real_tes
 - `--config <ruff.toml>` is the only config: a `ruff.toml` and a `pyproject.toml` with ignores in the checked
   directory do not loosen it (real_ruff_target_config_cannot_loosen_the_rules).
 - `--no-cache`: no `.ruff_cache` is written into the checked tree.
+
+## ruff: only the findings a change brings
+
+`lint-gate ruff` (`lint-gate-core` `ruff.rs` `run_changed`, the one implementation every caller of the subcommand gets: the
+driver's static gate and the `lint_gate.py` hook both run it through `driver/static_gate.py` `scanNative`) judges the change,
+not the history of the files it touches, as CCN judges a new or changed function:
+
+- The base is the own check's diff base: the flow mode and the target record (`static-gate-core` `gate/baseline.rs`
+  `change_base`, which calls the own check's `flow_mode` and `diff_base`).
+- A finding on a line the change added or edited blocks (`git diff -U0 -M <base>`, the own check's changed lines), so an old
+  long line that is edited and still too long blocks.
+- Every finding in a file the base does not have (added, untracked, or no regular file there) blocks.
+- A finding on a line the change left alone blocks unless the base version of the file (its rename source for a renamed
+  file) has the same finding at the line it was: the same rule and message, a `line <n>` the message names mapped onto the
+  base too (F811 names the line it redefines). The base versions are linted with the same rendered rule file, from copies
+  under the same names in a scratch directory. So an import the change left unused, a name it made a redefinition or an
+  import it moved below code (E402) blocks; one the base already had does not. Each base finding answers for one current
+  finding.
+- A pass that left findings out says how many in its `notes`.
+- With findings, a diff base that can't be found (also in origin mode, where the own check has nothing to check), a base
+  version that can't be read and a base run that fails are each an error, never a pass. A run with no finding passes
+  whatever the base: nothing is left to compare.
+
+Tests: `tests/lint_gate_ruff_changed_tests.rs` (the CLI with a stand-in ruff in fixture checkouts),
+`static-gate-core` `gate/baseline_tests.rs` (line map, base versions, renames, no base),
+`real_ruff_judges_the_change_and_not_the_history_of_the_file` (real ruff), and in the driver suite
+`driver/tests/test_static_gate_ruff_base.py` (not included in the public export; the driver's call of the built binary).
 
 ## pyright (pyrightconfig.json)
 
@@ -221,3 +251,5 @@ Pins in the gate's clippy run, measured by real tests:
 The static-gate-core evaluation merges the checked repo's `.claude/quality-gates.json` `limits` over the home's `quality`
 section (`gate/evaluate.rs`). So a repo's own base config can raise `function_lines_max`, `params_max`, `nesting_max` or
 `ccn_max` for the own check. This is the existing mechanism for `ccn_max`; the three new keys inherit it. Not changed here.
+The native linters read the home's `quality` section only, so a repo's `limits` do not reach their rendered rule files:
+`line_length_max` is read like `params_max`, from the home alone.

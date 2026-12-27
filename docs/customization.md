@@ -1,4 +1,4 @@
-# Adapt Claude Home to a project
+# Adapt Claude-User-Level to a project
 
 Keep reusable engineering practices in the home. Put facts that can change between repositories beside the project they describe.
 
@@ -13,11 +13,90 @@ Keep reusable engineering practices in the home. Put facts that can change betwe
 
 ## Check the driver language
 
-The four standalone workflows and the Features inside an Epic read `driver.driver_minor_fix_coverage_language` from [home defaults](../config/home.json). Despite its name, the setting selects the language for coverage, mutation and applicable red checks. It defaults to `python`. The home defines Python, Go and Rust profiles.
+A repository chooses the language of its runs in its own `.claude/quality-gates.json`:
 
-The [driver reader](../driver/config.py) takes this value directly from home.json. A machine-local override does not change it. The [run entry](../driver/minor_fix_run.py) rejects an unknown profile. A recognized name alone does not establish that the commands exercise your project.
+```json
+{"language": "typescript"}
+```
 
-For a mixed-language change, compare the selected profile with the files under review. Check the actual test command, measured files and mutation report for each language you expect to cover. Arrange separate checks for gaps. The driver selects one profile here, even if other gates recognize more languages.
+The choice applies to coverage, CRAP, mutation and the red check, in the four standalone workflows and in the Features inside an Epic. The driver reads it at the topic's base commit, so a branch cannot change its own check; a new choice counts once it is merged. A repository that chooses nothing gets `driver.driver_minor_fix_coverage_language` from [home defaults](../config/home.json), which is `python`. The driver takes that value directly from home.json, so a machine-local override does not change it.
+
+The home has complete profiles for `python`, `go` and `typescript` (Jest, also for JavaScript). The `typescript` profile counts only in a repository that chooses it as above, for the commit gates too. Without that line, `.ts` and `.js` files are not measured, and an entry under `languages.typescript` stands alone. Install the project's packages in the main checkout: the gates copy `node_modules` from there, and a missing Jest is an error that says so. A branch must not commit its own `node_modules`: that is an error too. Packages in a directory of another name need that name in `driver.driver_package_dir_names` of the home's config. Rust has no test commands or red-check settings: see [Add a language](#add-a-language).
+
+The settings are the home profile with the repository's `languages.<name>` entry over it, key by key. To adjust one, name it there. A recognized name alone does not establish that the commands exercise your project.
+
+For a mixed-language change, compare the selected profile with the files under review. Check the actual test command, measured files and mutation report for each language you expect to cover. Arrange separate checks for gaps. The driver runs one language per repository, even if other gates recognize more languages.
+
+## Add a language
+
+The red check asks two questions: which test cases did QA change, and do they fail on the base commit? A language answers with two commands in the repository's settings. No driver change is needed. This example adds Node's own test runner.
+
+1. Write a lister: a program that gets test files as arguments and prints their test cases. Keep it outside the test paths, where a topic can change it. `scripts/list-tests.js`:
+
+```js
+const fs = require('node:fs');
+
+const cases = process.argv.slice(2).flatMap((file) => {
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const starts = lines.flatMap((line, at) => {
+    const found = /^\s*(?:test|it)\((['"`])(.+?)\1/.exec(line);
+    return found ? [{ title: found[2], first: at + 1 }] : [];
+  });
+  return starts.map(({ title, first }, at) => {
+    const last = at + 1 < starts.length ? starts[at + 1].first - 1 : lines.length;
+    return { file, title, lines: [[first, last]] };
+  });
+});
+console.log(JSON.stringify({ cases }));
+```
+
+It prints one JSON object and exits with 0:
+
+```json
+{"cases": [{"file": "tests/a.test.js", "groups": ["sum"], "title": "adds", "lines": [[3, 5]]}]}
+```
+
+- `file`: the path as it was given.
+- `title`: the name the test report uses. A part only a run knows is written `${...}` and fits any text; `%s` and `$name` do too.
+- `groups` (optional): the names of the enclosing groups, outermost first, as the report has them. Two cases with the same groups and title in one file are an error once one of them is changed.
+- `lines`: the first and last line of each part of the case, from 1. A changed line inside selects the case, so a table of test data belongs to it. Too many lines only select more cases. Too few miss a change.
+
+2. Add the settings to `.claude/quality-gates.json`:
+
+```json
+{
+  "language": "node-test",
+  "languages": {"node-test": {
+    "extensions": [".js"],
+    "test": ["{node}", "--test"],
+    "failed_exit_codes": [1],
+    "red_check_list_command": ["{node}", "scripts/list-tests.js", "{files}"],
+    "red_check_command": ["{node}", "--test", "--test-reporter=junit", "--test-reporter-destination={report}", "{file}"],
+    "red_check_report": "junit",
+    "red_check_assertion_pattern": "AssertionError \\[ERR_ASSERTION\\]"
+  }}
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `extensions` | The file names of the language's tests end with one of these. |
+| `failed_exit_codes` | The exit codes of a run with failed tests. Any other than these and 0 is an error. |
+| `red_check_list_command` | The lister. `{files}` becomes one argument for each file. |
+| `red_check_command` | Runs the tests of one file and writes the report. It fills `{file}`, `{directory}` (of the file), `{names}` (the changed cases' titles, joined by a vertical bar) and `{report}`. |
+| `red_check_report` | What the command writes: `junit` (JUnit XML, the enclosing `testsuite` names are the groups), `jest` (the JSON of Jest or Vitest) or `go` (`go test -json` on standard output). The `python` profile's value `pytest` names the home's own pytest check and can't be chosen for another language. |
+| `red_check_assertion_pattern` | A Python regular expression that the text of a failed assertion matches. Any other failure is an error, because a broken test proves nothing. |
+
+For TypeScript, JavaScript and Go the home needs no lister: `red_check_case_names` and `red_check_group_names` are regular expressions for the names of the calls or functions that make a test case and a group. A repository that gives `it` another name (`const itOnLinux = ...`) adds that name to `red_check_case_names`. A lister replaces both. In Go, name the function that runs a testify suite `X` `TestX`: under another name, a changed method of the suite is missing from the report.
+
+3. Name the programs. `{node}` is a tool of `toolchains.tools` in the home's config. Add another one to `config/local.json`: `{"toolchains": {"tools": {"ruby": "ruby"}}}`. The gate sandbox hides the home directory, so a program installed there (nvm, rbenv) fails: use one installed for the whole system. Directories of installed packages go into `package_dirs`, as in the `typescript` profile.
+4. Run both commands by hand on one test file, then merge the settings and the lister. The driver reads the settings at the topic's base commit, so they count from the next topic on.
+
+Both commands run in the gate sandbox, without network, in a copy of the base commit with the topic's test files. The repository cannot loosen that sandbox. A program that is not on the machine skips the check with a warning. A command that fails, wrong output and a changed case that is missing from the report are errors that stop the run. A language with neither a lister nor a home grammar skips the check with a warning.
+
+A test that passes on the base commit needs no more settings: the driver runs the code reviewer's mutants for it with the same two commands ([Tests that pass before the change](quality.md#tests-that-pass-before-the-change)).
+
+This is the red check alone. Coverage, CRAP and mutation have their own keys in the same entry. The comment in the [quality-gates template](../templates/quality-gates.json) explains them.
 
 ## Give each role the facts it needs
 
@@ -43,7 +122,9 @@ For a new instruction, try giving a fresh session the original task without repe
 
 ## Model allocation
 
-The default planner and hot fix worker use Opus. Spec review, code review and flow judgment use Sonnet. QA, development and verification start with Haiku. In split implementation, a role returned for repair can move to Sonnet independently of its partner. A routine handoff does not imply escalation.
+The default planner and hot fix worker use Opus. Spec review, code review and flow judgment use Sonnet. QA, development and verification start with Haiku. In split implementation, a role returned for repair can move to Sonnet (`driver_repair_model`) independently of its partner. A routine handoff does not imply escalation.
+
+Epic planning uses Opus for the Epic PM and Sonnet for the Epic reviewer. A spec planner that plans a task the Epic approved runs on Sonnet (`driver_epic_spec_model`), because the Epic plan has already settled the task's scope. The investigator, a read-only role the main session dispatches to answer one question about the code, uses Haiku.
 
 Inspect [role definitions](../agents/), [budget handling](../driver/budgets.py) and the [adapter](../driver/adapter.py) together. The run records budget inputs at startup. Changing a default mid-run is an unreliable way to change an existing run's limits.
 
@@ -68,7 +149,7 @@ A different CLI needs an adapter for invocation, reports and permission enforcem
 
 ## Route QA and development through OpenCode V2
 
-Claude remains the default. For an opt-in Linux builder, install the native OpenCode V2 executable. The sandbox mounts that file alone, so a package manager shim that needs other files will fail. Use bubblewrap with user namespaces, Landlock ABI 3 or newer, system Python 3 and libseccomp.so.2. The driver refuses to run the builder if isolation fails.
+Claude remains the default. For an opt-in Linux builder, install the native OpenCode V2 executable. The sandbox mounts that file alone, so a package manager shim that needs other files will fail. Use bubblewrap with user namespaces, Landlock ABI 3 or newer, system Python 3 and the built `coverage-gate` binary, which adds the seccomp filter (`python3 ~/.claude/hooks/tools/build-gates.py coverage-gate`). The driver refuses to run the builder if isolation fails.
 
 Add the following entries to the existing `driver` object in your private `config/local.json`. Preserve unrelated settings. The runtime catalog replaces the default catalog as a unit. This example runs QA against an unauthenticated local service and sends developer work to a company gateway. Replace the paths, endpoints, model IDs and limits with values from your deployment.
 

@@ -18,6 +18,6 @@ bash ~/.claude/scripts/pr-conflict.sh <topic>
   - **Continue** with `wt resume <topic>` so the LangGraph driver resumes the existing run. If there is no run, direct the user to open the topic's worktree and use `/feature-flow <topic> merge`.
 
   The worktree's `plans/<topic>.md` remains the source for decisions and scope; add merge findings there if the plan requires it.
-- When the run ends or stops, read its state with `python3 ~/.claude/driver/minor_fix_run.py status --topic <topic>` and act on it. `waiting`: bring the decision to the user, record it in the worktree plan, then use `wt resume <topic> <decision>`. `stopped`: resume only after its recorded blocker is resolved. `done` → the push command; the PR updates itself.
+- When the run ends or stops, read its state with `python3 ~/.claude/driver/minor_fix_run.py status --topic <topic>` and act on it. `waiting`: bring the decision to the user, record it in the worktree plan, then use `wt resume <topic> <decision>` (a stop caused by a gate error takes only the answers its status lists). `stopped`: resume only after its recorded blocker is resolved. `done` → the push command; the PR updates itself.
 
 The worktree session never fetches; the merge uses the `origin/<default>` this fetch brought in (worktrees share the repo's refs).

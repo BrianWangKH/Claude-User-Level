@@ -128,7 +128,7 @@ Each `MISSING` item from repo-check becomes part of one docs topic (e.g. `featur
 
 When a topic is settled (scope, out of scope and every `to be discussed` item answered): `cat ~/.claude/skills/repo-plan/handoff.md` and follow it (again after a compaction: only this file is re-attached). It covers the branch, the plan per class, the estimate and starting the driver run.
 
-- **A driver run ends, stops or waits:** use `wt status <topic>` to read its current state and report the node, outcome or decision it needs. `wt resume <topic> <decision>` answers a waiting run; `wt resume <topic>` restarts a stopped run.
+- **A driver run ends, stops or waits:** use `wt status <topic>` to read its current state and report the node, outcome or decision it needs. `wt resume <topic> <decision>` answers a waiting run, with one of the answers `wt status` lists when a gate error stopped it; `wt resume <topic>` restarts a stopped run.
 - **"progress" (or the same request in the user's language):** ask for `wt status <topic>` and summarize its driver status. Do not read run files or agent transcripts.
 - Worktrees live at `<main repo>/../worktrees/<topic>` and never push: the user pushes and opens the PR. After the merge, `/finish-worktree <topic>`.
 

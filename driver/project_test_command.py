@@ -1,6 +1,10 @@
 """The project's test command for the developer and qa prompts: each enabled language's test value from the worktree's quality
-file (driver_quality_config_file), with {uv} replaced by the driver's uv program and {wheels} by the installed wheels. The line a prompt carries is never empty:
+file (driver_quality_config_file), with {uv} replaced by the driver's uv program, {wheels} by the installed wheels and another
+tool's placeholder by its program. The line a prompt carries is never empty:
 when the command cannot be read, testCommandLine says why, and the role is told to report BLOCKED with that reason.
+
+A language the file chooses for the repository's runs (topic_language.py) needs no entry with a command: the home profile's is
+used where the file has none. Every other language needs its own.
 
 The file is read as the worktree has it now. The gates read it at the diff base (merge_checks, crap_gate), so a branch that
 changes the command shows the changed command in the prompt before it is merged.
@@ -10,7 +14,7 @@ import json
 import os
 import sys
 
-from driver import config
+from driver import config, git
 
 UV_PLACEHOLDER = "uv"  # the tool placeholder: filled with the driver's uv program (qg_common.expand, as the gates do)
 WHEELS_PLACEHOLDER = "wheels"  # the installed wheels' directory
@@ -41,18 +45,57 @@ def _fill(qg, argv, mapping, where):
 	return qg.expand(argv, mapping)
 
 
-def _quality(cwd):
+def _qualityText(cwd, name, base):
+	"""The quality file's text: as the worktree has it now (base None), or at the commit base (git show)."""
+	if base is None:
+		try:
+			with open(os.path.join(cwd, name), encoding="utf-8") as handle:
+				return handle.read()
+		except FileNotFoundError as error:
+			raise TestCommandError(f"{name} is missing in the worktree") from error
+		except OSError as error:
+			raise TestCommandError(f"{name} is unreadable: {error}") from error
+	try:
+		done = git.run(cwd, "show", f"{base}:{name}", text=True)
+	except git.GitError as error:
+		raise TestCommandError(f"{name} cannot be read at the base commit {base}: {error}") from error
+	if done.returncode != 0:
+		raise TestCommandError(f"{name} is missing at the base commit {base}: {done.stderr.strip()}")
+	return done.stdout
+
+
+def _quality(cwd, base=None):
 	name = config.driverValue("driver_quality_config_file")
 	try:
-		with open(os.path.join(cwd, name), encoding="utf-8") as handle:
-			data = json.load(handle)
-	except FileNotFoundError as error:
-		raise TestCommandError(f"{name} is missing in the worktree") from error
-	except (OSError, ValueError) as error:
+		data = json.loads(_qualityText(cwd, name, base))
+	except ValueError as error:
 		raise TestCommandError(f"{name} is unreadable: {error}") from error
 	if not isinstance(data, dict):
 		raise TestCommandError(f"{name} is not a JSON object")
 	return data
+
+
+def _entries(quality):
+	"""The quality file's languages, the chosen one with the home profile under its entry."""
+	from driver import topic_language  # imported here: topic_language imports this module
+
+	try:
+		return topic_language.entriesIn(quality)
+	except topic_language.LanguageError as error:
+		raise TestCommandError(str(error)) from error
+
+
+def toolMapping(argv, where):
+	"""{placeholder: value} of the tools argv names besides {uv} (the driver's own) and {wheels}: home.json toolchains.tools,
+	resolved as the gates do."""
+	qg = hookLibrary()
+	mapping = {UV_PLACEHOLDER: _uvProgram(), WHEELS_PLACEHOLDER: config.wheelsDir()}
+	try:
+		tools = qg.toolPrograms(qg.homeconfig.load("toolchains"))
+		named = set().union(*(qg.placeholderNames(item) for item in argv)) & set(tools) - set(mapping)
+		return {**mapping, **{name: qg.toolPath(name, tools[name], where) for name in sorted(named)}}
+	except qg.homeconfig.ConfigError as error:
+		raise TestCommandError(str(error)) from error
 
 
 def _uvProgram():
@@ -67,7 +110,7 @@ def testCommandsOf(cwd):
 	off. TestCommandError when the file, a language, or its test value is missing or malformed, or every language is off."""
 	keys = config.driverValue("driver_test_command_keys")
 	name = config.driverValue("driver_quality_config_file")
-	languages = _quality(cwd).get(keys["languages"])
+	languages = _entries(_quality(cwd))
 	if not isinstance(languages, dict) or not languages:
 		raise TestCommandError(f"{name} defines no language")
 	found = []
@@ -88,8 +131,23 @@ def testCommandsOf(cwd):
 	if not found:
 		raise TestCommandError(f"{name} turns every language off")
 	qg = hookLibrary()
-	uv = _uvProgram()
-	return [(language, _fill(qg, argv, {UV_PLACEHOLDER: uv, WHEELS_PLACEHOLDER: config.wheelsDir()}, where)) for language, argv, where in found]
+	return [(language, _fill(qg, argv, toolMapping(argv, where), where)) for language, argv, where in found]
+
+
+def gateTestLanguages(cwd, base=None):
+	"""{language: its quality-gates entry} of each enabled language whose gate test command (the key the gates run, with
+	the ledger's {workers}) is a non-empty list of strings, from the quality file as the worktree has it (base None) or at
+	the commit base. TestCommandError when there is none."""
+	keys = config.driverValue("driver_test_command_keys")
+	name = config.driverValue("driver_quality_config_file")
+	languages = _entries(_quality(cwd, base))
+	if not isinstance(languages, dict) or not languages:
+		raise TestCommandError(f"{name} defines no language")
+	found = {language: body for language, body in sorted(languages.items())
+		if isinstance(body, dict) and _argvOf(body.get(keys["test"]))}
+	if not found:
+		raise TestCommandError(f"{name} has no language with a test command")
+	return found
 
 
 def _argvOf(value):
@@ -98,10 +156,17 @@ def _argvOf(value):
 	return value if ok else None
 
 
-def testCommandLine(cwd):
+def testCommandLine(cwd, role=None):
 	"""The prompt text for the project's test command: one line per enabled language, or the unavailable line with the
-	reason. Never an empty string."""
+	reason. Never an empty string. A role the driver runs tests for (test_broker.serves) is given the client line
+	(driver_test_broker_command_line) instead: its sandbox cannot reach the suite ledger the suite needs."""
+	from driver import test_broker  # imported here: test_broker imports this module
+
 	try:
+		if role is not None and test_broker.serves(role):
+			template = config.driverValue("driver_test_broker_command_line")
+			variable = config.driverValue("driver_test_broker_env_var")
+			return "\n".join(template.format(language=language, env_var=variable) for language in gateTestLanguages(cwd))
 		commands = testCommandsOf(cwd)
 	except TestCommandError as error:
 		return config.driverValue("driver_test_command_unavailable").format(reason=str(error))

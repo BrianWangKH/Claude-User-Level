@@ -33,7 +33,7 @@ Checked (rule ids of RULES.md; scope and vocabularies in config/registry/rules.j
 - T4  a test module importing another test module
 Tests are exempt from the code rules (S2, S5, S7, X1, R2, R4): they build legacy fixtures on purpose.
 
-The snapshot (hooks/tests/conformance.snapshot.json under --root, not included in the public version) holds the accepted violations, counted per rule
+The snapshot (hooks/tests/conformance.snapshot.json under --root) holds the accepted violations, counted per rule
 and file (line numbers would churn): the test fails on any count above the snapshot (a new violation) and
 on any count below it (shrink the snapshot with --write-snapshot, no flag needed). Growing it needs
 --allow-new and a reason in the commit. A rule whose debt reached zero is listed in rules.json
@@ -599,7 +599,7 @@ def loadSnapshot(root):
 def writeSnapshot(root, entries):
 	body = {
 		"_comment": "Accepted debt of the home conventions (hooks/RULES.md), per rule and file, written by "
-		"hooks/tools/conformance.py --write-snapshot; the conformance test (not included in the public version) fails on any difference. It may only "
+		"hooks/tools/conformance.py --write-snapshot; the conformance test fails on any difference. It may only "
 		"shrink: adding needs --allow-new and a reason in the commit.",
 		"entries": {rule: dict(sorted(files.items())) for rule, files in sorted(entries.items())},
 	}

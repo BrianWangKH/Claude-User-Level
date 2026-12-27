@@ -8,7 +8,7 @@ from pathlib import Path
 import secrets
 import sys
 
-from driver import config, git, minor_fix_run as life, plan_branch, run_control, run_status
+from driver import adapter, config, decisions, git, minor_fix_run as life, plan_branch, run_control, run_status
 
 VERSION = "epic-v1"
 
@@ -78,6 +78,7 @@ def abandon(saver, main, common, run):
 	if not checkpoint or checkpoint["channel_values"].get("outcome") == "accepted":
 		raise life.Refused("no unfinished Epic to abandon")
 	document = run_status.snapshotDocument(run, checkpoint["channel_values"], [], None, "end")
+	run_status.RunActivity(run, adapter.progressPathIn(common, main)).update(document)
 	document.update(outcome="abandoned", message="", topic=control["topic"])
 	run_status.writeFile(life.runDirOf(run), document)
 	# Only the active pointer grants continuation. Status remains a read-only projection for clients.
@@ -102,6 +103,10 @@ def continuation(saver, main, common, args):
 	life.verifyRunBudgets(run, budgets, values)
 	if bool(snapshot.interrupts) != (args.command == "answer"):
 		raise life.Refused("use answer for a pending decision and resume for an interrupted process")
+	if snapshot.interrupts:  # a stop without recorded choices is judged inside the graph, which then asks again
+		refused = decisions.refusalOf(args.decision, snapshot.interrupts[0].value.get("choices", ()))
+		if refused:
+			raise life.Refused(refused)
 	return graph, run, Command(resume=args.decision) if snapshot.interrupts else None
 
 
@@ -124,7 +129,8 @@ def execute(args, main, common):
 			life.runTracked(graph, data, cfg, common, main, run)
 		snapshot = graph.get_state(cfg)
 		if snapshot.interrupts:
-			print(snapshot.interrupts[0].value["message"])
+			request = snapshot.interrupts[0].value
+			print("\n".join([request["message"], *request.get("answers", [])]))
 		elif snapshot.values.get("outcome") == "accepted":
 			print("Accepted", snapshot.values["target"], snapshot.values["tip"])
 		else:

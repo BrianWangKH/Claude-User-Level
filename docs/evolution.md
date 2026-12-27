@@ -1,4 +1,4 @@
-# How Claude Home evolved
+# How Claude-User-Level evolved
 
 I started with Claude Code settings. Before asking an agent to do more work, I wanted to understand which files it could touch. Several lines of development grew out of that question and overlapped in time.
 

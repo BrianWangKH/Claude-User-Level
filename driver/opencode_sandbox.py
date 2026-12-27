@@ -11,12 +11,13 @@ import socketserver
 import threading
 from urllib.parse import urlsplit
 
-from driver import config, git, role_guard, role_limits, run_control, topic_tmp
+from driver import config, git, project_test_command, role_guard, role_limits, run_control, topic_tmp
 from driver.config import ConfigError
 
 MAX_REQUEST = 16 * 1024 * 1024
 CHAT_KEYS = ("model", "stream", "messages", "tools", "temperature", "top_p")
 MESSAGE_KEYS = ("role", "content", "name", "tool_calls", "tool_call_id", "reasoning_content")
+SECCOMP_PATH = "opencode"  # the name of this sandbox's differences in home.json: gate_sandbox seccomp_opencode_*
 
 
 def reserveRequest(server):
@@ -350,10 +351,25 @@ def emptyMcp(mountPoint, scratch):
 	return path
 
 
+def filteredBwrap():
+	"""The start of the sandbox line: the coverage-gate binary, which becomes the configured bwrap under the seccomp filter of
+	the gates with this sandbox's differences. The driver names the policy here, outside the sandbox; the binary reads it from
+	the home's settings and starts nothing when it is missing or malformed. ConfigError when the binary or bwrap can't start."""
+	qg = project_test_command.hookLibrary()
+	try:
+		settings, binary = qg.homeconfig.load("gate_sandbox"), qg.coverageGate()
+	except (KeyError, qg.homeconfig.ConfigError) as error:
+		raise ConfigError(f"the sandbox settings can't be read: {error}") from error
+	problem = qg.bwrapProblem(settings) or qg.coverageGateProblem(binary)
+	if problem:
+		raise ConfigError(problem)
+	return [binary, qg.SECCOMP_EXEC, "--for", SECCOMP_PATH, settings["bwrap_path"]]
+
+
 def command(cwd, binary, scratch, sessionDir):
 	"""The linked checkout and this role’s session store are writable. Its pointer and plan are separate read-only mounts."""
 	root, gitDir, common = linkedDirs(cwd)
-	args = ["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--clearenv",
+	args = [*filteredBwrap(), "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--clearenv",
 		"--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
 		"--symlink", "usr/bin", "/bin", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/dev/shm", "--tmpfs", "/tmp",
 		"--bind", str(sessionDir), "/session", "--setenv", "OPENCODE_DB", "/session/state.db",
@@ -366,6 +382,6 @@ def command(cwd, binary, scratch, sessionDir):
 	gitView(args, scratch, root, gitDir, common)
 	toolMounts(args)
 	protectedMounts(args, scratch, root)
-	for name in ("landlock.py", "config.py", "git.py", "opencode_child.py"):
+	for name in ("landlock.py", "landlock_rules.py", "config.py", "git.py", "opencode_child.py"):
 		args.extend(["--ro-bind", str(pathlib.Path(__file__).with_name(name)), "/runtime/driver/" + name])
 	return args + ["--", "/usr/bin/python3", "-I", "-B", "/runtime/driver/opencode_child.py"]

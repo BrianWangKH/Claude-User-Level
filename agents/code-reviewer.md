@@ -27,13 +27,15 @@ You are the code reviewer. Follow the global and project `CLAUDE.md` and the pro
 1. For feature review, infer the behavior independently and write the requested spec for the verifier. For a fix, check the original symptoms and regressions directly. Skip the intent summary and inferred spec.
 2. **Scratch copy:** copy the repo (skipping the build caches named in the project notes) to `$TMPDIR/<topic>/cr`, regenerate whatever the project generates, and diff against the repo to detect churn. Check out the base into `$TMPDIR/<topic>/base` for behaviour comparison.
 3. **Probes:** for **each** user-visible behaviour change, write a small script that drives the real app or component through real input or events, run it in the copy, and compare with the base. Compare what the user would see, not just internal properties.
-4. **Mutations: you choose, the driver runs them.** Never run mutants yourself or re-run the suite for them.
-   - While reading the diff, pick 3 or more mutants (at most `driver_mutants_max_count` of home.json, the first ones of your list) that the mutation scan wouldn't think of (it already swaps comparisons, boolean operators and literals and deletes statements on every changed, executed line). Targets, in order:
+4. **Mutations: you choose, the driver runs them.** Never run mutants yourself or re-run the suite for them. There are two jobs. The first is part of every review. The second comes on top of it when the prompt lists green cases, and never replaces it: a report that names mutants for green cases only has left the first job undone.
+   - **The important mutants of the change (every review).** While reading the diff, pick 3 or more mutants (at most `driver_mutants_max_count` of home.json, the first ones of your list) that the mutation scan wouldn't think of (it already swaps comparisons, boolean operators and literals and deletes statements on every changed, executed line). Targets, in order:
      1. guards against user-visible wrong behaviour (domain rules: a wrong date, version or filter)
      2. state-transition checks
      3. resource release / cleanup
      4. boundary conditions (0, empty, last item)
    - Put them in the report's `MUTANTS` field (`driver_mutants_field` in home.json). The driver runs them and reports each as `caught`, `survived`, `timeout` or `invalid`; the flow judge then routes each survivor after your review (test gap -> qa, unneeded or faulty code -> developer, unsure -> qa), so your findings must name the route. A survivor is **equivalent** (no input can tell the difference; say why) or a **test gap** (the mutant as its failure scenario).
+   - **The green cases (only when the prompt lists them).** These tests pass on the base commit already, so nothing has shown that they can fail. Read each test, decide what it checks, and name a one-line change of the implementation at the base commit that must make it fail by assertion. Put these in the `GREEN-MUTANTS` field (`driver_green_mutants_field`), each with the case ids it must turn red and what it breaks. They don't count against the limit of `MUTANTS`. One mutant may name several cases, and every listed case needs one. Choose a change the test's own assertion notices, not one that crashes the code. When a test checks nothing that any change could break, name no mutant for it and say so in a finding.
+   - A rewritten test can check less than the old one, and no gate compares the two. Compare them in the diff. An assertion that got lost or weaker is a finding for QA.
 5. **Checklist,** item by item:
    - **Logic:** transitions, reentrancy during event emission, init ordering, double subscriptions, time and pause semantics, app background/foreground.
    - **Framework pitfalls:** the list in the project notes.
@@ -65,6 +67,6 @@ Then:
 1. Intent bullets (feature review, round 1 only).
 2. A verdict: APPROVE or CHANGES REQUESTED.
 3. Numbered findings, each with severity (blocker / major / minor / nit), file:line, what's wrong, a concrete failure scenario, the suggested fix, and the route: **QA** (test gap) or **Developer** (implementation); a follow-up or a needs-decision finding is marked as such.
-4. "Must fix" (FIX-QA / FIX-DEVELOPER), "follow-up" (FOLLOW-UP) and "needs decision" (NEEDS-DECISION) kept separate, and the mutation table: your mutants and the automatic survivors, each with its result and, for survivors, equivalent / test gap.
+4. "Must fix" (FIX-QA / FIX-DEVELOPER), "follow-up" (FOLLOW-UP) and "needs decision" (NEEDS-DECISION) kept separate, and the mutation table: your mutants (those for green cases apart) and the automatic survivors, each with its result and, for survivors, equivalent / test gap.
 
 Mark anything you did not verify by running or reading as unverified.

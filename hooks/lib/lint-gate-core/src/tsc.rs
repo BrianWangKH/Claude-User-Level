@@ -4,7 +4,7 @@
 //! The target files are given on the command line, and tsc ignores tsconfig.json when files are given there, so the
 //! checked tree's tsconfig cannot switch strict off or change the checks; every option comes from `tsc_flags`.
 
-use crate::{invoke, judge, plain_paths, Context, Outcome};
+use crate::{invoke, judge, plain_paths, Context, Outcome, ToolRun};
 use crate::skip::{installed, node_modules};
 use gate_runner_core::report::{Finding, Report};
 use std::path::PathBuf;
@@ -25,12 +25,13 @@ pub fn run(ctx: &Context, targets: &[PathBuf]) -> Outcome {
     }
     let mut args: Vec<String> = ctx.config.tsc_flags().to_vec();
     args.extend(targets.iter().map(|t| t.display().to_string()));
-    let output = match invoke(ctx, GATE, args, vec![]) {
+    let run = ToolRun::new(GATE, args, targets);
+    let output = match invoke(ctx, &run) {
         Ok(output) => output,
         Err(problem) => return Report::error(GATE, problem).into(),
     };
     let (findings, problems) = parse(&output.stdout);
-    judge(ctx, GATE, output.exit_code, findings, problems)
+    judge(ctx, GATE, &output, findings, problems)
 }
 
 /// The findings and the problems of tsc's text output.

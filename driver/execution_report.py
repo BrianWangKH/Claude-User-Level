@@ -168,7 +168,11 @@ class Reports:
 def metrics(rows):
 	last = rows[-1]
 	snapshot = next((row for row in reversed(rows) if "usage" in row), {})
-	return {**execution_metrics.summarize(rows, snapshot), "rounds": last["rounds"], "judge_calls": last["judge_calls"], "nodes": durations(rows),
+	calls = last["judge_calls"]
+	if "attempts" in snapshot:
+		observed = sum(item.get("role") == "flow-judge" for item in snapshot["attempts"])
+		calls = observed if snapshot is last else max(calls, observed)
+	return {**execution_metrics.summarize(rows, snapshot), "rounds": last["rounds"], "judge_calls": calls, "nodes": durations(rows),
 		"usage": snapshot.get("usage"), "usage_as_of": snapshot.get("ts")}
 
 

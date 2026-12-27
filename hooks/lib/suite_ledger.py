@@ -34,7 +34,7 @@ memory and in CPUs, never waited for or cut.
 Who holds what (whoever starts a suite holds its workers): hooks/tools/run-suite.py (the hook suite's launcher,
 suite_command.reservedWorkers: a grant), every gate command (qg_common.workerGrant, called by crap-gate, mutation
 and auto-merge: {workers} is a grant, a fixed -n N / -n auto is reserveAll, no -n or -n 0 is one process left to
-qg_common.runCommand's heldOrWarned; auto-merge's never waits, under the merge lock), the test configuration (not included in the public version; the
+qg_common.runCommand's heldOrWarned; auto-merge's never waits, under the merge lock), the test configuration (the
 backstop for a suite started any other way: the -n it was given, heldOrWarned-like). suite_command.suiteWorkers (suite-workers.py) only reads it.
 A grant (reserve, reserveAll) fails closed (no guessed count); a hold for a backstop fails open with a warning (it must never stop a run).
 A grant given a cancel event (a threading.Event: a parallel caller stopping) raises Cancelled instead of

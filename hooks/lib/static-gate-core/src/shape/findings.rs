@@ -48,7 +48,7 @@ pub(super) fn rule_finding(
     } else {
         return None;
     };
-    Some(Finding::new(rule.id, text))
+    Some(Finding::in_file(rule.id, path, Some(line), text))
 }
 
 /// One function as the CCN rule measured it (the same values the rule compared).
@@ -129,8 +129,10 @@ fn function_value(m: &Measure, rule: &str) -> Option<usize> {
 
 fn measure_error(path: &str, e: &str) -> FileAnalysis {
     FileAnalysis {
-        findings: vec![Finding::new(
+        findings: vec![Finding::in_file(
             "measure",
+            path,
+            None,
             format!(
                 "{path}: can't measure ({})",
                 e.chars().take(200).collect::<String>()
@@ -168,8 +170,10 @@ fn function_findings(
                 continue;
             }
             let Some(value) = function_value(f, rule) else {
-                findings.push(Finding::new(
+                findings.push(Finding::in_file(
                     "measure",
+                    path,
+                    Some(f.start),
                     format!("{} ({path}:{}): can't count the parameters", f.name, f.start),
                 ));
                 continue;
@@ -240,7 +244,7 @@ fn file_analysis_impl(
         Ok(own) => own,
         Err(e) => {
             return FileAnalysis {
-                findings: vec![Finding::new("measure", format!("{path}: can't read own_rules ({e})"))],
+                findings: vec![Finding::in_file("measure", path, None, format!("{path}: can't read own_rules ({e})"))],
                 ..FileAnalysis::default()
             }
         }
@@ -255,8 +259,10 @@ fn file_analysis_impl(
     if own.contains(&"unused_import") {
         match imports::file_findings(path, text, changed, profile) {
             Ok(found) => findings.extend(found),
-            Err(e) => findings.push(Finding::new(
+            Err(e) => findings.push(Finding::in_file(
                 "measure",
+                path,
+                None,
                 format!(
                     "{path}: can't check imports ({})",
                     e.chars().take(200).collect::<String>()

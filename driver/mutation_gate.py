@@ -7,8 +7,9 @@ mutants and prints one JSON report on stdout.
 The exit codes (from config/home.json driver_mutation_scan_exit_codes): run 0 pass (no survivor), 1 block (survivors are
 recorded and routed by the flow judge, never sent straight to the developer), 2 error, 3 skipped (the language has no usable test command, a normal outcome). Plan exits 0 on a
 pass and 2 on an error. Any other code, a stdout that is not the CLI's JSON object, a status that does not match the code,
-a pass with no plan file, or a skip with no reason is an error: the gate never passes and never skips on an error. A failed
-plan stage stops before run.
+a pass with no plan file, or a skip with no reason is an error: the gate never passes and never skips on an error. So is a
+run report whose results, counts, survivors and plan do not agree (resultsProblem): a pass with no result is only the pass of
+a plan with no mutant. A failed plan stage stops before run.
 Every value (binary path, exit codes, texts) comes from config/home.json; nothing is hard-coded here except the
 CLI's own subcommand and option names. Neither stage has a time limit in the driver: each runs until it ends or is stopped.
 """
@@ -20,14 +21,17 @@ import subprocess
 import tempfile
 from typing import NamedTuple
 
-from driver import config, gate_limits
-from driver.coverage_gate import parseReport
+from driver import config, gate_limits, git
+from driver.gate_report import contractProblem, parseReport, problemText
 from driver.report_json_schema import mutantSchemaFields
 
 PASS = "pass"
 BLOCK = "block"
 ERROR = "error"
 SKIPPED = "skipped"
+PLAN_GATE, RUN_GATE = "mutation-plan", "mutation-run"  # the gate each stage's report names (mutation-scan-core report.rs)
+SURVIVED = "survived"  # the outcome of a mutant no test caught
+OUTCOMES = ("caught", SURVIVED, "invalid", "timeout")  # every outcome a result can have (mutation-scan-core outcome.rs)
 
 
 class MutationResult(NamedTuple):
@@ -35,6 +39,7 @@ class MutationResult(NamedTuple):
 	message: str  # the developer text on block, the skip text on skipped, the reason on error; "" on pass
 	survivors: tuple = ()  # the CLI's survivor items (file, line, kind, ...) on block; () otherwise
 	results: tuple = ()  # every judged mutant the CLI ran (caught and survived, plan order) on pass and block; () otherwise
+	olderSources: tuple = ()  # changed sources of the home's built programs the tests ran with (given_programs.noted)
 
 
 def binaryPath():
@@ -43,8 +48,13 @@ def binaryPath():
 
 
 def runProcess(argv, cwd):
-	"""The default runner: runs argv in cwd (no time limit) and returns its Completed result. A start failure raises."""
-	return gate_limits.runGateProcess(argv, cwd)
+	"""The default runner: runs argv in cwd (no time limit) and returns its Completed result. A start failure raises. The
+	binary runs git on the worktree, so it gets git.programEnv; a worktree git may not run on is an OSError too."""
+	try:
+		env = git.programEnv(cwd)
+	except git.GitError as error:
+		raise OSError(str(error)) from error
+	return gate_limits.runGateProcess(argv, cwd, env=env)
 
 
 def planArgv(program, repo, facts, coverage, out):
@@ -61,10 +71,8 @@ def startError(stage, program, error):
 
 
 def exitError(stage, done):
-	"""The error of a stage that exited with a code the gate does not accept: its stderr, else its stdout (where the CLI
-	prints its problems)."""
-	detail = done.stderr.strip() or done.stdout.strip() or "no output"
-	return MutationResult(ERROR, f"mutation-scan {stage}: exit {done.returncode}: {detail}")
+	"""The error of a stage that exited with a code the gate does not accept, with the reason it gave (gate_report)."""
+	return MutationResult(ERROR, f"mutation-scan {stage}: exit {done.returncode}: {problemText(done)}")
 
 
 def planStage(program, repo, facts, coverage, planFile, runner):
@@ -76,69 +84,107 @@ def planStage(program, repo, facts, coverage, planFile, runner):
 		return startError("plan", program, error)
 	if done.returncode != codes["pass"]:
 		return exitError("plan", done)
-	report = parseReport(done.stdout)
-	if report is None or report.get("status") != PASS:
-		return MutationResult(ERROR, f"mutation-scan plan: exit {done.returncode}: stdout is not a pass report")
+	problem = contractProblem(parseReport(done.stdout), PLAN_GATE, PASS, empty=("problems",))
+	if problem:
+		return MutationResult(ERROR, f"mutation-scan plan: exit {done.returncode}: {problem}")
 	if not os.path.isfile(planFile):
 		return MutationResult(ERROR, f"mutation-scan plan: passed but no plan file at {planFile}")
 	return None
 
 
-def survivorsOf(report):
-	"""The survivor items of a block report, or None when they are not a list of items with file, line and kind."""
-	items = report.get("survivors")
-	if not isinstance(items, list):
-		return None
-	for item in items:
-		if not isinstance(item, dict) or not isinstance(item.get("file"), str) or not isinstance(item.get("kind"), str):
-			return None
-		line = item.get("line")
-		if isinstance(line, bool) or not isinstance(line, int):
-			return None
-	return items
+def _isCount(value, least):
+	return type(value) is int and value >= least  # bool is an int in Python, never in the report
+
+
+# the fields of one result the driver reads later (reviewer text, metrics, survivor keys), each with what a legal value is
+RESULT_FIELDS = {
+	"id": lambda value: _isCount(value, 0),
+	"file": lambda value: isinstance(value, str) and value != "",
+	"line": lambda value: _isCount(value, 1),
+	"kind": lambda value: isinstance(value, str) and value != "",
+	"outcome": lambda value: isinstance(value, str) and value in OUTCOMES,
+	"reused": lambda value: isinstance(value, bool),
+}
+
+
+def resultsProblem(report, planned):
+	"""What is wrong with the judged mutants of a run report whose lists are lists of objects; "" when they hold together.
+	Every result carries RESULT_FIELDS, there is one per mutant of the plan (planned: how many; the id is the place in it), and
+	counts and survivors say exactly what the results say (mutation-scan-core report.rs run_document_with)."""
+	results = report["results"]
+	faults = [f"results[{index}] {name} is {json.dumps(item[name]) if name in item else 'missing'}"
+		for index, item in enumerate(results) for name, legal in RESULT_FIELDS.items() if name not in item or not legal(item[name])]
+	if faults:
+		return "; ".join(faults)
+	ids = [item["id"] for item in results]
+	if ids != list(range(planned)):
+		faults.append(f"results are not one per mutant of the plan: id {ids}, the plan has {planned}")
+	outcomes = [item["outcome"] for item in results]
+	tallies = {name: outcomes.count(name) for name in OUTCOMES}
+	counts = report.get("counts")
+	if not isinstance(counts, dict) or counts != tallies or not all(_isCount(count, 0) for count in counts.values()):
+		faults.append(f"counts is {json.dumps(counts)}, the results give {json.dumps(tallies)}")
+	if report["survivors"] != [item for item in results if item["outcome"] == SURVIVED]:
+		faults.append("survivors are not the results whose outcome is survived")
+	return "; ".join(faults)
 
 
 def blockMessage(survivors):
-	"""The developer text of a block: the heading, then one line per survivor (file, line, kind)."""
+	"""The developer text of a block: the heading, then one line per survivor (file, line, kind), or its own text when it has
+	one (a green case, green_proof.py)."""
 	template = config.driverValue("driver_mutation_survivor_text")
-	lines = [template.format(file=item["file"], line=item["line"], kind=item["kind"]) for item in survivors]
+	lines = [item.get("text") or template.format(file=item["file"], line=item["line"], kind=item["kind"]) for item in survivors]
 	return "\n".join([config.driverValue("driver_mutation_block_heading"), *lines])
 
 
-def resultsOf(report):
-	"""The judged mutants of a run report (every result, caught and survived), or None when they are not a list of objects."""
-	items = report.get("results", [])
-	if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-		return None
-	return items
+# per status, the keys of a run report that must be an empty list and those that must be a list (mutation-scan-core report.rs)
+RUN_SHAPES = {PASS: (("problems", "survivors"), ("results",)), BLOCK: (("problems",), ("results", "survivors")),
+	SKIPPED: (("problems", "results", "survivors"), ())}
 
 
-def runVerdict(done, report):
-	"""The result of stage 2 from its exit code and its parsed report. A pass and a block carry every judged mutant (results)."""
+def runVerdict(done, report, planned):
+	"""The result of stage 2 from its exit code, its parsed report and the number of mutants planned. A pass and a block carry
+	every judged mutant (results). A report that breaks the contract (contractProblem, resultsProblem) is an error."""
 	codes = config.exitCodeMap("driver_mutation_scan_exit_codes")
-	status = report.get("status")
-	results = resultsOf(report)
-	if results is None and done.returncode in (codes["pass"], codes["block"]):
-		return MutationResult(ERROR, "mutation-scan run: results is not a list of mutants")
-	if done.returncode == codes["pass"] and status == PASS:
+	status = {codes["pass"]: PASS, codes["block"]: BLOCK, codes["skipped"]: SKIPPED}.get(done.returncode)
+	if status is None:
+		return exitError("run", done)  # exit 2 (error) and any other code
+	empty, lists = RUN_SHAPES[status]
+	problem = contractProblem(report, RUN_GATE, status, empty, lists)
+	if not problem:
+		problem = resultsProblem(report, 0 if status == SKIPPED else planned)  # a skipped run judged nothing
+	if problem:
+		return MutationResult(ERROR, f"mutation-scan run: exit {done.returncode}: {problem}")
+	results = report["results"]
+	if status == PASS:
 		return MutationResult(PASS, "", (), tuple(results))
-	if done.returncode == codes["block"] and status == BLOCK:
-		survivors = survivorsOf(report)
+	if status == BLOCK:
+		survivors = report["survivors"]
 		if not survivors:
-			return MutationResult(ERROR, "mutation-scan run: block with no readable survivors")
+			return MutationResult(ERROR, "mutation-scan run: block with no survivors")
 		return MutationResult(BLOCK, blockMessage(survivors), tuple(survivors), tuple(results))
-	if done.returncode == codes["skipped"] and status == SKIPPED:
-		reason = report.get("reason")
-		if not isinstance(reason, str) or not reason.strip():
-			return MutationResult(ERROR, "mutation-scan run: skipped with no reason")
-		return MutationResult(SKIPPED, config.driverValue("driver_mutation_skip_text").format(reason=reason))
-	if done.returncode in (codes["pass"], codes["block"], codes["skipped"]):
-		return MutationResult(ERROR, f"mutation-scan run: exit {done.returncode} does not match status {status!r}")
-	return exitError("run", done)  # exit 2 (error) and any other code
+	reason = report.get("reason")
+	if not isinstance(reason, str) or not reason.strip():
+		return MutationResult(ERROR, "mutation-scan run: skipped with no reason")
+	return MutationResult(SKIPPED, config.driverValue("driver_mutation_skip_text").format(reason=reason))
+
+
+def plannedCount(planFile):
+	"""How many mutants the plan file holds; an OSError, a ValueError or a TypeError when it does not say."""
+	with open(planFile, encoding="utf-8") as handle:
+		plan = json.load(handle)
+	mutants = plan.get("mutants") if isinstance(plan, dict) else None
+	if not isinstance(mutants, list):
+		raise TypeError("has no mutants list")
+	return len(mutants)
 
 
 def runStage(program, repo, planFile, language, seconds, workers, runner):
 	"""Stage 2: the result of the run, never a pass on an error. The run's own --seconds budget is the CLI's (see runArgv)."""
+	try:
+		planned = plannedCount(planFile)
+	except (OSError, ValueError, TypeError) as error:
+		return MutationResult(ERROR, f"mutation-scan run: the plan file {planFile}: {error}")
 	try:
 		done = runner(runArgv(program, planFile, repo, language, seconds, workers), repo)
 	except (OSError, subprocess.SubprocessError) as error:
@@ -146,7 +192,7 @@ def runStage(program, repo, planFile, language, seconds, workers, runner):
 	report = parseReport(done.stdout)
 	if report is None:
 		return exitError("run", done)
-	return runVerdict(done, report)
+	return runVerdict(done, report, planned)
 
 
 def mutantProblems(cwd, mutants):
@@ -238,7 +284,7 @@ def skipJudged(update, equivalents):
 	are all left out is a pass; the gate's own keys (gate, mutation_survivors, review_mutation) keep their shape."""
 	if not equivalents:
 		return update
-	judged = {item["key"] for item in equivalents}
+	judged = {item["key"]: item["reason"] for item in equivalents}
 	if "review_mutation" in update:
 		result = dict(update["review_mutation"])
 		update["review_mutation"] = _skipped(result, judged)
@@ -256,12 +302,25 @@ def skipJudged(update, equivalents):
 
 
 def _skipped(result, judged):
-	"""A review-mutant result (status, message, survivors) without the judged survivors; a block with none left passes."""
-	kept = [item for item in result.get("survivors") or [] if survivorKeyOf(item) not in judged]
+	"""A review-mutant result (status, message, survivors) without the judged survivors; a block with none left passes. A green
+	case among them (green_proof.py) keeps the judge's reason for the execution report."""
+	found = result.get("survivors") or []
+	kept = [item for item in found if survivorKeyOf(item) not in judged]
 	status = result.get("status")
-	if status == BLOCK and result.get("survivors") and not kept:
+	if status == BLOCK and found and not kept:
 		status = PASS
-	return {**result, "status": status, "survivors": kept, "message": "" if status == PASS else result.get("message", "")}
+	result = {**result, "status": status, "survivors": kept, "message": "" if status == PASS else result.get("message", "")}
+	return {**result, "green": answeredGreen(result["green"], found, judged)} if "green" in result else result
+
+
+def answeredGreen(green, survivors, judged, general=None):
+	"""The green cases of a review-mutant result (green_proof.py), for the execution report, each that is among the survivors with
+	the flow judge's answer: judged {survivorKeyOf: reason} for those it called equivalent, general (default: none) for the rest."""
+	answers = {}
+	for item in survivors:
+		key = survivorKeyOf(item)
+		answers[item.get("case")] = {"judged": "equivalent", "reason": judged[key]} if key in judged else general or {}
+	return [{**item, **answers.get(item["case"], {})} for item in green]
 
 
 def skippingJudged(node):

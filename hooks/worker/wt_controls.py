@@ -24,7 +24,8 @@ the run status can't be read}.
 Decisions from the driver status document (driverRow):
   running             action "stop"
   waiting, held merge "merge": the person approves it (`wt merge`); the driver's own refusal says why it can't
-  waiting, other      no action: the question (decision) and the typed `wt resume <topic> <decision>` (why)
+  waiting, other      no action: the question with the answers it takes (decision) and the typed `wt resume <topic>
+                      <decision>` (why); a wait of the environment tests names its `wt env` commands instead
   stopped             action "resume" (run again: the driver's resume)
   not started, ended  action "launch" when the plan's Branch line names a branch (driverStartArgs), else why
   queued, not head    "promote" (`wt queue first <topic>`, the driver's promote)
@@ -70,9 +71,11 @@ DRIVER_ROOT = HERE.parent.parent  # the directory that holds the driver package:
 DRIVER_BOOT = ("import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
 	"runpy.run_module('driver.minor_fix_run', run_name='__main__', alter_sys=True)")
 NO_RUN = "has no run"  # the driver's refusal for a topic that was never started
-START_TIMEOUT_SECONDS = 120
-STATUS_TIMEOUT_SECONDS = 60
-STOP_TIMEOUT_SECONDS = 120
+# How long each kind of driver command may take: the keys of home.json's hooks section that driverCommand reads.
+START_TIMEOUT = "wt_driver_start_timeout_seconds"  # start, resume, answer, merge, the environment commands
+STATUS_TIMEOUT = "wt_driver_status_timeout_seconds"  # status --json, promote
+STOP_TIMEOUT = "wt_driver_stop_timeout_seconds"  # stop (synchronous: its grace period)
+TIMEOUTS_SECTION = "hooks"
 PHASE_OF_STATE = {"running": "running", "waiting": "waiting", "stopped": "ended", "ended": "ended", "not-started": "none"}
 
 
@@ -84,16 +87,19 @@ def driverConfig():
 	return driverCfg
 
 
-def driverCommand(mainDir, args, timeout):
+def driverCommand(mainDir, args, timeoutKey):
 	"""The driver's CLI (python -m driver.minor_fix_run ARGS) under the uv command the driver pins, run from the main checkout
-	(its --topic commands find the repository there). Returns (returncode, stdout, stderr); a command that can't start or
-	times out is a failure with its text in stderr, never an exception."""
+	(its --topic commands find the repository there), stopped after the seconds home.json hooks.<timeoutKey> sets
+	(one of START_TIMEOUT, STATUS_TIMEOUT, STOP_TIMEOUT). Returns (returncode, stdout, stderr); a command that can't
+	start, times out or has no readable time limit is a failure with its text in stderr, never an exception."""
 	cfg = driverConfig()
 	try:
+		timeout = homeconfig.get(TIMEOUTS_SECTION, timeoutKey)
 		# nosemgrep: dangerous-subprocess-use-audit — configured uv runs fixed Python -c source; user controls only parsed arguments.
 		out = subprocess.run([*cfg.driverUvCommand(), "python", "-c", DRIVER_BOOT, str(DRIVER_ROOT), *args], cwd=str(mainDir),
 			capture_output=True, text=True, timeout=timeout)
-	except (OSError, subprocess.TimeoutExpired, cfg.ConfigError) as error:
+	except (OSError, subprocess.TimeoutExpired, cfg.ConfigError, homeconfig.ConfigError, KeyError, TypeError,
+			ValueError) as error:
 		return 1, "", f"the driver command failed: {error}"
 	return out.returncode, out.stdout, out.stderr
 
@@ -101,7 +107,7 @@ def driverCommand(mainDir, args, timeout):
 def driverStatus(mainDir, topic):
 	"""The driver's status --json of the topic's run: (document, None), or (None, why) for a topic never started (why names
 	NO_RUN) or a run whose state can't be read."""
-	code, out, err = driverCommand(mainDir, ["status", "--topic", topic, "--json"], STATUS_TIMEOUT_SECONDS)
+	code, out, err = driverCommand(mainDir, ["status", "--topic", topic, "--json"], STATUS_TIMEOUT)
 	if code != 0:
 		return None, (err.strip() or out.strip() or "driver status failed")[-400:]
 	try:
@@ -128,7 +134,7 @@ def hasRun(mainDir, topic):
 def driverPromote(mainDir, topic):
 	"""The driver's promote --topic (`wt queue first <topic>`): moves the topic to the front of the merge queue's waiting
 	runs. (True, the driver's answer) or (False, the driver's refusal or failure, its text)."""
-	code, out, err = driverCommand(mainDir, ["promote", "--topic", topic], STATUS_TIMEOUT_SECONDS)
+	code, out, err = driverCommand(mainDir, ["promote", "--topic", topic], STATUS_TIMEOUT)
 	if code != 0:
 		return False, (err.strip() or out.strip() or "driver promote failed")[-400:]
 	return True, out.strip()
@@ -181,11 +187,30 @@ def driverStartArgs(mainDir, topic):
 	return ["start", "--main", str(mainDir), "--topic", topic, "--background"], None
 
 
-def driverLine(doc, topic):
-	"""The person's line for a driver run: its state, the node it is at, and the counts so far."""
-	where = f" at {doc['node']}" if doc.get("node") else ""
-	outcome = f" · outcome {doc['outcome']}" if doc.get("outcome") else ""
-	return f"{topic} · {doc.get('state', 'unknown')}{where} · rounds {doc.get('rounds', 0)} · judge calls {doc.get('judge_calls', 0)}{outcome}"
+def driverLine(doc):
+	"""The pane already shows the topic, current node and elapsed time above these counters."""
+	lines = []
+	if "planning_rounds" in doc:
+		lines.append(f"planning {doc['planning_rounds']} · implementation {doc['implementation_rounds']}")
+	repairs = f"repairs {doc['repairs']}" if "repairs" in doc else f"failed rounds {doc.get('rounds', 0)}"
+	lines.append(f"{repairs} · judge calls {doc.get('judge_calls', 0)}")
+	if doc.get("outcome") and doc.get("state") != "running":
+		lines.append(f"outcome {doc['outcome']}")
+	return "\n".join(lines)
+
+
+def waitOf(topic, doc):
+	"""What a waiting run asks: the typed command that answers it (why) and, with a message, the question (decision)."""
+	environment = doc.get("environment") or {}
+	attempt = (environment.get("last_attempt") or {}).get("error")
+	why = f"waits at {doc.get('node')}: type wt resume {topic} <decision>"
+	if environment.get("commands"):
+		why = f"waits for the environment tests: type {' or '.join(environment['commands'])}"
+	if not doc.get("message"):
+		return {"why": why}
+	text = "\n".join([str(doc["message"]), *([f"last environment run: {attempt}"] if attempt else []),
+		*doc.get("answers", [])])  # the pane shows what each answer does
+	return {"why": why, "decision": [{"name": doc.get("waiting_for") or "wait", "text": text}]}
 
 
 def driverRow(mainDir, topic, doc):
@@ -194,16 +219,14 @@ def driverRow(mainDir, topic, doc):
 	driverConfig()  # puts the driver package on sys.path
 	from driver import merge_queue  # noqa: E402  (the driver package is not on the path until driverConfig ran)
 	state = doc.get("state", "unknown")
-	row = {"topic": topic, "held": False, "phase": PHASE_OF_STATE.get(state, "unknown"), "human": {"line": driverLine(doc, topic)},
+	row = {"topic": topic, "held": False, "phase": PHASE_OF_STATE.get(state, "unknown"), "human": {"line": driverLine(doc)},
 		"driver": doc}
 	if state == "running":
 		row["action"] = "stop"
 	elif state == "waiting" and doc.get("merge_held"):
 		row["merge"] = {"reason": str(doc.get("message") or "the merge is held for review")[:300], "files": []}
 	elif state == "waiting":
-		row["why"] = f"waits at {doc.get('node')}: type wt resume {topic} <decision>"
-		if doc.get("message"):
-			row["decision"] = [{"name": doc.get("waiting_for") or "wait", "text": str(doc["message"])}]
+		row.update(waitOf(topic, doc))
 	elif state == "stopped":
 		row["action"] = "resume"  # the driver's resume (--background) continues a stopped run
 	else:

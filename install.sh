@@ -214,10 +214,18 @@ check_claude() {
 
 check_bwrap() {
   LEVEL=REQUIRED; ITEM=bwrap
-  FIX="sudo apt-get install bubblewrap (Debian/Ubuntu package name; other distros: their package manager; not run here)"
+  FIX="sudo apt-get install bubblewrap (0.8.0 or later; Debian/Ubuntu package name; other distros: their package manager; not run here)"
   local exe
   exe="$(resolve "$(cfg gate_sandbox bwrap_path)")"
-  if isExe "$exe"; then ST=present; DETAIL="$exe"; else ST=missing; DETAIL="no executable at ${exe:-<unresolved>}"; fi
+  if ! isExe "$exe"; then
+    ST=missing; DETAIL="no executable at ${exe:-<unresolved>}"
+  elif [[ -u $exe ]]; then
+    ST=wrong; DETAIL="$exe is setuid, which excludes --disable-userns: no gate command would start"
+  elif [[ "$(timeout 10 "$exe" --help 2>&1 || true)" != *--disable-userns* ]]; then
+    ST=wrong; DETAIL="$exe has no --disable-userns (bubblewrap before 0.8.0): no gate command would start"
+  else
+    ST=present; DETAIL="$exe"
+  fi
 }
 
 check_landlock() {
@@ -373,6 +381,7 @@ check_tool() {  # check_tool KEY: toolchains.tools, optional languages and tools
   case $key in
     go|gofmt) FIX="install Go and set toolchains.tools.$key in $SRC/config/local.json (needed for Go repos and for go install of the scanners)" ;;
     systemd-run|systemctl) FIX="install the systemd user tools; without them cgroup_guard 'auto' runs without CPU and memory limits and says so once (hooks.cgroup_guard)" ;;
+    cgroup-python) FIX="set toolchains.tools.cgroup-python in $SRC/config/local.json to an installed Python 3 outside any virtual environment, cache or temporary directory; without it cgroup_guard 'auto' runs without CPU and memory limits and says so once (hooks.cgroup_guard)" ;;
   esac
   exe="$(resolve "$(jkey "$(cfg toolchains tools)" "$key")")"
   if isExe "$exe"; then ST=present; DETAIL="$exe"; else ST=missing; DETAIL="no executable at ${exe:-<unresolved>}"; fi
@@ -380,8 +389,8 @@ check_tool() {  # check_tool KEY: toolchains.tools, optional languages and tools
 
 check_mods() {
   LEVEL=OPTIONAL; ITEM=mods-runtime; ST=unverified; AUTO=""
-  DETAIL="wt-pane is TypeScript (mods/wt-pane/hooks/*.ts[x]); no Node or Bun runtime or test runner is declared in config or repo"
-  FIX="declare the mods runtime in the repo; this script cannot check an undeclared one"
+  DETAIL="wt-pane is TypeScript (mods/wt-pane/hooks/*.ts[x]) that Claude Code itself runs; not run here"
+  FIX="open the pane in Claude Code to verify the installed mod"
 }
 
 usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
@@ -435,6 +444,7 @@ ITEMS=(
   "check_tool gofmt"
   "check_tool systemd-run"
   "check_tool systemctl"
+  "check_tool cgroup-python"
   "check_pin pytest"
   "check_pin pytest-cov"
   "check_pin pytest-xdist"

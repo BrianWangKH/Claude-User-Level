@@ -2,7 +2,7 @@
 
 Conventions for changing the installed home tree's programs and data: runtime state, the event stream, driver role reports, hook scripts, shell scripts, settings and Markdown, plus test rules that bind shipped code. The LangGraph driver owns topic-level scripted flow; hooks own registered event handling, guards, and records.
 
-The checkers that enforce them are `hooks/tools/conformance.py`, `hooks/tools/config-inventory.py` and the generator `hooks/tools/new-artifact.py`; they ship with this tree. Their verification tests live in the development repository under `hooks/tests/` and are not included in public releases.
+The checkers that enforce them are `hooks/tools/conformance.py`, `hooks/tools/config-inventory.py` and the generator `hooks/tools/new-artifact.py`; they ship with this tree. The harness test suite is not included in the public distribution.
 
 What the Check column names:
 
@@ -10,7 +10,7 @@ What the Check column names:
 - **inventory**: `config-inventory.py` (settings reads, env variables, fallbacks, copied numbers, missing paths). A category listed in `config/registry/path-refs.json` `forbidden_categories` allows no entry.
 - **runtime**: a shared helper refuses the violation when it happens (`statefile.py`, `eventlog.py`, `hookio.py`, `report_header.py`, `clock.py`).
 - **generator**: `new-artifact.py` writes new hooks, state kinds and events that already comply.
-- **test**: covered by the development test suite.
+- **test**: covered by the harness test suite.
 - **reviewed**: not statically checkable; code review checks it.
 
 New code follows every rule.
@@ -71,7 +71,7 @@ New code follows every rule.
 | H9 | Guard hooks fail closed: `hookio.run(policy="guard")` refuses on any exception, and settings give them `onFailure: "block"` where it has an effect (not on Stop, SubagentStop or async hooks). On Stop and SubagentStop a refusal keeps the agent working, so a crash blocks at most once per distinct error per agent or session; the same crash again lets the stop through with a `systemMessage` and a `hook-failed` event. | runtime (`hookio`); generator (settings fragment); reviewed |
 | H10 | Record-keeping hooks (cost, progress, session logs) fail open but visibly: the person sees each distinct error once (`systemMessage`) and a `hook-failed` event is written; never only stderr. | runtime (`hookio` record policy) |
 | H11 | Command-line tools use argparse; exit 0 success, 1 failure, 2 usage error. | reviewed |
-| H13 | Layout: `hooks/` holds `hook-entry.py`, `RULES.md`, `ruff.toml`, the development test directory and the role directories of `lib/homepath.py` (`lib`, `guards`, `gates`, `budget`, `worker`, `tools`); a file name is used once across the role directories, and a Python module name once across them, `scripts/` and `config/`. A program that imports a home module from another directory puts `hooks/lib` on `sys.path` (one line, relative to its own realpath) and imports `homepath`, which adds the role directories, `scripts/` and `config/`; no other `sys.path` line. The only exception is a program under `skills/` or `scripts/`: a sandboxed session runs it and `hooks/` is closed there, so it never puts a `hooks/` directory on `sys.path` or imports `homepath`. It may have only these lines, each its own line relative to its own realpath, and each only when it imports a module from that directory: `config/`, `scripts/`, and its own directory. | test (what `hooks/` holds, the unique names, and that the `sys.path` lines of each program under `hooks/`, `skills/` and `scripts/` find the home modules it imports); inventory (`missing_ref`); reviewed (no other `sys.path` line) |
+| H13 | Layout: `hooks/` holds `hook-entry.py`, `RULES.md`, `ruff.toml`, the test directory and the role directories of `lib/homepath.py` (`lib`, `guards`, `gates`, `budget`, `worker`, `tools`); a file name is used once across the role directories, and a Python module name once across them, `scripts/` and `config/`. A program that imports a home module from another directory puts `hooks/lib` on `sys.path` (one line, relative to its own realpath) and imports `homepath`, which adds the role directories, `scripts/` and `config/`; no other `sys.path` line. The only exception is a program under `skills/` or `scripts/`: a sandboxed session runs it and `hooks/` is closed there, so it never puts a `hooks/` directory on `sys.path` or imports `homepath`. It may have only these lines, each its own line relative to its own realpath, and each only when it imports a module from that directory: `config/`, `scripts/`, and its own directory. | test (what `hooks/` holds, the unique names, and that the `sys.path` lines of each program under `hooks/`, `skills/` and `scripts/` find the home modules it imports); inventory (`missing_ref`); reviewed (no other `sys.path` line) |
 | H14 | Every hook states its kind on its own docstring line: `Kind: rule — <why>`, `Kind: flow — <why>` or `Kind: mixed — <why>`. `rule`: the hook stands above the agent (a guard, gate, refusal, record or display). `flow`: the hook acts in place of the agent (runs steps, merges, suites, tools) and so may run code the agent wrote. `mixed`: a file that does both; it is a defect, and only a file listed in `config/registry/rules.json` `mixed_hooks` may state it. The rule covers every file H3 covers (`hooks/tools/` aside) and every file `hooks/lib/hook_entries.py` registers, module steps included. | conformance (the line, its word, `mixed` against the list, a listed file that is not a hook file or not `mixed`); generator (`--kind`); reviewed (that the kind is the right one) |
 | H15 | A module `config/registry/rules.json` `pure_modules` lists holds pure decisions: plain data in, plain data out. It imports only the modules `pure_allowed_imports` names and the other listed modules (never a relative import; an import inside a function counts), and refers to no builtin `pure_banned_builtins` names (any reference, so an alias is caught too). A listed file that is missing, unreadable or unparsable is a finding; it is parsed, never imported. A module joins the list; none leaves it to pass. Only a root that has `hooks/lib/hook_entries.py` is asked for the listed files. A listed module's file name allows an import of that name, so a library module with the same name is allowed with it. The check does not see the same things reached through attributes (a dunder attribute, a module an allowed module holds as a name), a change to the data passed in, or a decision that is in a module outside the list. | conformance; reviewed (what belongs in a listed module, that the list only grows, roundabout code) |
 
@@ -110,16 +110,22 @@ New code follows every rule.
 
 ## Tests
 
-These rules bind runtime code or are checked by the shipped tools; test conventions describe the development test suite.
+These conventions apply to the internal hook and driver test suites.
 
 | Id | Rule | Check |
 |---|---|---|
 | T2 | A test never depends on the person's own configuration: the suite's conftest removes the caller's session, worker and git variables, points git at an empty global configuration, and replaces the home's config and state directories with scratch copies. | conformance (the conftest sets `HOME`); test |
 | T3 | Code under test is loaded from the tree under test only, never from the real home hooks directory. | conformance |
 | T4 | Shared helpers live in conftest or a helpers module; test modules don't import each other. | conformance |
+| T6 | No network: git remotes are local bare repositories, and the suite's conftest refuses every socket connect outside `AF_UNIX`, naming this rule. | runtime (conftest); test |
 | T7 | No recursion: the suite claims `CLAUDE_HOME_SUITE`, and a session that finds it held by another stops before collecting; only a pytest-xdist worker of the holder joins. No test runs the suite or a tool that runs it; nested pytest runs only on fixture repositories in a temporary directory. | runtime (conftest); test |
 | T8 | Every documented run command is wrapped: `bash -c 'ulimit -u <n>; ulimit -d <kb>; exec ...'`. A full-suite run is parallel: `-n` from `hooks/tools/suite-workers.py` and `--max-worker-restart 0` (`hooks/lib/suite_command.py`). | reviewed; test |
+| T9 | Every hook and every module has a test; a state format's writer and readers share one fixture. | test (hooks); reviewed |
 | T10 | The expensive old-vs-new comparison tests are skipped by default: run them, with `HOME_SUITE_HEAVY_COMPARISONS=run` set for the suite, when changing the decision code they compare. | runtime (the skip; an unregistered value is refused); reviewed (running them) |
+| T11 | A test reads the tree's `settings.json` only through `config_fixtures.coreSettingsPath()` or `coreSettings()`. An installed home's file may be the person's own, so these skip unless the file is committed and unchanged. | test |
+| T12 | A test that needs a property of its environment says so with `@pytest.mark.requires_env("<fact>")`; the facts and their probes are in `tests/env_facts.py`. The skip reason names the fact, and the run's summary counts the skips per fact. A new condition is a new fact, never a new in-test skip. A fact describes something the code under test cannot provide, never a limit it must handle. | runtime (conftest); test |
+| T13 | The suite has three shapes (`hooks/tools/run-suite.py --shape`): `tree` (all of it, from the tree), `overlay` (the tests that need neither the repository's own files nor its `settings.json`, from a copy laid out as an installed home) and `core` (the rest: marks `core_repo` and `home_settings`). The default profile, `strict`, gives the suite an allow-listed environment and an empty `HOME`. | test |
+| T14 | A test waits for a signal, never for a window. A fixed wait is registered with its class and reason in `tests/wait_register.json`; an unregistered one and a stale entry both fail. | test |
 
 ## Cross-cutting
 
