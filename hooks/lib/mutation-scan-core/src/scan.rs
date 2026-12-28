@@ -3,7 +3,7 @@
 //! run on the granted worker slots: each slot has its
 //! own scratch copy of the checkout, and a mutant is written into the copy's file, the tests run there (through the
 //! executor: the gate sandbox in production, an injected one in tests), and the copy's file is restored before the next
-//! mutant. A language with `select` runs a contexts baseline first (baseline.rs), and each mutant runs the tests that
+//! mutant. A language with `select` reads coverage contexts or runs a baseline (baseline.rs), and each mutant runs the tests that
 //! executed its line, else its related test files, else the whole command (contexts.rs). The checkout itself is never
 //! written. The first mutant with no usable result stops the scan (an error, never a pass); the other slots finish the
 //! run they are in and take no more.
@@ -67,6 +67,7 @@ pub struct Setup<'a> {
 /// The inputs of `run_with` beyond the plan: the previous run's results (reuse) and the contexts helper of a `select`
 /// (qg_cov_contexts.py).
 pub struct Extras<'a> {
+    pub contexts: Option<&'a Path>,
     pub previous: &'a [Previous],
     pub helper: Option<&'a Path>,
 }
@@ -74,7 +75,7 @@ pub struct Extras<'a> {
 impl Extras<'static> {
     /// No previous results and no helper: a run without reuse, for a language with no `select`.
     pub fn none() -> Extras<'static> {
-        Extras { previous: &[], helper: None }
+        Extras { contexts: None, previous: &[], helper: None }
     }
 }
 
@@ -208,13 +209,22 @@ fn contexts_for(
     let helper = extras
         .helper
         .ok_or_else(|| Stop::Error("the test selection needs the contexts helper (hooks/lib/qg_cov_contexts.py)".to_string()))?;
-    let dir = scratch.join("baseline");
-    let copy = prepare(&dir, repo).map_err(Stop::Error)?;
-    let slot = Slot { home: setup.home, command, dir: &dir, copy: &copy, timeout: None };
     let mut files: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for item in todo {
         files.entry(item.mutant.file.clone()).or_default().insert(item.mutant.line);
     }
+    if let Some(saved) = extras.contexts {
+        let dir = scratch.join("saved");
+        let copy = prepare(&dir, repo).map_err(Stop::Error)?;
+        let slot = Slot { home: setup.home, command, dir: &dir, copy: &copy, timeout: None };
+        if let Ok(Found::Contexts(contexts)) = baseline::saved(&slot, spec, helper, &files, workers, setup.execute, saved) {
+            eprintln!("mutation-scan: using coverage contexts without a baseline");
+            return Ok(Some(contexts));
+        }
+    }
+    let dir = scratch.join("baseline");
+    let copy = prepare(&dir, repo).map_err(Stop::Error)?;
+    let slot = Slot { home: setup.home, command, dir: &dir, copy: &copy, timeout: None };
     match baseline::baseline(&slot, spec, helper, &files, workers, setup.execute).map_err(Stop::Error)? {
         Found::Contexts(contexts) => Ok(Some(contexts)),
         Found::NotUsed(why) => {

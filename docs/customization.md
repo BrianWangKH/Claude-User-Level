@@ -124,6 +124,8 @@ For a new instruction, try giving a fresh session the original task without repe
 
 The default planner and hot fix worker use Opus. Spec review, code review and flow judgment use Sonnet. QA, development and verification start with Haiku. In split implementation, a role returned for repair can move to Sonnet (`driver_repair_model`) independently of its partner. A routine handoff does not imply escalation.
 
+Set `{"driver": {"driver_repair_model": "opus"}}` in `config/local.json` to override the Claude repair model on one machine. An empty string keeps the agent model. Omitting the key uses the home default.
+
 Epic planning uses Opus for the Epic PM and Sonnet for the Epic reviewer. A spec planner that plans a task the Epic approved runs on Sonnet (`driver_epic_spec_model`), because the Epic plan has already settled the task's scope. The investigator, a read-only role the main session dispatches to answer one question about the code, uses Haiku.
 
 Inspect [role definitions](../agents/), [budget handling](../driver/budgets.py) and the [adapter](../driver/adapter.py) together. The run records budget inputs at startup. Changing a default mid-run is an unreliable way to change an existing run's limits.

@@ -57,6 +57,7 @@ pub struct Request {
     pub language: String,
     pub paths: Vec<String>,
     pub output_log: Option<PathBuf>,
+    pub contexts_out: Option<PathBuf>,
 }
 
 /// The report, and the coverage map when the run passed.
@@ -143,7 +144,7 @@ fn run(
         dir: RunDir::make(lang)?,
     };
     match coverage {
-        Some(_) => run_coverage(&stage, ran),
+        Some(_) => run_coverage(&stage, ran, request.contexts_out.as_deref()),
         None => run_tests(&stage, ran),
     }
 }
@@ -164,20 +165,44 @@ struct Stage<'a> {
 }
 
 /// The coverage run: the coverage command, then the report it wrote, read and parsed into the coverage map (a pass).
-fn run_coverage(stage: &Stage, ran: &mut Option<(f64, u32)>) -> Result<Measured, Stop> {
+fn run_coverage(stage: &Stage, ran: &mut Option<(f64, u32)>, contexts: Option<&Path>) -> Result<Measured, Stop> {
     let profile = stage.profile;
-    let coverage = profile.argv("coverage")?.unwrap_or_default();
+    let mut coverage = profile.argv("coverage")?.unwrap_or_default();
     profile.check_report_shape(&coverage)?;
     let derives = derives_targets(&coverage)?;
+    if contexts.is_some() {
+        coverage.push("--cov-context=test".into());
+        coverage.push(format!("--rootdir={}", stage.cwd));
+    }
     run_command(stage, "coverage", &coverage, ran)?;
     let Some(path) = report_path(profile, &stage.dir.report_file, &stage.dir.report_dir)? else {
         return Err(Stop::Error(format!("the coverage command of {} wrote no report file", stage.lang)));
     };
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: can't be read ({e})", path.display()))?;
     let cover = parse(profile, &text, &stage.repo, &stage.cwd)?;
+    if let Some(dest) = contexts {
+        // The sandbox cannot write the destination. Failure to export only costs a fresh baseline.
+        let source = stage.dir.out().join(format!(".coverage-{}", stage.lang));
+        if let Err(error) = save_contexts(&source, dest) {
+            eprintln!("coverage contexts unavailable: {error}");
+        }
+    }
     let reason = format!("the coverage command passed and its report lists {} file(s)", cover.len());
     let report = Report::pass(reason).covered(missing_paths(&cover, &stage.paths), derives);
     Ok(Measured { report, cover: Some(cover) })
+}
+
+fn save_contexts(source: &Path, dest: &Path) -> std::io::Result<()> {
+    if !fs::symlink_metadata(source)?.is_file() {
+        return Err(std::io::Error::other("expected regular coverage data"));
+    }
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::File::create_new(dest)?;
+    if let Err(error) = std::io::copy(&mut input, &mut output) {
+        let _ = fs::remove_file(dest);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// The test-only run (the profile has a test command and no coverage command): the test command runs as the coverage

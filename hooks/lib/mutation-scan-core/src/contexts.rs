@@ -28,6 +28,12 @@ pub struct Touch {
 }
 
 impl Contexts {
+    pub fn includes(&self, files: &BTreeMap<String, std::collections::BTreeSet<usize>>) -> bool {
+        files.iter().all(|(file, lines)| {
+            self.files.get(file).is_some_and(|seen| lines.iter().all(|line| seen.contains_key(line)))
+        })
+    }
+
     /// The helper's output (qg_cov_contexts.py): {path: {"executed": [...], "contexts": {"<line>": [context, ...]}}}.
     /// A missing "contexts" is none; any other shape is an error, never an empty selection.
     pub fn from_json(value: &Value) -> Result<Contexts, String> {

@@ -18,7 +18,7 @@ import pathlib
 import subprocess
 from typing import NamedTuple
 
-from driver import change_source, config, gate_limits, git
+from driver import change_source, config, coverage_contexts, gate_limits, git
 from driver.gate_report import contractProblem, parseReport, problemText
 
 PASS = "pass"
@@ -107,11 +107,15 @@ def runCoverageGate(cwd, language, files, outFile, binary=None, *, fullSuite=Fal
 	command = [program, "--repo", str(cwd), "--language", language, "--out", outFile]
 	for path in files:
 		command.extend(["--path", path])
+
+	def run(extra):
+		done = gate_limits.runGateProcess(command + extra, cwd, env=git.programEnv(cwd))
+		return coverageOutcome(done, outFile)
+
 	try:
-		done = gate_limits.runGateProcess(command, cwd, env=git.programEnv(cwd))  # the binary runs git on the worktree
+		return coverage_contexts.measure(cwd, language, outFile, run)
 	except (git.GitError, OSError, subprocess.SubprocessError) as error:
 		return errorResult(f"coverage-gate: cannot run {program}: {error}")
-	return coverageOutcome(done, outFile)
 
 
 def passProblem(report):

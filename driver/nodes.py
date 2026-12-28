@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 
 from langgraph.types import interrupt
@@ -513,16 +514,24 @@ def redCheckNode(scanner, baseRef=None):
 	return node
 
 
+def onlyPrDescription(cwd, status):
+	"""Match the entire NUL-delimited status so staged, tracked and additional paths stay dirty."""
+	name = config.driverValue("driver_pr_description_file")
+	if os.path.basename(name) != name or status != f"?? {name}\0":
+		return False
+	return stat.S_ISREG(os.lstat(os.path.join(cwd, name)).st_mode)
+
+
 def checkedHeadOf(cwd, testsPassed, runner):
-	"""The commit the passed tests ran on: HEAD when the tests passed and the worktree has no uncommitted change (the commit
-	node's own notion of dirty: any path git status lists), else None. A git failure is None too (fail closed)."""
+	"""Only an untracked PR draft at the root may accompany the tested HEAD."""
 	if testsPassed is not True:
 		return None
 	try:
-		if commit_node.statusPaths(runner(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=all")):
+		status = runner(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+		if status and not onlyPrDescription(cwd, status):
 			return None
 		return runner(cwd, "rev-parse", "HEAD").strip() or None
-	except GitError:
+	except (GitError, OSError):
 		return None
 
 
@@ -551,8 +560,8 @@ def coverageGateNode(scanner, runner=git.git):
 	failed (block), and None (unset) on a skip or an error, so the merge route refuses for lack of evidence. coverage_measured
 	is the scanner's measured flag on pass and block (the tests ran), None otherwise. coverage_reason is the scanner's message
 	whatever the status: the crap and mutation gates write it into their skip message when there is no report.
-		checked_head is HEAD when the tests passed and the worktree is clean (no uncommitted change), else None on every
-		status, so an earlier round's value never survives. runner(cwd, *args) runs git (default git.git).
+	checked_head is recomputed by checkedHeadOf on every status, so an earlier pass never survives a failed run.
+	runner(cwd, *args) runs git (default git.git).
 	"""
 	if "coverage-gate" not in config.driverValue("driver_gate_kinds"):
 		raise ValueError("unknown gate: coverage-gate")

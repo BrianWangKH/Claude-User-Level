@@ -134,7 +134,7 @@ def exported(cwd, committed=False):
 		git.git(export, *GIT_OPTIONS, "checkout-index", "--all", "--index")  # not git archive: export-ignore drops files
 		git.git(export, *GIT_OPTIONS, "read-tree", "-m", "HEAD")  # a gate sees the change as uncommitted, as in the worktree
 		copyRecords(cwd, export)
-		with git.exportOf(export, cwd):
+		with git.exportOf(export, cwd, tree):
 			yield Content(export, tree, str(cwd), changed)
 
 

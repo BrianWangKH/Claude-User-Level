@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: coverage-gate --repo <dir> --language <name> --out <file> [--output-log <file>] [--path <changed file>]...";
+const USAGE: &str = "usage: coverage-gate --repo <dir> --language <name> --out <file> [--output-log <file>] [--contexts-out <file>] [--path <changed file>]...";
 /// This program's file name in the installed layout (`<home>/hooks/bin/<name>`), by which it finds its home. Not the
 /// `gate` of its report, which is `coverage`.
 const BINARY: &str = "coverage-gate";
@@ -37,6 +37,7 @@ struct Call {
     language: String,
     out: PathBuf,
     output_log: PathBuf,
+    contexts_out: Option<PathBuf>,
     paths: Vec<String>,
 }
 
@@ -67,6 +68,7 @@ fn execute(args: &[String]) -> Report {
         language: call.language,
         paths: call.paths,
         output_log: Some(call.output_log),
+        contexts_out: call.contexts_out,
     };
     let measured = measure(&config, &request, &ProcessRunner);
     let (seconds, workers) = (measured.report.seconds, measured.report.workers);
@@ -104,6 +106,7 @@ fn write_out(out: &Path, cover: &coverage_gate_core::Coverage) -> Result<(), Str
 /// of times.
 fn parse(args: &[String]) -> Result<Call, String> {
     let (mut repo, mut language, mut out, mut output_log) = (None, None, None, None);
+    let mut contexts_out = None;
     let mut paths = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -115,6 +118,7 @@ fn parse(args: &[String]) -> Result<Call, String> {
             "--repo" => set_once(&mut repo, flag, value)?,
             "--language" => set_once(&mut language, flag, value)?,
             "--out" => set_once(&mut out, flag, value)?,
+            "--contexts-out" => set_once(&mut contexts_out, flag, value)?,
             "--output-log" => set_once(&mut output_log, flag, value)?,
             "--path" => paths.push(value.clone()),
             other => return Err(format!("unknown option {other:?}\n{USAGE}")),
@@ -129,6 +133,7 @@ fn parse(args: &[String]) -> Result<Call, String> {
         language: required(language, "--language")?,
         out: PathBuf::from(out),
         output_log: PathBuf::from(output_log),
+        contexts_out: contexts_out.map(PathBuf::from),
         paths,
     })
 }

@@ -21,9 +21,9 @@ const USAGE: &str = "usage: mutation-scan plan --repo <dir> --facts <file> --cov
 /// The options of `plan`, each taking one value and given at most once.
 const FLAGS: [&str; 4] = ["--repo", "--facts", "--coverage", "--out"];
 
-const RUN_USAGE: &str = "usage: mutation-scan run --plan <file> --repo <dir> --language <name> --seconds <number> --workers <count> [--previous <file>]";
+const RUN_USAGE: &str = "usage: mutation-scan run --plan <file> --repo <dir> --language <name> --seconds <number> --workers <count> [--previous <file>] [--contexts-dir <dir>]";
 /// The options of `run`, each taking one value and given at most once; `--previous` is optional.
-const RUN_FLAGS: [&str; 6] = ["--plan", "--repo", "--language", "--seconds", "--workers", "--previous"];
+const RUN_FLAGS: [&str; 7] = ["--plan", "--repo", "--language", "--seconds", "--workers", "--previous", "--contexts-dir"];
 /// The helper of a pytest-contexts selection, under the home's hooks/lib (the project's Python runs it).
 const CONTEXTS_HELPER: &str = "hooks/lib/qg_cov_contexts.py";
 
@@ -40,6 +40,7 @@ struct RunOptions {
     language: String,
     baseline: Baseline,
     previous: Option<PathBuf>,
+    contexts: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -160,6 +161,7 @@ fn run_scan(options: &RunOptions) -> Result<Run, Stop> {
         execute: &execute,
     };
     let extras = scan::Extras {
+        contexts: options.contexts.as_deref(),
         previous: &previous,
         helper: Some(helper.as_path()),
     };
@@ -168,7 +170,7 @@ fn run_scan(options: &RunOptions) -> Result<Run, Stop> {
 }
 
 fn parse_run(args: &[String]) -> Result<RunOptions, String> {
-    let mut values: [Option<&str>; 6] = [None; 6];
+    let mut values: [Option<&str>; 7] = [None; 7];
     let mut i = 0;
     while i < args.len() {
         let Some(slot) = RUN_FLAGS.iter().position(|flag| *flag == args[i]) else {
@@ -183,7 +185,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         values[slot] = Some(value.as_str());
         i += 2;
     }
-    let [plan, repo, language, seconds, workers, previous] = values;
+    let [plan, repo, language, seconds, workers, previous, contexts] = values;
     let (Some(plan), Some(repo), Some(language), Some(seconds), Some(workers)) = (plan, repo, language, seconds, workers) else {
         return Err(format!("run needs --plan, --repo, --language, --seconds and --workers\n{RUN_USAGE}"));
     };
@@ -203,5 +205,6 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         language: language.to_string(),
         baseline: Baseline { seconds, workers },
         previous: previous.map(PathBuf::from),
+        contexts: contexts.map(PathBuf::from),
     })
 }

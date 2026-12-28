@@ -736,7 +736,9 @@ def rolePromptFile(role, cwd, tmpDir):
 
 def repairModelArgs(upgraded):
 	"""The model flag of a role sent back for repair; an empty config value keeps the agent's own model."""
-	model = config.driverValue("driver_repair_model") if upgraded else ""
+	model = config.runtimeValue("driver_repair_model") if upgraded else ""
+	if not isinstance(model, str):
+		raise config.ConfigError("driver_repair_model must be a string")
 	return ["--model", model] if model else []
 
 

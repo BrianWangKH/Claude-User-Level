@@ -91,6 +91,12 @@ For a judged function with cyclomatic complexity C and coverage fraction f, the 
 
 The gate also checks unexecuted changed lines and handles missing measurements separately. A low function score cannot excuse every missed change. The split implementation graph returns a CRAP block to QA before paying for mutation and review. If repair needs a design change, surface it.
 
+## Reusing coverage for mutation testing
+
+For Python projects using `select.kind = pytest-contexts`, the driver can collect per-test contexts while it measures coverage. The repository's `coverage` command must be the same as `select.pytest` followed by `--cov={changed_dirs} --cov-branch --cov-report=lcov:{report}`, run from the repository root without custom profile environment variables.
+
+The driver shares the temporary database with both planned and reviewer-selected mutants in the same process, checkout and Git tree. A sandboxed helper reads it. A different tree, a home configuration change, a restart, unreadable data or missing mutant lines brings back the separate baseline. The mutation runner still checks the selected tests on unmodified code before trusting a kill. Rebuild both gates together after updating.
+
 ## Check the agreement at two scales
 
 In a Feature, the blind reviewer infers behavior from the change without seeing the plan. The Verifier compares that account with the plan. Agreement can still miss a case both descriptions omit.

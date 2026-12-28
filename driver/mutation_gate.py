@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 from typing import NamedTuple
 
-from driver import config, gate_limits, git
+from driver import config, coverage_contexts, gate_limits, git
 from driver.gate_report import contractProblem, parseReport, problemText
 from driver.report_json_schema import mutantSchemaFields
 
@@ -186,7 +186,8 @@ def runStage(program, repo, planFile, language, seconds, workers, runner):
 	except (OSError, ValueError, TypeError) as error:
 		return MutationResult(ERROR, f"mutation-scan run: the plan file {planFile}: {error}")
 	try:
-		done = runner(runArgv(program, planFile, repo, language, seconds, workers), repo)
+		args = runArgv(program, planFile, repo, language, seconds, workers)
+		done = runner(args + coverage_contexts.arguments(repo, language), repo)
 	except (OSError, subprocess.SubprocessError) as error:
 		return startError("run", program, error)
 	report = parseReport(done.stdout)

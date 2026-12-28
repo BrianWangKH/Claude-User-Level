@@ -5,6 +5,8 @@ Two kinds of files, each read in one place:
 - values: config/home.json holds every default, one section per area (SECTIONS), tracked; a section's keys
   are documented by its own `_note_<key>` entries. config/local.json, never published (config/.gitignore), may override any value: the same sections, dicts merge recursively, anything else
   replaces: {"budget": {"budget_headroom_factor": 1.5}, "toolchains": {"tools": {"uv": "~/.local/bin/uv"}}}.
+  Driver code reading home defaults directly bypasses this merge. Its runtimeValue reader accepts local
+  overrides for driver_runtime_profiles, driver_opencode_command and driver_repair_model.
   Per value: local.json's when it is there and valid, else home.json's. Invalid (problems(), each
   {"key", "why"}): a key home.json doesn't have at that depth (keys starting with "_" are comments), a
   renamed section or key name (RENAMED_SECTIONS, RENAMED_KEYS: the why names the new one; there is no alias), a
@@ -548,9 +550,10 @@ def _git(root, *args):
 	return result.stdout.strip() if result.returncode == 0 else None
 
 
-def _checkouts(root):
+def _checkouts(root, reader=None):
 	"""(the linked worktree holding root or None, the main checkout or None); (None, None) outside git."""
-	out = _git(root, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	read = reader or _git
+	out = read(root, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
 	lines = out.splitlines() if out else []
 	if len(lines) != 3:
 		return None, None
@@ -580,11 +583,11 @@ def _mainMode(main):
 	return _record(main) or FLOW_DEFAULT
 
 
-def flowMode(root, recorded=None):
+def flowMode(root, recorded=None, *, reader=None):
 	"""The flow mode of the checkout holding root (module doc: precedence and errors)."""
 	if not os.path.isdir(root):
 		raise ConfigError(f"flow mode of {root}: no such directory")
-	topic, main = _checkouts(root)
+	topic, main = _checkouts(root, reader)
 	mode = _record(topic) or _mainMode(main)
 	if recorded is not None and recorded != mode:
 		raise ConfigError(f"the run record says {recorded!r} but the checkout {root} is in {mode} mode")

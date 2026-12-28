@@ -118,18 +118,23 @@ def _pass(name):
 
 
 def languagesOf(quality):
-	"""(the languages of the quality gates, "") or (None, why there are none)."""
+	"""Return enabled languages. A disabled run language is an error even when selected by default."""
 	try:
 		languages = topic_language.entriesIn(quality)
 	except topic_language.LanguageError as error:
 		return None, str(error)
-	return (languages, "") if isinstance(languages, dict) and languages else (None, "the quality gates define no language")
+	if not isinstance(languages, dict) or not languages:
+		return None, "the quality gates define no language"
+	default = config.driverValue("driver_minor_fix_coverage_language")
+	if config.driverValue("driver_topic_language_key") not in quality and languages.get(default) is False:
+		return None, f"the run language {default} is disabled"
+	enabled = {name: body for name, body in languages.items() if body is not False}
+	return (enabled, "") if enabled else (None, "the quality gates disable every language")
 
 
 def checkQualityGates(state):
-	"""Check 2: the repo has quality gates: a languages object, each language with a test command, and valid exclude and
-	auto_merge_hold lists. Without them there are no test commands to trust. The language the file chooses for its runs may take
-	its command from the home profile (topic_language.py)."""
+	"""Check 2 requires a test command for every enabled language and valid exclude and auto_merge_hold lists.
+	An explicitly selected language may inherit its command from the home profile."""
 	name = "quality_gates"
 	quality = state.get("quality_config")
 	if not isinstance(quality, dict):

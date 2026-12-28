@@ -109,10 +109,26 @@ def checkSections(data):
 			identifier(name)
 
 
-def resolve(data, known):
+def catalog(data):
+	"""The validated providers and models of a runtime catalog (shared by role profiles and the Issue gateway)."""
 	checkSections(data)
 	providers = {name: providerSpec(p) for name, p in data["providers"].items()}
 	models = {name: modelSpec(m, providers) for name, m in data["models"].items()}
+	return providers, models
+
+
+def resolveModel(data, name):
+	"""The catalog model `name` with its provider, for a caller that is not a role profile. Refuses a catalog that
+	does not validate, and a name the catalog does not hold."""
+	providers, models = catalog(data)
+	if identifier(name) not in models:
+		raise ConfigError("unknown model")
+	model = models[name]
+	return {"model": model, "provider": providers[model["provider"]]}
+
+
+def resolve(data, known):
+	providers, models = catalog(data)
 	profiles = {name: profileSpec(p, models, providers) for name, p in data["profiles"].items()}
 	resolved = {}
 	for role, name in data["roles"].items():

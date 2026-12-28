@@ -159,12 +159,12 @@ fn materialise_git(
 ) -> Result<Materialised, String> {
     let caps = Caps::of(ctx);
     refuse_shallow(ctx, repo)?;
-    let commit_ids = commits(ctx, repo, range)?;
+    let history = commits(ctx, repo, range)?;
     let mut problems = Vec::new();
     let mut blobs: BTreeMap<String, Vec<Origin>> = BTreeMap::new();
     let mut names: BTreeSet<String> = BTreeSet::new();
-    for commit in &commit_ids {
-        for entry in raw_entries(ctx, repo, commit)? {
+    for commit in &history.ids {
+        for entry in raw_entries(ctx, repo, commit, history.bases.get(commit))? {
             if entry.mode == SUBMODULE_MODE {
                 problems.push(format!(
                     "{} at commit {commit} is a submodule: its content is not scanned",
@@ -194,7 +194,7 @@ fn materialise_git(
     let ids: Vec<String> = blobs.keys().cloned().collect();
     // The file names of the range (every path the enumerated commits add or change, one per line) are one more file.
     let listing: String = names.iter().map(|name| format!("{name}\n")).collect();
-    let objects: &[String] = if with_commits { &commit_ids } else { &[] };
+    let objects: &[String] = if with_commits { &history.ids } else { &[] };
     caps.files(ids.len() + objects.len() + 1)?;
     let total = object_sizes(ctx, repo, &ids, Kind::Blob, &caps, 0)?;
     let total = object_sizes(ctx, repo, objects, Kind::Commit, &caps, total)?;
@@ -234,22 +234,41 @@ fn refuse_shallow(ctx: &Context, repo: &Path) -> Result<(), String> {
     }
 }
 
-/// The commits of `range` (`rev-list`: every commit reachable from its end and not from its start, or for a single
-/// rev every commit reachable from it; merges are walked through all their parents, never `--first-parent`).
-fn commits(ctx: &Context, repo: &Path, range: &str) -> Result<Vec<String>, String> {
-    // `--end-of-options` (git 2.24 or later): a range that starts with `-` is never read as an option, even if the
-    // validation above were ever loosened.
-    let bytes = git_bytes(ctx, repo, &["rev-list", "--end-of-options", range], "rev-list")?;
+struct History {
+    ids: Vec<String>,
+    bases: BTreeMap<String, String>,
+}
+
+/// Keep rev-list order for commit objects. A two-parent merge with just one parent outside the range
+/// imports that parent's tree as a baseline. Compare against it even when the result matches the topic
+/// parent: choosing the topic version can restore content the target had removed.
+fn commits(ctx: &Context, repo: &Path, range: &str) -> Result<History, String> {
+    let args = ["rev-list", "--parents", "--end-of-options", range, "--"];
+    let bytes = git_bytes(ctx, repo, &args, "rev-list")?;
     let text = String::from_utf8(bytes).map_err(|_| "git rev-list printed no ASCII ids".to_string())?;
-    text.lines()
-        .map(|line| {
-            if line.len() >= 40 && line.bytes().all(|b| b.is_ascii_hexdigit()) {
-                Ok(line.to_string())
-            } else {
-                Err(format!("git rev-list printed {line:?}, not a commit id"))
-            }
-        })
-        .collect()
+    let mut ids = Vec::new();
+    let mut merges = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<_> = line.split(' ').collect();
+        if !fields.iter().all(|id| id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(format!("git rev-list printed invalid commit ids: {line:?}"));
+        }
+        ids.push(fields[0].to_owned());
+        if let [commit, left, right] = fields.as_slice() {
+            merges.push((*commit, *left, *right));
+        }
+    }
+    let included: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+    let mut bases = BTreeMap::new();
+    for (commit, left, right) in merges {
+        let base = match (included.contains(left), included.contains(right)) {
+            (true, false) => right,
+            (false, true) => left,
+            _ => continue,
+        };
+        bases.insert(commit.to_owned(), base.to_owned());
+    }
+    Ok(History { ids, bases })
 }
 
 /// One changed file of a commit: its tree mode, the blob it has after the commit, and its path.
@@ -259,22 +278,24 @@ struct RawEntry {
     path: String,
 }
 
-/// The files a commit adds or changes, against each of its parents (`-m`; a root commit against nothing). Deletes
-/// are left out, and renames are not detected (a rename is a delete and an add, so the new path is scanned).
-fn raw_entries(ctx: &Context, repo: &Path, commit: &str) -> Result<Vec<RawEntry>, String> {
-    let args = [
+/// Without a unique baseline keep all parent diffs, including for octopus merges.
+/// Renames are additions at the new path. Deleted files have no post-image to scan.
+fn raw_entries(ctx: &Context, repo: &Path, commit: &str, base: Option<&String>) -> Result<Vec<RawEntry>, String> {
+    let mut args = vec![
         "diff-tree",
         "-r",
         "-z",
         "--raw",
         "--no-renames",
         "--diff-filter=d",
-        "-m",
         "--no-abbrev",
         "--no-commit-id",
-        "--root",
-        commit,
     ];
+    match base {
+        Some(parent) => args.push(parent),
+        None => args.extend(["-m", "--root"]),
+    }
+    args.extend([commit, "--"]);
     let bytes = git_bytes(ctx, repo, &args, "diff-tree")?;
     parse_raw(&bytes).map_err(|problem| format!("commit {commit}: {problem}"))
 }

@@ -272,19 +272,13 @@ def gitDirs(cwd):
 
 
 def flowModeOf(cwd):
-	"""The flow mode of the checkout at cwd, read with config/homeconfig.py flow-mode (the reader the sh scripts use). A
-	failed read is a GitError: the caller stops and never guesses a mode."""
-	script = os.path.join(str(config.CONFIG_DIR), "homeconfig.py")
-	program = config.driverValue("driver_flow_mode_python")
+	"""Read the current records through the shared resolver, with the driver's trusted Git invocation."""
+	config._configOnPath()
+	import homeconfig  # noqa: PLC0415
 	try:
-		# nosemgrep: dangerous-subprocess-use-audit — fixed helper path and argv are executed directly, without a shell.
-		done = subprocess.run([program, script, "flow-mode", cwd], capture_output=True, text=True, encoding="utf-8",
-			errors="replace", check=False, env={**os.environ, **programEnv(cwd)})
-	except (OSError, subprocess.SubprocessError) as error:
-		raise GitError(f"flow mode of {cwd}: cannot run {script}: {error}")
-	if done.returncode != 0:
-		raise GitError(f"flow mode of {cwd}: {done.stderr.strip() or f'exit {done.returncode}'}")
-	return done.stdout.strip()
+		return homeconfig.flowMode(cwd, reader=git)
+	except (homeconfig.ConfigError, OSError, subprocess.SubprocessError) as error:
+		raise GitError(f"flow mode of {cwd}: {error}") from error
 
 
 def commonDirOf(cwd):
@@ -415,15 +409,19 @@ def pointerChanged(before, cwd):
 
 
 @contextlib.contextmanager
-def exportOf(export, checkout):
+def exportOf(export, checkout, tree):
 	"""For the block, export (tested_content.py) stands for checkout when a gate asks for the topic's target: the export's
 	.git is a file like a linked worktree's, whatever checkout is, and only checkout's own record is the trusted one."""
 	real = os.path.realpath(export)
-	_exports[real] = str(checkout)
+	_exports[real] = (str(checkout), tree)
 	try:
 		yield
 	finally:
 		del _exports[real]
+
+
+def exportIdentity(cwd):
+	return _exports.get(os.path.realpath(cwd), (cwd, None))
 
 
 def topicTarget(cwd, baseRef=None):
@@ -432,7 +430,7 @@ def topicTarget(cwd, baseRef=None):
 	linked worktree, which has no record, uses driver_base_ref. An export answers as the checkout it was made from."""
 	if baseRef is not None:
 		return baseRef
-	cwd = _exports.get(os.path.realpath(cwd), cwd)
+	cwd, _ = exportIdentity(cwd)
 	if not isLinked(cwd):
 		return config.driverValue("driver_base_ref")
 	target = targetBranchOf(cwd, os.path.realpath(cwd))

@@ -44,17 +44,45 @@ pub fn baseline(
     argv.push(format!("--rootdir={}", slot.command_dir()));
     argv.extend(["--cov-branch", "--cov-context=test", "--cov-report="].map(String::from));
     argv.extend(measured_dirs(files, &slot.command.cwd).into_iter().map(|dir| format!("--cov={dir}")));
-    let (invocation, policy) = slot.invocation(&argv, env.clone(), workers)?;
+    let (invocation, policy) = slot.invocation(&argv, env, workers)?;
     if let Some(reason) = passed(execute(&invocation, &policy), "its context run")? {
         return Ok(Found::NotUsed(reason));
     }
 
+    read_contexts(slot, spec, helper, files, workers, execute, slot.copy)
+}
+
+/// Read the earlier coverage database only through the same sandboxed helper as the baseline.
+pub fn saved(
+    slot: &Slot, spec: &SelectSpec, helper: &Path, files: &BTreeMap<String, BTreeSet<usize>>,
+    workers: u64, execute: &Execute, saved: &Path,
+) -> Result<Found, String> {
+    let out = slot.dir.join("out");
+    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    fs::copy(saved.join("data"), out.join(".coverage")).map_err(|e| e.to_string())?;
+    let root = fs::read_to_string(saved.join("root")).map_err(|e| e.to_string())?;
+    let found = read_contexts(slot, spec, helper, files, workers, execute, Path::new(&root))?;
+    if let Found::Contexts(ref contexts) = found {
+        if !contexts.includes(files) {
+            return Ok(Found::NotUsed("coverage does not include all mutant lines".into()));
+        }
+    }
+    Ok(found)
+}
+
+fn read_contexts(
+    slot: &Slot, spec: &SelectSpec, helper: &Path, files: &BTreeMap<String, BTreeSet<usize>>,
+    workers: u64, execute: &Execute, root: &Path,
+) -> Result<Found, String> {
+    let out = slot.dir.join("out");
+    let data = out.join(".coverage");
+    let env = vec![("COVERAGE_FILE".to_string(), data.display().to_string())];
     let helper_copy = slot.dir.join("qg_cov_contexts.py");
     fs::copy(helper, &helper_copy).map_err(|e| format!("{} can't be copied ({e})", helper.display()))?;
     let want = slot.dir.join("want.json");
     let report = out.join("contexts.json");
     let wanted: BTreeMap<&String, Vec<usize>> = files.iter().map(|(file, lines)| (file, lines.iter().copied().collect())).collect();
-    let want_json = json!({"root": slot.copy.display().to_string(), "files": wanted});
+    let want_json = json!({"root": root.display().to_string(), "files": wanted});
     fs::write(&want, want_json.to_string()).map_err(|e| format!("{} can't be written ({e})", want.display()))?;
     let mut helper_argv = fill(&spec.python, slot.copy, workers)?;
     helper_argv.push(helper_copy.display().to_string());
